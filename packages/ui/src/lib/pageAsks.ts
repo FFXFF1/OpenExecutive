@@ -7,12 +7,15 @@
 // Nothing here decides anything: the turn's own chips say whether a step
 // ran or waits on a card (orchestrator/action_chips.py). The asks hold the
 // person's own words, so they live in this tab's sessionStorage, as a
-// first question does (lib/firstRun.ts), never where the next person to
-// sign in on this browser would see them.
+// first question does (lib/firstRun.ts), each with who asked it: a page
+// shows only the signed-in person's own, so someone signing in after them
+// in the same tab never sees them.
 
 import type { ActionTaken, ChatMessage } from "./api";
 
 export interface PageAsk {
+  // Who asked (the signed-in email, "" without sign-in): only they see it.
+  owner: string;
   // The chat the ask runs in.
   session: string;
   // Which page's form started it ("texts", "calls").
@@ -44,7 +47,7 @@ function isAsk(v: unknown): v is PageAsk {
   if (a.before !== undefined && !(typeof a.before === "number" && Number.isInteger(a.before) && a.before >= 0)) {
     return false;
   }
-  return ["session", "page", "who", "what", "at"].every((k) => typeof a[k] === "string") && Boolean(a.session);
+  return ["owner", "session", "page", "who", "what", "at"].every((k) => typeof a[k] === "string") && Boolean(a.session);
 }
 
 /** The asks kept in `raw` (what storage held), newest first, the old and
@@ -84,9 +87,9 @@ function write(asks: PageAsk[]): void {
   }
 }
 
-/** This page's asks, newest first. */
-export function loadAsks(page: string): PageAsk[] {
-  return read().filter((a) => a.page === page);
+/** This page's asks by `owner`, newest first. */
+export function loadAsks(page: string, owner: string): PageAsk[] {
+  return read().filter((a) => a.page === page && a.owner === owner);
 }
 
 /** Keep `ask` (newest first); an ask already kept for its chat is replaced. */

@@ -9,6 +9,7 @@
 // chat stays one tap away. Nothing here decides whether a step runs: the
 // turn's own Approvals did (orchestrator/levels.py), and this only shows it.
 
+import { getSession, useSession } from "next-auth/react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
@@ -34,7 +35,8 @@ const GONE = "gone";
  * on `page`. Resolves once the server has taken it; throws its refusal. */
 export async function askInBackground(page: string, who: string, what: string, message: string): Promise<void> {
   const session = await startBackgroundChat(message);
-  keepAsk({ session, page, who: who.trim(), what: what.trim(), at: new Date().toISOString() });
+  const owner = (await getSession().catch(() => null))?.user?.email ?? "";
+  keepAsk({ owner, session, page, who: who.trim(), what: what.trim(), at: new Date().toISOString() });
   window.dispatchEvent(new Event(ASKS_CHANGED));
 }
 
@@ -272,13 +274,16 @@ export default function PageAsks({
   onSettled?: () => void;
 }) {
   const [asks, setAsks] = useState<PageAsk[]>([]);
+  // Only the signed-in person's own asks (not yet known while loading).
+  const { data, status } = useSession();
+  const owner = status === "loading" ? null : (data?.user?.email ?? "");
 
   useEffect(() => {
-    const reload = () => setAsks(loadAsks(page));
+    const reload = () => setAsks(owner === null ? [] : loadAsks(page, owner));
     reload();
     window.addEventListener(ASKS_CHANGED, reload);
     return () => window.removeEventListener(ASKS_CHANGED, reload);
-  }, [page]);
+  }, [page, owner]);
 
   if (asks.length === 0) return null;
   return (

@@ -2,10 +2,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { askStage, KEEP_MS, MAX_ASKS, parseAsks, plainReply, STUCK_MS } from "../src/lib/pageAsks.ts";
+import { askStage, keepAsk, KEEP_MS, loadAsks, MAX_ASKS, parseAsks, plainReply, STUCK_MS } from "../src/lib/pageAsks.ts";
 
 const NOW = Date.parse("2026-11-28T20:00:00Z");
 const ask = (session, minsAgo, extra = {}) => ({
+  owner: "a@example.com",
   session,
   page: "texts",
   who: "Dana",
@@ -19,6 +20,7 @@ test("kept asks come back newest first; old, malformed and junk ones are dropped
     ask("a", 30),
     ask("b", 5),
     { session: "c", page: "texts" },
+    { ...ask("e", 1), owner: undefined },
     ask("d", KEEP_MS / 60_000 + 1),
     ask("", 1),
     "nope",
@@ -144,4 +146,21 @@ test("a step other than the page's own is not done: the reply is a question back
     },
   ];
   assert.deepEqual(askStage(msgs, NOW, NOW, 0, ["send_text"]), { stage: "asked", reply: "Which Dana?" });
+});
+
+test("a page shows only the signed-in person's own asks", () => {
+  const store = new Map();
+  globalThis.window = {
+    sessionStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
+  };
+  try {
+    const now = new Date().toISOString();
+    keepAsk({ ...ask("a", 0), at: now });
+    keepAsk({ ...ask("b", 0), at: now, owner: "b@example.com" });
+    assert.deepEqual(loadAsks("texts", "a@example.com").map((a) => a.session), ["a"]);
+    assert.deepEqual(loadAsks("texts", "b@example.com").map((a) => a.session), ["b"]);
+    assert.deepEqual(loadAsks("calls", "a@example.com"), []);
+  } finally {
+    delete globalThis.window;
+  }
 });
