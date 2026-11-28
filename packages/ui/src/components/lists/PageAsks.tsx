@@ -152,7 +152,7 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
       const session = await startBackgroundChat(text, ask.session);
       if (session !== ask.session) {
         // Not the chat it was (gone, or no longer theirs): the row follows the new one.
-        keepAsk({ ...ask, session, at: new Date().toISOString() });
+        keepAsk({ ...ask, session, at: new Date().toISOString(), before: 0 });
         dropAsk(ask.session);
         window.dispatchEvent(new Event(ASKS_CHANGED));
         return;
