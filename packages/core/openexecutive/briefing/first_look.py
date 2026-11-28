@@ -757,8 +757,10 @@ async def run_person(person: Any, *, gmail: Any = None, now: datetime | None = N
             lines = clean_lines(made.get("summary"), CARD_LINES)
             more = clean_lines(made.get("more"), MORE_LINES, besides=lines)
             result.lines = len(lines) + len(more)
-            _finish(person.id, DONE, _now(), lines, more)
-            _keep(person, made, material, today, result)
+            # Store work off the event loop, as take_on_maker does: a slow
+            # company DB mustn't stall chats while a batch runs.
+            await asyncio.to_thread(_finish, person.id, DONE, _now(), lines, more)
+            await asyncio.to_thread(_keep, person, made, material, today, result)
     except GmailError as exc:
         logger.warning("first_look: the mailbox failed (%s)", type(exc).__name__)
         _finish(person.id, FAILED, _now())
@@ -772,11 +774,14 @@ async def run_person(person: Any, *, gmail: Any = None, now: datetime | None = N
         return RunResult("error")
     from openexecutive.audit import log_event
 
-    log_event(
-        "first_look", "Learned from a newly connected mailbox", actor="executive", private=True,
-        private_to_person=int(person.id),
-        details={"lines": result.lines, "owed": result.owed, "repeats": result.repeats},
-    )
+    try:
+        log_event(
+            "first_look", "Learned from a newly connected mailbox", actor="executive", private=True,
+            private_to_person=int(person.id),
+            details={"lines": result.lines, "owed": result.owed, "repeats": result.repeats},
+        )
+    except Exception:
+        logger.warning("first_look: couldn't write the audit row", exc_info=True)
     return result
 
 
@@ -837,7 +842,12 @@ async def _run_due(person_ids: list[int], now: datetime) -> None:
             continue
         # Each run claims with its own start time, so a long batch neither
         # hides the reading card nor looks stale to another worker.
-        result = await run_person(person)
+        try:
+            result = await run_person(person)
+        except Exception:
+            logger.exception("first_look: run for %s crashed", person_id)
+            _checked[person_id] = _now()
+            continue
         if result.status not in ("ok", "empty"):
             _checked[person_id] = _now()
 
