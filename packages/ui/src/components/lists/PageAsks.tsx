@@ -67,9 +67,12 @@ function tagOf(shown: Shown, noun: { done: string }): { words: string; tone: Fol
   if (s.stage === "asked") return { words: "Needs your answer", tone: "warn" };
   if (s.stage === "done") return { words: noun.done, tone: "good" };
   if (allDecided(shown)) {
-    const statuses = s.cards.map((id) => shown.cards[id]);
-    if (statuses.some((st) => DONE_STATUSES.has(st))) return { words: noun.done, tone: "good" };
-    return statuses.every((st) => st === GONE) ? { words: "See the chat", tone: "plain" } : { words: "Not sent", tone: "plain" };
+    // Done only by an approved card of the page's own step: an approved
+    // meeting on the way to a text isn't the text.
+    if (s.own.some((id) => DONE_STATUSES.has(shown.cards[id]))) return { words: noun.done, tone: "good" };
+    const own = s.own.map((id) => shown.cards[id]);
+    if (own.length > 0 && own.every((st) => st !== GONE)) return { words: "Not sent", tone: "plain" };
+    return { words: "See the chat", tone: "plain" };
   }
   return { words: "Waiting on your OK", tone: "warn" };
 }

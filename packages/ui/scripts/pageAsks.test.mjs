@@ -52,7 +52,25 @@ test("a held step shows its card; the same card once", () => {
       ],
     },
   ];
-  assert.deepEqual(askStage(msgs, NOW, NOW), { stage: "waiting", cards: [7], reply: "It's ready for your OK." });
+  assert.deepEqual(askStage(msgs, NOW, NOW), { stage: "waiting", cards: [7], own: [], reply: "It's ready for your OK." });
+  assert.deepEqual(askStage(msgs, NOW, NOW, 0, ["send_text"]).own, [7]);
+});
+
+test("a card held for another step is shown, but isn't the page's own", () => {
+  const msgs = [
+    { role: "user", content: "Text Dana: Tuesday at 3?" },
+    {
+      role: "assistant",
+      content: "I'll book it once you OK it.",
+      actions: [{ type: "action_taken", tool: "create_calendar_event", summary: "Waiting for approval", decision_id: 4 }],
+    },
+  ];
+  assert.deepEqual(askStage(msgs, NOW, NOW, 0, ["send_text"]), {
+    stage: "waiting",
+    cards: [4],
+    own: [],
+    reply: "I'll book it once you OK it.",
+  });
 });
 
 test("a step that ran is done, in its chip's words", () => {

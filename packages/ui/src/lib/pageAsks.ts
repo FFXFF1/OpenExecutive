@@ -102,8 +102,10 @@ export function dropAsk(session: string): void {
 export type AskStage =
   // The turn is still going.
   | { stage: "working" }
-  // A step waits on the person's OK: these cards, shown in the row.
-  | { stage: "waiting"; cards: number[]; reply: string }
+  // A step waits on the person's OK: these cards, shown in the row. `own`
+  // are the ones held for the page's own step (send_text on Texts): only
+  // those, once approved, mean it did what was asked.
+  | { stage: "waiting"; cards: number[]; own: number[]; reply: string }
   // It did what was asked (a chip from one of the page's tools): what, in
   // the chips' words.
   | { stage: "done"; did: string[]; reply: string }
@@ -132,10 +134,14 @@ export function askStage(
   const reply = (last.content || "").trim();
   if (last.stopped) return { stage: "stuck", reply };
   const chips: ActionTaken[] = Array.isArray(last.actions) ? last.actions : [];
-  const cards = chips
-    .map((c) => c.decision_id)
-    .filter((id): id is number => typeof id === "number" && Number.isInteger(id));
-  if (cards.length > 0) return { stage: "waiting", cards: [...new Set(cards)], reply };
+  const held = chips.filter(
+    (c): c is ActionTaken & { decision_id: number } => typeof c.decision_id === "number" && Number.isInteger(c.decision_id),
+  );
+  if (held.length > 0) {
+    const cards = [...new Set(held.map((c) => c.decision_id))];
+    const own = [...new Set(held.filter((c) => doneTools.includes(c.tool)).map((c) => c.decision_id))];
+    return { stage: "waiting", cards, own, reply };
+  }
   // Done only by the page's own step (send_text on Texts): a contact saved
   // or a follow-up set on the way doesn't mean the text went.
   const did = chips
