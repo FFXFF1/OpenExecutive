@@ -81,6 +81,8 @@ TRIES = 3
 CHECK_AGAIN = timedelta(hours=1)
 # A card that says it is still reading stops saying so after this long.
 RUNNING_SHOWN = timedelta(hours=1)
+# A run still "running" this long after it started died with its process.
+STALE = RUNNING_SHOWN
 _MAX_TOKENS = 1500
 _MAX_RECIPIENTS = 25
 
@@ -230,10 +232,14 @@ def claim(person_id: int, now: datetime, *, db_path: Path | None = None) -> bool
         )
         if cur.rowcount:
             return True
+        # A run left "running" past STALE (the process died mid-run) counts
+        # as failed, with the same tries.
         cur = conn.execute(
             "UPDATE first_look SET state = ?, started_at = ?, tries = tries + 1 "
-            "WHERE person_id = ? AND state = ? AND tries < ? AND started_at <= ?",
-            (RUNNING, now.isoformat(), person_id, FAILED, TRIES, (now - RETRY_AFTER).isoformat()),
+            "WHERE person_id = ? AND tries < ? AND ("
+            "(state = ? AND started_at <= ?) OR (state = ? AND started_at <= ?))",
+            (RUNNING, now.isoformat(), person_id, TRIES, FAILED, (now - RETRY_AFTER).isoformat(),
+             RUNNING, (now - STALE).isoformat()),
         )
         return bool(cur.rowcount)
 
@@ -715,9 +721,10 @@ def _due(now: datetime) -> list[int]:
         look = get(person_id)
         if look is None:
             due.append(person_id)
-        elif look.state == FAILED and look.tries < TRIES:
+        elif look.state in (FAILED, RUNNING) and look.tries < TRIES:
             started = _parse(look.started_at)
-            if started is None or now - started >= RETRY_AFTER:
+            wait = RETRY_AFTER if look.state == FAILED else STALE
+            if started is None or now - started >= wait:
                 due.append(person_id)
     return due
 

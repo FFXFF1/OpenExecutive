@@ -6372,10 +6372,6 @@ export async function markTodaySeen(): Promise<string | null> {
   return body.seen_at ?? null;
 }
 
-// The owner cleared a Right now row: gone until something newer lands on it.
-// True when it was kept.
-// Got it on the First look card (it leaves Home), or Forget this (the lines
-// it learned are dropped too). True when it changed something.
 // What First look kept from your own mail, whether or not its Home card was
 // closed. Null when nothing is kept.
 export async function getFirstLook(): Promise<FirstLookCard | null> {
@@ -6384,6 +6380,8 @@ export async function getFirstLook(): Promise<FirstLookCard | null> {
   return (await res.json()) as FirstLookCard | null;
 }
 
+// Got it on the First look card (it leaves Home), or Forget this (the summary
+// lines are dropped too). True when it changed something.
 export async function settleFirstLook(how: "dismiss" | "forget"): Promise<boolean> {
   const res = await fetch(`${API_BASE}/today/first-look/${how}`, { method: "POST" });
   if (!res.ok) return false;
@@ -6391,6 +6389,8 @@ export async function settleFirstLook(how: "dismiss" | "forget"): Promise<boolea
   return body.dismissed === true || body.forgotten === true;
 }
 
+// The owner cleared a Right now row: gone until something newer lands on it.
+// True when it was kept.
 export async function dismissRightNowRow(key: string): Promise<boolean> {
   const res = await fetch(`${API_BASE}/today/right-now/dismiss`, {
     method: "POST",

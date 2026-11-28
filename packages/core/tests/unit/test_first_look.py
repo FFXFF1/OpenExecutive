@@ -299,3 +299,13 @@ def test_memory_serves_only_the_callers_own_lines(owner: Any, monkeypatch: pytes
     monkeypatch.setattr(chat_route, "_resolve_caller_person_id", lambda request: owner.id)
     assert client.get("/today/first-look").json()["lines"] == ["You work most with Priya."]
     assert client.post("/today/first-look/forget").json() == {"forgotten": True}
+
+
+def test_a_run_left_running_by_a_dead_process_is_picked_up_again(owner: Any) -> None:
+    assert first_look.claim(owner.id, NOW)
+    soon = NOW + timedelta(minutes=10)
+    assert first_look._due(soon) == [] and not first_look.claim(owner.id, soon)
+    later = NOW + first_look.STALE
+    assert first_look._due(later) == [owner.id]
+    assert first_look.claim(owner.id, later)
+    assert first_look.get(owner.id).tries == 2  # type: ignore[union-attr]

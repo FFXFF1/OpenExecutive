@@ -53,7 +53,7 @@ export default function FirstLookMemory() {
         </button>
       </div>
       <p className="mt-1 text-sm text-fg-muted">
-        What I learned from your last 90 days of sent email when you connected it. Only you see this.
+        What I learned from your last 90 days of sent email when you connected it. Only you see this. Forget this drops these lines; a promise it put in your brief or an offer on Home stays there until you clear it.
       </p>
       <ul className="mt-2 space-y-1.5">
         {[...kept.lines, ...kept.more].map((line) => (
