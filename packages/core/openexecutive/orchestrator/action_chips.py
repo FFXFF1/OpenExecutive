@@ -90,6 +90,9 @@ SIDE_EFFECTING_TOOLS: frozenset[str] = frozenset({
     "save_my_email_attachment",
     # Act as me: a reminder to the speaker alone
     "remind_me",
+    # Texts: a text from the person's own phone, through their browser
+    # (orchestrator/text_tools.py): sent, on its way, or not known to have gone
+    "send_text",
     # Act as me: a card of actions left for the speaker to approve
     "propose_actions",
     # Meetings: booked, or proposed on an approval card
@@ -379,6 +382,23 @@ def summarize_action(
         summary = f"Reminder set for {when}" if when else "Reminder set"
         payload["summary"] = f"{summary}: {text}" if text else summary
         payload["target"] = None
+    elif tool_name == "send_text":
+        # Only a text handed over earns a chip; what the browser said decides
+        # the words, never more than it confirmed.
+        status = (parsed or {}).get("status")
+        if status not in ("sent", "on_its_way", "unsure"):
+            return None
+        from openexecutive.orchestrator.text_tools import recipient_words
+
+        who = recipient_words(tool_input) or "someone"
+        if status == "sent":
+            payload["summary"] = f"Texted {who}"
+        elif status == "on_its_way":
+            payload["summary"] = f"Text to {who} on its way"
+        else:
+            payload["summary"] = f"Not sure the text to {who} went"
+        payload["target"] = who
+        payload["link"] = "/texts"
     elif tool_name == "propose_actions":
         # A card carried out on its own (allowed in training) says what it did.
         if (parsed or {}).get("status") == "done_on_its_own":

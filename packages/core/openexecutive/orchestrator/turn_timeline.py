@@ -235,8 +235,8 @@ class Step:
     note: str = ""
     # Its tool leaves an action chip whenever it works (a built-in write, a
     # connected app's tool, an extension tool with a chip): with no chip,
-    # it didn't go through. A tool that never makes a chip (send_text,
-    # save_file) can't say either way, so its step reads as done.
+    # it didn't go through. A tool that never makes a chip (save_file)
+    # can't say either way, so its step reads as done.
     confirms: bool = False
     # The round's tool, as its activity named it.
     tool: str = ""
