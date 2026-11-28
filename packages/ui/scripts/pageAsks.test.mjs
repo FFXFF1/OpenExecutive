@@ -291,3 +291,23 @@ test("a question back answered in Open chat moves the row on", () => {
   // Only the unrelated turn so far: still the question.
   assert.deepEqual(askStage(msgs.slice(0, 4), NOW, NOW, 0, ["send_text"]), { stage: "asked", reply: "What's Dana's number?" });
 });
+
+test("an answer sent while Open chat was still answering finds its own turn", () => {
+  const earlier = [{ role: "user", content: "Text Dana" }, { role: "assistant", content: "What's Dana's number?" }];
+  // The Open chat turn ends first and saves its rows after `before`.
+  const msgs = [
+    ...earlier,
+    { role: "user", content: "Text Sam hi" },
+    { role: "assistant", content: "Sent.", actions: [{ type: "action_taken", tool: "send_text", summary: "Texted Sam" }] },
+  ];
+  assert.deepEqual(askStage(msgs, NOW - 1000, NOW, 2, ["send_text"], "617 555 0142"), { stage: "working" });
+  const answered = [
+    ...msgs,
+    { role: "user", content: "617 555 0142" },
+    { role: "assistant", content: "Sent.", actions: [{ type: "action_taken", tool: "send_text", summary: "Texted Dana" }] },
+  ];
+  assert.deepEqual(askStage(answered, NOW - 1000, NOW, 2, ["send_text"], "617 555 0142").did, ["Texted Dana"]);
+  // Kept across a reload.
+  const kept = parseAsks(JSON.stringify([ask("a", 1, { before: 2, answer: "617 555 0142" }), ask("b", 1, { answer: 5 })]), NOW);
+  assert.deepEqual(kept.map((a) => [a.session, a.answer]), [["a", "617 555 0142"]]);
+});

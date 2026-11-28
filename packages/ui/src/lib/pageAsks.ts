@@ -29,6 +29,9 @@ export interface PageAsk {
   // How many messages the chat had when it was last answered from the row
   // (askStage's `before`), so a reload mid-answer still waits for the reply.
   before?: number;
+  // That answer, as sent: a turn still answering in Open chat when it went in
+  // saves its own rows after `before` first, so the row finds its ask by this.
+  answer?: string;
 }
 
 const KEY = "oe.pageAsks";
@@ -52,6 +55,7 @@ function isAsk(v: unknown): v is PageAsk {
   if (a.before !== undefined && !(typeof a.before === "number" && Number.isInteger(a.before) && a.before >= 0)) {
     return false;
   }
+  if (a.answer !== undefined && typeof a.answer !== "string") return false;
   return ["owner", "session", "page", "who", "what", "at"].every((k) => typeof a[k] === "string") && Boolean(a.session);
 }
 
@@ -149,12 +153,14 @@ export function askStage(
   now: number = Date.now(),
   before = 0,
   doneTools: readonly string[] = [],
+  sentAnswer?: string,
 ): AskStage {
   const recent = messages.slice(before);
-  // The row's own ask: the first one after `before` (a new chat's first, or
-  // the answer sent from the row). Asks typed later in Open chat are other
-  // turns, and don't change what the row says.
-  const ownAsk = recent.findIndex((m) => m.role === "user");
+  // The row's own ask: the first one after `before` (a new chat's first), or
+  // the answer sent from the row, found by its words. Asks typed later in
+  // Open chat are other turns, and don't change what the row says.
+  const sent = sentAnswer?.trim();
+  const ownAsk = recent.findIndex((m) => m.role === "user" && (!sent || (m.content || "").trim() === sent));
   const at = ownAsk < 0 ? -1 : recent.findIndex((m, i) => i > ownAsk && m.role === "assistant");
   if (at < 0) {
     return now - asked > STUCK_MS ? { stage: "stuck", reply: "" } : { stage: "working" };

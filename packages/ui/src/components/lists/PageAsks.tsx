@@ -98,6 +98,8 @@ function AskRow({
   const [asked, setAsked] = useState(() => Date.parse(ask.at));
   // How many messages the chat had when the latest ask went in (askStage).
   const [before, setBefore] = useState(() => ask.before ?? 0);
+  // The answer sent from the row, if any (askStage's `sentAnswer`).
+  const [sentAnswer, setSentAnswer] = useState(() => ask.answer);
   const count = useRef(0);
   // Looks in a row that couldn't read the chat (gone, or no longer theirs).
   const misses = useRef(0);
@@ -128,7 +130,7 @@ function AskRow({
       if (signal.aborted) return null;
       misses.current = 0;
       count.current = messages.length;
-      const stage = askStage(messages, asked, Date.now(), before, doneTools);
+      const stage = askStage(messages, asked, Date.now(), before, doneTools, sentAnswer);
       const cards: Record<number, string> = {};
       if (stage.stage === "waiting") {
         await Promise.all(
@@ -151,7 +153,7 @@ function AskRow({
       if (!signal.aborted) setShown({ stage, cards });
       return { stage, cards };
     },
-    [ask.session, asked, before, doneTools],
+    [ask.session, asked, before, doneTools, sentAnswer],
   );
 
   useEffect(() => {
@@ -204,16 +206,17 @@ function AskRow({
       const session = await startBackgroundChat(text, ask.session);
       if (session !== ask.session) {
         // Not the chat it was (gone, or no longer theirs): the row follows the new one.
-        keepAsk({ ...ask, session, at: new Date().toISOString(), before: 0 });
+        keepAsk({ ...ask, session, at: new Date().toISOString(), before: 0, answer: undefined });
         dropAsk(ask.session);
         window.dispatchEvent(new Event(ASKS_CHANGED));
         return;
       }
       // Kept on the ask too, so a reload before the reply still waits for it.
       const now = Date.now();
-      keepAsk({ ...ask, at: new Date(now).toISOString(), before: count.current });
+      keepAsk({ ...ask, at: new Date(now).toISOString(), before: count.current, answer: text });
       setAnswer("");
       setBefore(count.current);
+      setSentAnswer(text);
       setAsked(now);
       setShown({ stage: { stage: "working" }, cards: {} });
       setTick((n) => n + 1);
