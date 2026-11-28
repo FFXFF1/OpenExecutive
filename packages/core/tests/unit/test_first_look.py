@@ -96,8 +96,10 @@ def _mailbox() -> FakeMailbox:
         _sent(PRIYA, "Here is this week's report.", days_ago=9, subject="Friday report"),
         _sent("news@list.example", "unsubscribe", days_ago=3),
         _sent("old@far.example", "Long ago", days_ago=120, name="Old Friend"),
+        _sent("dan@co.example", "Microsoft Teams meeting. Join on your computer", days_ago=4, name="Dan Lee"),
     ]
     box.sent[2].mailing_list = True
+    box.sent[4].calendar_invite = True
     box.events = [
         CalendarEvent(id="e1", title="Weekly 1:1", start=(NOW - timedelta(days=7)).isoformat(), end="",
                       attendees=("Dan Lee <dan@co.example>",), response="organizer"),
@@ -167,7 +169,7 @@ def test_the_first_look_reads_own_sent_words_and_keeps_what_it_learned(
     (prompt,) = seen
     # Their own words only: not the quoted mail, a list, or older than 90 days.
     assert "I'll send the proposal" in prompt and "send it now" not in prompt
-    assert "unsubscribe" not in prompt and "Long ago" not in prompt
+    assert "unsubscribe" not in prompt and "Long ago" not in prompt and "Teams meeting" not in prompt
     assert "Weekly 1:1" in prompt and 'times="2"' in prompt
     assert "Priya Shah" in prompt and PRIYA not in prompt
 

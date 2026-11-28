@@ -421,7 +421,8 @@ async def gather(client: Any, *, own: set[str], now: datetime) -> Material:
         when = _sent_at(message)
         if (
             when is None or when < since or message.mailing_list or message.bulk or message.auto_generated
-            or getattr(message, "ghostwritten", False)
+            or getattr(message, "ghostwritten", False) or getattr(message, "calendar_invite", False)
+            or getattr(message, "delivery_report", False)
         ):
             continue
         to = [a for a in dict.fromkeys([*message.to, *message.cc]) if a and a not in own]
