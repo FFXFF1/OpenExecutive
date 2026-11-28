@@ -405,6 +405,11 @@ def summarize_action(
             payload["unsure"] = True
         payload["target"] = who
         payload["link"] = "/texts"
+        # Which send: the line saying how it went later carries the same id
+        # (``texts._outcome_chips``).
+        send_id = (parsed or {}).get("send_id")
+        if isinstance(send_id, int) and not isinstance(send_id, bool):
+            payload["send_id"] = send_id
     elif tool_name == "propose_actions":
         # A card carried out on its own (allowed in training) says what it did.
         if (parsed or {}).get("status") == "done_on_its_own":

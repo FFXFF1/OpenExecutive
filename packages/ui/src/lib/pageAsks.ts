@@ -135,8 +135,8 @@ function ownChips(message: ChatMessage, doneTools: readonly string[]): ActionTak
  * it was sent: a turn saves the ask and its reply together when it ends, so
  * until the chat has the ask after that, the reply on show is the earlier
  * one. The turn's reply is the first assistant message after the latest
- * ask; a line after it saying how its step went (a text that was on its
- * way, texts._tell) tells how that ended. */
+ * ask; a line in the chat saying how its step went (a text that was on its
+ * way, texts._tell), matched by the chips' send_id, tells how that ended. */
 export function askStage(
   messages: ChatMessage[],
   asked: number,
@@ -167,22 +167,31 @@ export function askStage(
   if (own.length === 0) return { stage: "asked", reply };
   const did = own.map((c) => (c.summary || "").trim());
   const pending = own.every((c) => c.pending === true);
-  const later = recent.slice(at + 1).filter((m) => m.role === "assistant");
-  if (pending && later.length > 0) {
-    // How the steps on their way went, one line each in the chat once each
-    // settled (texts._tell): until every one is in, it is still on its way.
-    if (later.length < own.length) return { stage: "done", did, unsure: false, pending: true, failed: false, reply };
-    const told = later.slice(0, own.length);
-    const outcome = told.flatMap((m) => ownChips(m, doneTools));
-    const words = told.map((m) => (m.content || "").trim()).filter(Boolean).join("\n");
+  const ids = own.map((c) => c.send_id).filter((id): id is number => typeof id === "number");
+  if (pending && ids.length === own.length) {
+    // How each step on its way went is a line in the chat with a chip of the
+    // same send_id (texts._tell). It can be saved before or after this turn's
+    // rows, so look for it anywhere but the reply; until every one is in, it
+    // is still on its way.
+    const told = new Map<number, { chip: ActionTaken; words: string }>();
+    recent.forEach((m, i) => {
+      if (i === at || m.role !== "assistant") return;
+      for (const c of ownChips(m, doneTools)) {
+        if (typeof c.send_id === "number" && ids.includes(c.send_id) && c.pending !== true && !told.has(c.send_id)) {
+          told.set(c.send_id, { chip: c, words: (m.content || "").trim() });
+        }
+      }
+    });
+    if (told.size < new Set(ids).size) return { stage: "done", did, unsure: false, pending: true, failed: false, reply };
+    const outcome = [...new Set(ids)].map((id) => told.get(id)!);
+    const went = outcome.filter((o) => !o.chip.failed).map((o) => o.chip);
     return {
       stage: "done",
-      did: outcome.map((c) => (c.summary || "").trim()),
-      // A line with no chip is a step that didn't go.
-      failed: told.some((m) => ownChips(m, doneTools).length === 0),
-      unsure: outcome.length > 0 && outcome.every((c) => c.unsure === true),
+      did: went.map((c) => (c.summary || "").trim()),
+      failed: outcome.some((o) => o.chip.failed === true),
+      unsure: went.length > 0 && went.every((c) => c.unsure === true),
       pending: false,
-      reply: words,
+      reply: [...new Set(outcome.map((o) => o.words).filter(Boolean))].join("\n"),
     };
   }
   return { stage: "done", did, unsure: own.every((c) => c.unsure === true), pending, failed: false, reply };

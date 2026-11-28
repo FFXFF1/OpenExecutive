@@ -665,17 +665,21 @@ def _tell(send: Send, *, db_path: Path | None = None) -> None:
         logging.getLogger(__name__).exception("texts: couldn't say how send %s went", send.id)
 
 
-def _outcome_chips(send: Send, who: str) -> str | None:
+def _outcome_chips(send: Send, who: str) -> str:
     """The chip on the line saying how a send went, as the chat saves chips
-    (``action_chips.summarize_action``'s words): one that went or may have
-    has its chip; one that didn't go has none, as a failed step never does."""
+    (``action_chips.summarize_action``'s words), with the send's id, as the
+    chip that said it was on its way has. One that didn't go is marked
+    ``failed``: the chat shows no chip for it, as a failed step has none,
+    and a page following the send reads it."""
     if send.status == SENT:
         chip: dict[str, Any] = {"summary": f"Texted {who}"}
     elif send.status == UNSURE:
         chip = {"summary": f"Not sure the text to {who} went", "unsure": True}
     else:
-        return None
-    return json.dumps([{"type": "action_taken", "tool": "send_text", "target": who, "link": "/texts", **chip}])
+        chip = {"summary": f"Text to {who} didn't go", "failed": True}
+    return json.dumps([
+        {"type": "action_taken", "tool": "send_text", "target": who, "link": "/texts", "send_id": send.id, **chip},
+    ])
 
 
 def _tell_on_card(send: Send, *, db_path: Path | None = None) -> None:

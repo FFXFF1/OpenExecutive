@@ -407,7 +407,7 @@ export default function Message({
 
         {status && <div className="mt-3">{status}</div>}
 
-        {actions && actions.length > 0 && <ActionChips actions={dropReplaced(actions)} />}
+        {actions && actions.length > 0 && <ActionChips actions={dropReplaced(actions).filter((a) => !a.failed)} />}
 
         {memory}
 

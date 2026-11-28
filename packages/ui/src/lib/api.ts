@@ -36,6 +36,12 @@ export interface ActionTaken {
   // The step is on its way, not confirmed yet (a text its browser hasn't
   // sent): a later line in the chat says how it went.
   pending?: boolean;
+  // That later line's own chip when the step didn't go: never shown, it only
+  // ties the line to its step by `send_id`.
+  failed?: boolean;
+  // The text a chip is about (send_text), shared by the step's chip and the
+  // line saying how it went.
+  send_id?: number;
 }
 
 export interface ChatDraft {

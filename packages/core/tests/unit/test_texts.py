@@ -1617,7 +1617,8 @@ def test_the_line_saying_how_a_send_went_carries_its_chip(ids: dict[str, int]) -
     said = session_store.load_messages("chat-3", db_path=episodic.DB_PATH)
     chips = [m.get("actions") for m in said]
     assert chips[0] == [{"type": "action_taken", "tool": "send_text", "target": "Dana Ruiz", "link": "/texts",
-                         "summary": "Texted Dana Ruiz"}]
+                         "send_id": went.id, "summary": "Texted Dana Ruiz"}]
     assert chips[1][0]["unsure"] is True and chips[1][0]["summary"] == "Not sure the text to Dana Ruiz went"
-    # One that didn't go has no chip.
-    assert chips[2] is None
+    assert chips[1][0]["send_id"] == unsure.id
+    # One that didn't go is marked failed, for the page following it.
+    assert chips[2][0]["failed"] is True and chips[2][0]["send_id"] == failed.id

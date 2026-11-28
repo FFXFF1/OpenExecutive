@@ -167,24 +167,20 @@ test("a page shows only the signed-in person's own asks", () => {
   }
 });
 
+const onWay = (who, id) => ({ type: "action_taken", tool: "send_text", summary: `Text to ${who} on its way`, pending: true, send_id: id });
+const went = (who, id) => ({ type: "action_taken", tool: "send_text", summary: `Texted ${who}`, send_id: id });
+const didnt = (who, id) => ({ type: "action_taken", tool: "send_text", summary: `Text to ${who} didn't go`, failed: true, send_id: id });
+
 test("a step on its way is pending until the chat says how it went", () => {
   const sent = [
     { role: "user", content: "Text Dana" },
-    {
-      role: "assistant",
-      content: "It's on its way.",
-      actions: [{ type: "action_taken", tool: "send_text", summary: "Text to Dana on its way", pending: true }],
-    },
+    { role: "assistant", content: "It's on its way.", actions: [onWay("Dana", 1)] },
   ];
   const waiting = askStage(sent, NOW, NOW, 0, ["send_text"]);
   assert.equal(waiting.stage, "done");
   assert.equal(waiting.pending, true);
-  // It went: the later line carries its chip.
-  const went = [
-    ...sent,
-    { role: "assistant", content: 'Texted Dana: "running late"', actions: [{ type: "action_taken", tool: "send_text", summary: "Texted Dana" }] },
-  ];
-  assert.deepEqual(askStage(went, NOW, NOW, 0, ["send_text"]), {
+  const ok = [...sent, { role: "assistant", content: 'Texted Dana: "running late"', actions: [went("Dana", 1)] }];
+  assert.deepEqual(askStage(ok, NOW, NOW, 0, ["send_text"]), {
     stage: "done",
     did: ["Texted Dana"],
     unsure: false,
@@ -192,19 +188,41 @@ test("a step on its way is pending until the chat says how it went", () => {
     failed: false,
     reply: 'Texted Dana: "running late"',
   });
-  // It didn't go: the later line has no chip.
-  const failed = [...sent, { role: "assistant", content: "I couldn't text Dana: no signal. Nothing went." }];
-  const stage = askStage(failed, NOW, NOW, 0, ["send_text"]);
+  const bad = [...sent, { role: "assistant", content: "I couldn't text Dana: no signal. Nothing went.", actions: [didnt("Dana", 1)] }];
+  const stage = askStage(bad, NOW, NOW, 0, ["send_text"]);
   assert.equal(stage.stage, "done");
   assert.equal(stage.failed, true);
+  assert.deepEqual(stage.did, []);
   assert.equal(stage.reply, "I couldn't text Dana: no signal. Nothing went.");
+});
+
+test("the line saying how it went counts when it was saved before the turn's own rows", () => {
+  // The send settled while the turn was still running: its line is saved
+  // first, then the ask and its reply when the turn ends.
+  const msgs = [
+    { role: "assistant", content: "Texted Dana", actions: [went("Dana", 4)] },
+    { role: "user", content: "Text Dana" },
+    { role: "assistant", content: "It's on its way.", actions: [onWay("Dana", 4)] },
+  ];
+  const stage = askStage(msgs, NOW, NOW, 0, ["send_text"]);
+  assert.equal(stage.pending, false);
+  assert.deepEqual(stage.did, ["Texted Dana"]);
+});
+
+test("a line about another text doesn't settle this one", () => {
+  const msgs = [
+    { role: "user", content: "Text Dana" },
+    { role: "assistant", content: "It's on its way.", actions: [onWay("Dana", 2)] },
+    { role: "assistant", content: "Texted Sam", actions: [went("Sam", 9)] },
+  ];
+  assert.equal(askStage(msgs, NOW, NOW, 0, ["send_text"]).pending, true);
 });
 
 test("a line after a reply that wasn't on its way doesn't change it", () => {
   const msgs = [
     { role: "user", content: "Text Dana" },
     { role: "assistant", content: "What's her number?" },
-    { role: "assistant", content: "Texted Sam: hi" },
+    { role: "assistant", content: "Texted Sam: hi", actions: [went("Sam", 3)] },
   ];
   assert.deepEqual(askStage(msgs, NOW, NOW, 0, ["send_text"]), { stage: "asked", reply: "What's her number?" });
 });
@@ -213,19 +231,18 @@ test("a line from an earlier turn before the answer is saved is no reply to it",
   const msgs = [
     { role: "user", content: "Text Dana" },
     { role: "assistant", content: "What's her number?" },
-    { role: "assistant", content: "Texted Sam: hi" },
+    { role: "assistant", content: "Texted Sam: hi", actions: [went("Sam", 3)] },
   ];
   assert.deepEqual(askStage(msgs, NOW - 1000, NOW, 2, ["send_text"]), { stage: "working" });
 });
 
 test("two texts on their way are done once both lines are in, and failed if either didn't go", () => {
-  const pending = (who) => ({ type: "action_taken", tool: "send_text", summary: `Text to ${who} on its way`, pending: true });
   const sent = [
     { role: "user", content: "Text Dana and Sam I'm late" },
-    { role: "assistant", content: "Both on their way.", actions: [pending("Dana"), pending("Sam")] },
+    { role: "assistant", content: "Both on their way.", actions: [onWay("Dana", 5), onWay("Sam", 6)] },
   ];
-  const dana = { role: "assistant", content: "I couldn't text Dana. Nothing went." };
-  const sam = { role: "assistant", content: "Texted Sam", actions: [{ type: "action_taken", tool: "send_text", summary: "Texted Sam" }] };
+  const dana = { role: "assistant", content: "I couldn't text Dana. Nothing went.", actions: [didnt("Dana", 5)] };
+  const sam = { role: "assistant", content: "Texted Sam", actions: [went("Sam", 6)] };
   assert.equal(askStage([...sent, sam], NOW, NOW, 0, ["send_text"]).pending, true);
   const both = askStage([...sent, dana, sam], NOW, NOW, 0, ["send_text"]);
   assert.equal(both.stage, "done");
