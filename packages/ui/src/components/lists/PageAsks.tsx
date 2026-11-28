@@ -72,6 +72,7 @@ function tagOf(shown: Shown, noun: { done: string }): { words: string; tone: Fol
     if (s.unsure) return { words: "Not sure it went", tone: "warn" };
     // Handed over but not confirmed yet: never says more than the chip.
     if (s.pending) return { words: "On its way", tone: "good" };
+    if (s.booked) return { words: "Booked", tone: "good" };
     return { words: noun.done, tone: "good" };
   }
   if (allDecided(shown)) {

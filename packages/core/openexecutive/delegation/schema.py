@@ -162,7 +162,10 @@ _DDL: tuple[str, ...] = (
     # The chat whose person asked for it (an errand), however fast it went;
     # NULL for a reply a texts turn or an approved card sent. Its first answer
     # is kept as a heard note (``memory.history_heard``).
-    "  asked_in TEXT"
+    "  asked_in TEXT,"
+    # When to send it (a text booked for later); NULL to send now. Its
+    # browser isn't handed it before then, and its hour counts from then.
+    "  send_at TEXT"
     ")",
     # The owner's "Let team members use Act as me": one row, absent means off.
     f"CREATE TABLE IF NOT EXISTS {TEAM_TABLE} ("
@@ -469,6 +472,14 @@ def _add_text_send_asked_in(conn: sqlite3.Connection) -> None:
         conn.commit()
 
 
+def _add_text_send_at(conn: sqlite3.Connection) -> None:
+    """Give a text sends table made before ``send_at`` existed the column."""
+    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({TEXT_SENDS_TABLE})")}
+    if "send_at" not in columns:
+        conn.execute(f"ALTER TABLE {TEXT_SENDS_TABLE} ADD COLUMN send_at TEXT")
+        conn.commit()
+
+
 def _add_text_conversation_note(conn: sqlite3.Connection) -> None:
     """Give a text conversations table made before ``note`` existed the columns."""
     columns = {row[1] for row in conn.execute(f"PRAGMA table_info({TEXT_CONVERSATIONS_TABLE})")}
@@ -493,4 +504,5 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     _add_draft_from_executive(conn)
     _add_text_send_log_id(conn)
     _add_text_send_asked_in(conn)
+    _add_text_send_at(conn)
     _add_text_conversation_note(conn)

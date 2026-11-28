@@ -86,6 +86,7 @@ test("a step that ran is done, in its chip's words", () => {
     unsure: false,
     pending: false,
     failed: false,
+    booked: false,
     reply: "Sent.",
   });
 });
@@ -186,6 +187,7 @@ test("a step on its way is pending until the chat says how it went", () => {
     unsure: false,
     pending: false,
     failed: false,
+    booked: false,
     reply: 'Texted Dana: "running late"',
   });
   const bad = [...sent, { role: "assistant", content: "I couldn't text Dana: no signal. Nothing went.", actions: [didnt("Dana", 1)] }];
@@ -336,4 +338,20 @@ test("a reply with one text sent and one on its way waits for the second", () =>
     },
   ];
   assert.equal(askStage(mixed, NOW, NOW, 0, ["send_text"]).unsure, true);
+});
+
+test("a step booked for later is done and booked", () => {
+  const msgs = [
+    { role: "user", content: "Text Dana on Tuesday" },
+    {
+      role: "assistant",
+      content: "Booked for Tuesday at 9.",
+      actions: [{ type: "action_taken", tool: "send_text", summary: "Text to Dana booked on Tue Dec 1 at 9:00 AM", booked: true, send_id: 3 }],
+    },
+  ];
+  const stage = askStage(msgs, NOW, NOW, 0, ["send_text"]);
+  assert.equal(stage.stage, "done");
+  assert.equal(stage.booked, true);
+  assert.equal(stage.pending, false);
+  assert.equal(stage.unsure, false);
 });

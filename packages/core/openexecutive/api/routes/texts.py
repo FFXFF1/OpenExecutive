@@ -10,6 +10,10 @@
 - ``GET /delegation/texts/next``: the extension asks for the next text to
   send, waiting up to ``wait`` seconds for one.
 - ``POST /delegation/texts/sends/{id}``: the extension says how a send went.
+- ``GET /delegation/texts/booked``: the Texts page's Coming up: their texts
+  booked for later that haven't gone.
+- ``PUT /delegation/texts/booked/{id}``: move one to another time.
+- ``DELETE /delegation/texts/booked/{id}``: cancel one; it never goes.
 
 Every route acts on the signed-in caller's own texts only
 (``delegation._caller``). The extension calls them from an Open Executive tab,
@@ -27,6 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from openexecutive.api.routes.delegation import _caller, _person_id
 from openexecutive.delegation import texts as tx
+from openexecutive.orchestrator.text_tools import BOOK_WITHIN
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +145,33 @@ async def _state(person_id: int) -> TextsOut:
     )
 
 
+class BookedOut(BaseModel):
+    id: int
+    # Who it is to, in words, and their number when it is to one.
+    who: str
+    number: str
+    text: str
+    # When it goes (ISO, UTC).
+    at: str
+
+
+class BookedListOut(BaseModel):
+    booked: list[BookedOut]
+
+
+class MoveIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # When it should go instead, with its offset; now or earlier sends it now.
+    at: datetime
+
+
+def _booked_out(send: tx.Send) -> BookedOut:
+    return BookedOut(
+        id=send.id, who=tx.send_who(send), number=send.to_number, text=send.text, at=send.send_at or send.created_at,
+    )
+
+
 @router.get("", response_model=TextsOut)
 async def get_texts(request: Request) -> TextsOut:
     return await _state(_person_id(_caller(request)))
@@ -240,3 +272,39 @@ async def send_result(request: Request, send_id: int, body: SendResultIn) -> Sen
     if settled is None:
         raise HTTPException(status_code=404, detail="not_found")
     return SendResultOut(id=settled.id, status=settled.status)
+
+
+@router.get("/booked", response_model=BookedListOut)
+async def get_booked(request: Request) -> BookedListOut:
+    """The caller's own texts booked for later, soonest first."""
+    person_id = _person_id(_caller(request))
+    settings = await asyncio.to_thread(tx.get_settings, person_id)
+    if not settings.active:
+        return BookedListOut(booked=[])
+    found = await asyncio.to_thread(tx.booked, person_id)
+    return BookedListOut(booked=[await asyncio.to_thread(_booked_out, s) for s in found])
+
+
+@router.put("/booked/{send_id}", response_model=BookedOut)
+async def move_booked(request: Request, send_id: int, body: MoveIn) -> BookedOut:
+    """Move one of the caller's booked texts. Another person's, or one that
+    has gone, is not found."""
+    person_id = _person_id(_caller(request))
+    at = body.at if body.at.tzinfo else body.at.replace(tzinfo=UTC)
+    if at > datetime.now(UTC) + BOOK_WITHIN:
+        raise HTTPException(status_code=422, detail="A text can be booked up to 30 days ahead.")  # input-safety
+    moved = await asyncio.to_thread(tx.move_send, person_id, send_id, at)
+    if moved is None:
+        raise HTTPException(status_code=404, detail="That text has already gone, or isn't there.")  # input-safety
+    # On the loop: its looks for being overdue are timed there.
+    tx.moved(person_id, moved)
+    return await asyncio.to_thread(_booked_out, moved)
+
+
+@router.delete("/booked/{send_id}", status_code=204)
+async def cancel_booked(request: Request, send_id: int) -> None:
+    """Cancel one of the caller's booked texts: it never goes."""
+    person_id = _person_id(_caller(request))
+    if not await asyncio.to_thread(tx.cancel_send, person_id, send_id):
+        raise HTTPException(status_code=404, detail="That text has already gone, or isn't there.")  # input-safety
+    tx.forget_looks(send_id)

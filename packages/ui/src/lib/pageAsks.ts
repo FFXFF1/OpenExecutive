@@ -121,9 +121,9 @@ export type AskStage =
   // It did what was asked (a chip from one of the page's tools): what, in
   // the chips' words. `unsure` when every such chip says it may not have
   // happened (a text the browser couldn't confirm); `pending` while every
-  // one is on its way and how it went isn't in yet; `failed` when the line
-  // saying how it went has no chip (it didn't go).
-  | { stage: "done"; did: string[]; unsure: boolean; pending: boolean; failed: boolean; reply: string }
+  // one is on its way and how it went isn't in yet; `failed` when one
+  // didn't go; `booked` when every one is booked for later.
+  | { stage: "done"; did: string[]; unsure: boolean; pending: boolean; failed: boolean; booked: boolean; reply: string }
   // It answered without doing what was asked (it may have done something
   // else on the way): most often a question back.
   | { stage: "asked"; reply: string }
@@ -224,6 +224,8 @@ export function askStage(
     // doubt too.
     unsure: late || went.some((c) => c.unsure === true),
     pending: stillPending && !late,
+    // Every one booked for later (Text later): not gone yet.
+    booked: outcome.every((c) => c.booked === true),
     reply: stillPending || lines.length === 0 ? reply : lines.join("\n"),
   };
 }

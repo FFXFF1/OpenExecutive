@@ -12991,7 +12991,12 @@ delegation:
     OK gives them nothing they lack, and their texts stay off other lists.
     A send waits for the browser (long-poll
     GET /delegation/texts/next, at most 20 s); untaken in an hour it fails
-    with a reason and the chat is told. Never claims sent before Google
+    with a reason and the chat is told. A text booked for later (send_text
+    at, ISO 8601 with offset, up to 30 days ahead; Rufus 2026-11-28 wanted
+    Texts to schedule like Calls) keeps send_at: not handed out before then,
+    its hour counts from then, hidden from the Texts list until it goes, and
+    listed, moved or cancelled under Coming up (GET/PUT/DELETE
+    /delegation/texts/booked); its Take the lead row is "sending" until it goes. Never claims sent before Google
     Messages shows it. A turn no chat shows (new texts, an approved card)
     tells a text that didn't go on a card of the person's own (source texts,
     a personal source). A turn that read mail never reads texts

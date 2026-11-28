@@ -386,11 +386,18 @@ def summarize_action(
         # Only a text handed over earns a chip; what the browser said decides
         # the words, never more than it confirmed.
         status = (parsed or {}).get("status")
-        if status not in ("sent", "on_its_way", "unsure"):
+        if status not in ("sent", "on_its_way", "unsure", "booked"):
             return None
         # Who, as send_text worked it out: no database read here, on the loop.
         who = str((parsed or {}).get("who") or "").strip() or "someone"
-        if status == "sent":
+        if status == "booked":
+            from openexecutive.orchestrator.text_tools import when_words
+
+            when = when_words(tool_input)
+            payload["summary"] = f"Text to {who} booked {when}" if when else f"Text to {who} booked"
+            # Not gone yet: a page showing the chip says it is booked.
+            payload["booked"] = True
+        elif status == "sent":
             payload["summary"] = f"Texted {who}"
         elif status == "on_its_way":
             payload["summary"] = f"Text to {who} on its way"

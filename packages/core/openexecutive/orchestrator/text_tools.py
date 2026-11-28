@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,8 @@ READ_TEXTS = "read_texts"
 # How long a send waits to hear from the browser before saying it's on its way.
 SETTLE_WAIT_S = 25.0
 _POLL_S = 1.0
+# How far ahead a text can be booked: it is kept no longer than texts are.
+BOOK_WITHIN = timedelta(days=30)
 
 READ_TEXTS_TOOL: dict[str, Any] = {
     "name": READ_TEXTS,
@@ -57,7 +60,9 @@ SEND_TEXT_TOOL: dict[str, Any] = {
         "Send a text from the person's own phone number (through Google Messages in their browser). Either in "
         "one of their conversations (conversation_id, from read_texts or the new texts you were shown), or to a "
         "phone number (to), for someone they haven't texted lately: look the number up on People first. Write "
-        "it as they would text: short and plain, no greeting line or sign-off unless they use one."
+        "it as they would text: short and plain, no greeting line or sign-off unless they use one. To send it "
+        "later, give at: it is booked and goes from their phone then (Chrome open on their computer), and they "
+        "can move or cancel it on their Texts page under Coming up."
     ),
     "input_schema": {
         "type": "object",
@@ -65,6 +70,13 @@ SEND_TEXT_TOOL: dict[str, Any] = {
             "conversation_id": {"type": "string"},
             "to": {"type": "string", "description": "A phone number, when there is no conversation_id."},
             "text": {"type": "string", "description": "The words to send, as the person."},
+            "at": {
+                "type": "string",
+                "description": (
+                    "When to send it, ISO 8601 with its UTC offset (e.g. 2026-12-01T09:00:00-05:00), within 30 "
+                    "days. Leave it out to send now."
+                ),
+            },
         },
         "required": ["text"],
     },
@@ -200,6 +212,23 @@ async def handle_send_text(tool_input: dict[str, Any]) -> str:
             return _not_found()
     elif len(texts.digits(to)) < 7:
         return json.dumps({"error": "send_text needs a conversation_id, or a phone number in to."})
+    at: datetime | None = None
+    raw_at = str(tool_input.get("at") or "").strip()
+    if raw_at:
+        at = _when(raw_at)
+        if at is None:
+            return json.dumps({
+                "error": "Nothing was booked: at must be ISO 8601 with its UTC offset, e.g. 2026-12-01T09:00:00-05:00.",
+            })
+        now = datetime.now(UTC)
+        if at < now - timedelta(minutes=1):
+            return json.dumps({
+                "error": "Nothing was booked: that time has passed. Check the date and the UTC offset, or leave at out to send now.",
+            })
+        if at > now + BOOK_WITHIN:
+            return json.dumps({"error": "Nothing was booked: a text can be booked up to 30 days ahead."})
+        if at <= now + timedelta(minutes=1):
+            at = None
     settings = await asyncio.to_thread(texts.get_settings, actor)
     if not settings.active:
         return json.dumps({"error": f"Nothing went. {_OFF_NOTE}"})
@@ -215,9 +244,25 @@ async def handle_send_text(tool_input: dict[str, Any]) -> str:
         asked_in = None
     send = await asyncio.to_thread(
         lambda: texts.queue_send(
-            actor, text, conversation_id=conv.id if conv else None, to_number=to, asked_in=asked_in,
+            actor, text, conversation_id=conv.id if conv else None, to_number=to, asked_in=asked_in, send_at=at,
         ),
     )
+    if at is not None:
+        who = conv.who if conv is not None else await asyncio.to_thread(recipient_words, {"to": to})
+        # The chat hears how it went once it goes; a turn no chat shows, on a
+        # card if it didn't.
+        await asyncio.to_thread(texts.tell_later, send.id, _tell_where())
+        texts.expire_later(at, send_id=send.id)
+        return json.dumps({
+            "status": "booked",
+            "who": who,
+            "send_id": send.id,
+            "at": send.send_at,
+            "message": (
+                f"Booked: it goes to {who} then, from their phone. Say when, in the person's time zone; it's on "
+                "their Texts page under Coming up, where they can move or cancel it. You'll say here how it went."
+            ),
+        })
     texts.wake(actor)
     settled = await _settled(send.id) if texts.connected(actor) else send
     who = conv.who if conv is not None else await asyncio.to_thread(recipient_words, {"to": to})
@@ -259,6 +304,43 @@ async def handle_send_text(tool_input: dict[str, Any]) -> str:
             "message": texts.outcome_words(settled, who) + " Say exactly that; never send it again on your own.",
         })
     return json.dumps({"error": f"Their browser couldn't send it: {settled.error or 'no reason given'}. Nothing went."})
+
+
+def _when(raw: str) -> datetime | None:
+    """``raw`` as a moment, when it is ISO 8601 with its offset; else None."""
+    try:
+        when = datetime.fromisoformat(raw)
+        return when.astimezone(UTC) if when.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def when_words(tool_input: dict[str, Any]) -> str:
+    """When a text is booked for, as the person gave it ("on Tue Dec 1 at
+    9:00 AM", in the offset its ``at`` carries), or "" to send now. Never
+    raises."""
+    raw = str(tool_input.get("at") or "").strip()
+    try:
+        when = datetime.fromisoformat(raw) if raw else None
+    except (ValueError, OverflowError):
+        return ""
+    if when is None or when.tzinfo is None:
+        return ""
+    hour = when.strftime("%I:%M %p").lstrip("0")
+    return f"on {when.strftime('%a %b')} {when.day} at {hour}"
+
+
+def _tell_where() -> str:
+    """Where to say how a later send went: this chat, or a card for a turn
+    no chat shows."""
+    from openexecutive.delegation import texts
+    from openexecutive.orchestrator.schedule_tools import current_session
+
+    session = current_session.get()
+    session_id = getattr(session, "session_id", None)
+    if getattr(session, "unattended", False) is True or not isinstance(session_id, str) or not session_id:
+        return texts.TELL_ON_CARD
+    return session_id
 
 
 async def _settled(send_id: int) -> Any:

@@ -42,6 +42,8 @@ export interface ActionTaken {
   // The text a chip is about (send_text), shared by the step's chip and the
   // line saying how it went.
   send_id?: number;
+  // The step is booked for later (a text), not done yet.
+  booked?: boolean;
 }
 
 export interface ChatDraft {
@@ -2493,6 +2495,41 @@ export async function getTextThreads(signal?: AbortSignal): Promise<TextThreads 
   if (res.status === 403 || res.status === 404) return null;
   if (!res.ok) throw await delegationError(res, "Couldn't load your texts.");
   return res.json();
+}
+
+/** A text booked for later that hasn't gone: the Texts page's Coming up. */
+export type BookedText = {
+  id: number;
+  /** Who it is to, in words, and their number when it is to one. */
+  who: string;
+  number: string;
+  text: string;
+  /** When it goes (ISO). */
+  at: string;
+};
+
+export async function getBookedTexts(signal?: AbortSignal): Promise<BookedText[]> {
+  const res = await fetch(`${API_BASE}/delegation/texts/booked`, { signal, cache: "no-store" });
+  if (res.status === 403 || res.status === 404) return [];
+  if (!res.ok) throw await delegationError(res, "Couldn't load your booked texts.");
+  return (await res.json()).booked as BookedText[];
+}
+
+/** Move a booked text to `at` (now or earlier sends it now). */
+export async function moveBookedText(id: number, at: Date): Promise<BookedText> {
+  const res = await fetch(`${API_BASE}/delegation/texts/booked/${id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ at: at.toISOString() }),
+  });
+  if (!res.ok) throw await delegationError(res, "Couldn't change the time.");
+  return res.json();
+}
+
+/** Cancel a booked text: it never goes. */
+export async function cancelBookedText(id: number): Promise<void> {
+  const res = await fetch(`${API_BASE}/delegation/texts/booked/${id}`, { method: "DELETE" });
+  if (!res.ok) throw await delegationError(res, "Couldn't cancel it.");
 }
 
 export async function updateTexts(enabled: boolean): Promise<Texts> {

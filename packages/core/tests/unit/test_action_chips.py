@@ -598,6 +598,12 @@ def test_a_text_chip_says_only_what_the_browser_confirmed(monkeypatch: pytest.Mo
     assert "unsure" not in sent and "unsure" not in on_way
     nameless = chip_for({"status": "sent", "send_id": 4})
     assert nameless is not None and nameless["summary"] == "Texted someone"
+    booked = summarize_action(
+        tool_name="send_text", tool_input={**ask, "at": "2026-12-01T09:00:00-05:00"},
+        tool_result=json.dumps({"status": "booked", "send_id": 5, "who": "Dana Ruiz"}),
+    )
+    assert booked is not None and booked["summary"] == "Text to Dana Ruiz booked on Tue Dec 1 at 9:00 AM"
+    assert booked["booked"] is True and "booked" not in sent
     # Held by Approvals: its card rides on the chip.
     held = chip_for({"status": "waiting_for_approval", "decision_instance_id": 12})
     assert held is not None and held["summary"] == "Waiting for approval" and held["decision_id"] == 12
