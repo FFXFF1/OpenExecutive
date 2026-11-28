@@ -121,7 +121,7 @@ def test_a_line_is_one_short_plain_sentence() -> None:
 
 
 def test_a_promise_is_kept_only_with_their_own_words_and_a_date_ahead() -> None:
-    words = ["Hi Priya, I'll send the proposal by Nov 2 once legal signs."]
+    words = [("2026-10-15", "Hi Priya, I'll send the proposal by Nov 2 once legal signs.")]
     today = date(2026, 10, 19)
     good = {"what": "Send Priya the proposal", "due_date": "2026-11-02", "quote": "I'll send the proposal by Nov 2"}
     assert [o.what for o in first_look.clean_owed([good], words, today=today)] == ["Send Priya the proposal"]
@@ -132,6 +132,21 @@ def test_a_promise_is_kept_only_with_their_own_words_and_a_date_ahead() -> None:
     short = {**good, "quote": "the proposal"}
     no_when = {**good, "quote": "I'll send the proposal"}
     assert first_look.clean_owed([made_up, past, far, bad_date, short, no_when, "x"], words, today=today) == []
+
+
+def test_a_relative_promise_from_an_old_mail_is_not_dated_ahead() -> None:
+    # Sent 80 days ago: "by Friday" was a Friday in early September, not next week.
+    today = date(2026, 11, 20)
+    old = [("2026-09-01", "Thanks Priya. I'll send you the deck by Friday, after the review.")]
+    promise = {"what": "Send Priya the deck", "due_date": "2026-11-27", "quote": "I'll send you the deck by Friday"}
+    assert first_look.clean_owed([promise], old, today=today) == []
+    recent = [("2026-11-18", "Thanks Priya. I'll send you the deck by Friday, after the review.")]
+    promise = {**promise, "due_date": "2026-11-20"}
+    assert [o.what for o in first_look.clean_owed([promise], recent, today=today)] == ["Send Priya the deck"]
+    # A due date before the mail itself was sent is made up too.
+    before = [("2026-11-25", "Hi Priya, I'll send the proposal by Nov 22 once legal signs.")]
+    dated = {"what": "Send Priya the proposal", "due_date": "2026-11-22", "quote": "I'll send the proposal by Nov 22"}
+    assert first_look.clean_owed([dated], before, today=today) == []
 
 
 # --- the run ------------------------------------------------------------------

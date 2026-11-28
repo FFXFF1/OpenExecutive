@@ -537,10 +537,38 @@ class Owed:
     due: date
 
 
-def clean_owed(raw: Any, own_words: list[str], *, today: date) -> list[Owed]:
-    """Promises kept as open loops: the quote is in their own sent words,
-    the date is real and between today and ``OWED_AHEAD``."""
-    words = [_squash(t) for t in own_words if t.strip()]
+# A "Friday" or "tomorrow" is near the day the mail was sent: a quote that
+# says when only relative to then can't be due long after it.
+_RELATIVE_RE = re.compile(
+    r"\b(mon|tues?|wed(nes)?|thu(rs)?|fri|sat(ur)?|sun)(day)?\b|\btomorrow\b|\btonight\b|"
+    r"\bnext week\b|\bend of (the )?(day|week)\b|\beo[dw]\b",
+)
+_RELATIVE_MONTH_RE = re.compile(r"\bnext month\b|\bend of (the )?month\b")
+RELATIVE_AHEAD = timedelta(days=14)
+RELATIVE_MONTH_AHEAD = timedelta(days=45)
+
+
+def _fits(due: date, sent_on: date | None, ahead: timedelta | None) -> bool:
+    if sent_on is None:
+        return ahead is None
+    return due >= sent_on and (ahead is None or due <= sent_on + ahead)
+
+
+def clean_owed(raw: Any, sent: list[tuple[str, str]], *, today: date) -> list[Owed]:
+    """Promises kept as open loops: the quote is in their own sent words
+    (``sent`` holds each mail's ISO send date and words), the date is real,
+    between today and ``OWED_AHEAD``, not before that mail was sent, and,
+    when the quote says when only relatively ("by Friday"), near that send
+    date."""
+    mails: list[tuple[date | None, str]] = []
+    for sent_on, text in sent:
+        if not text.strip():
+            continue
+        try:
+            day: date | None = date.fromisoformat(str(sent_on)[:10])
+        except ValueError:
+            day = None
+        mails.append((day, _squash(text)))
     kept: list[Owed] = []
     for item in raw if isinstance(raw, list) else []:
         if not isinstance(item, dict):
@@ -553,9 +581,15 @@ def clean_owed(raw: Any, own_words: list[str], *, today: date) -> list[Owed]:
             continue
         if not what or len(quote) < QUOTE_MIN or len(quote.split()) < 4 or not _WHEN_RE.search(quote):
             continue
-        if not any(quote in w for w in words):
-            continue
         if due < today or due > today + OWED_AHEAD:
+            continue
+        if _RELATIVE_RE.search(quote):
+            ahead: timedelta | None = RELATIVE_AHEAD
+        elif _RELATIVE_MONTH_RE.search(quote):
+            ahead = RELATIVE_MONTH_AHEAD
+        else:
+            ahead = None
+        if not any(quote in words and _fits(due, day, ahead) for day, words in mails):
             continue
         kept.append(Owed(what, due))
         if len(kept) >= OWED_MAX:
@@ -619,7 +653,7 @@ def _keep(person: Any, made: dict[str, Any], material: Material, today: date, re
     """Keep the promises and repeated work where they belong. Runs after the
     look is recorded done, so a failure here never runs the look again (a
     retry would word the promises differently and keep them twice)."""
-    owed = clean_owed(made.get("owed"), [m[3] for m in material.mails], today=today)
+    owed = clean_owed(made.get("owed"), [(m[0], m[3]) for m in material.mails], today=today)
     if owed:
         from openexecutive.attunement import open_loops
         from openexecutive.config import get_settings
