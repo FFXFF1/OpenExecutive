@@ -778,9 +778,11 @@ async def _run_due(person_ids: list[int], now: datetime) -> None:
         except Exception:
             logger.warning("first_look: couldn't read person %s", person_id, exc_info=True)
             continue
-        result = await run_person(person, now=now)
+        # Each run claims with its own start time, so a long batch neither
+        # hides the reading card nor looks stale to another worker.
+        result = await run_person(person)
         if result.status not in ("ok", "empty"):
-            _checked[person_id] = now
+            _checked[person_id] = _now()
 
 
 def maybe_run(now: datetime) -> bool:
