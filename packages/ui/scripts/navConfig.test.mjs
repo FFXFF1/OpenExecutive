@@ -35,18 +35,26 @@ test("the main menu is seven places, team is the default", () => {
   assert.deepEqual(buildDestinations({ mode: "team" }), buildDestinations());
 });
 
+test("Texts carries the Beta tag; the settled places do not", () => {
+  const on = buildDestinations({ textsEnabled: true });
+  assert.deepEqual(
+    on.filter((d) => d.beta).map((d) => d.key),
+    ["texts"],
+  );
+});
+
 test("Texts shows under Chats only while it is on for this person", () => {
   const on = links(buildDestinations({ textsEnabled: true }));
   assert.deepEqual(on.slice(1, 3), ["Chats → /chats", "Texts → /texts"]);
   assert.ok(!links(buildDestinations()).includes("Texts → /texts"));
 });
 
-test("the sidebar puts Home on top, then Talk, Get things done and Your company", () => {
+test("the sidebar puts Home on top, then Conversations, Get things done and Your company", () => {
   const groups = (opts) =>
     groupBySection(buildDestinations(opts)).map((g) => [g.label, g.items.map((d) => d.label)]);
   assert.deepEqual(groups({ textsEnabled: true }), [
     ["", ["Home"]],
-    ["Talk", ["Chats", "Texts"]],
+    ["Conversations", ["Chats", "Texts"]],
     ["Get things done", ["Work", "Delegate"]],
     ["Your company", ["Company", "Knowledge", "Memory"]],
   ]);

@@ -8,6 +8,7 @@ import TextsCard from "@/components/delegate/TextsCard";
 import FoldList from "@/components/lists/FoldList";
 import SettingsCard from "@/components/settings/SettingsCard";
 import { PageSpinner } from "@/components/ui/Spinner";
+import { BetaTag } from "@/components/ui/BetaTag";
 import { getTexts, getTextThreads, TEXTS_CHANGED_EVENT, type TextThread, type TextThreads } from "@/lib/api";
 import type { FoldEntry, FoldTone } from "@/lib/foldList";
 import { groupOf } from "@/lib/textGroups";
@@ -207,7 +208,10 @@ export default function TextsPage() {
     <main className="flex-1 min-w-0 min-h-0 overflow-y-auto">
       <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 pb-16 space-y-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl tracking-tight font-semibold">Texts</h1>
+          <h1 className="text-2xl sm:text-3xl tracking-tight font-semibold flex items-center gap-2">
+            Texts
+            <BetaTag />
+          </h1>
           <p className="mt-1 text-[15px] text-fg-muted">
             Texts your Executive read and sent for you from your own number, through Google Messages in Chrome.
             Only you see them, and they&apos;re kept for 30 days. Change how it works in{" "}

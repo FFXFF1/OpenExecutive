@@ -23,6 +23,8 @@ export interface NavItem {
   badge?: number;
   /** A named feature: its tab shows the feature's brand label. */
   feature?: Feature;
+  /** Still new: the menu shows a small "Beta" tag beside it (BetaTag). */
+  beta?: boolean;
 }
 
 interface BuildOpts {
@@ -284,7 +286,7 @@ export type NavSectionKey = "top" | "talk" | "do" | "company";
 
 export const NAV_SECTIONS: { key: NavSectionKey; label: string }[] = [
   { key: "top", label: "" },
-  { key: "talk", label: "Talk" },
+  { key: "talk", label: "Conversations" },
   { key: "do", label: "Get things done" },
   { key: "company", label: "Your company" },
 ];
@@ -326,6 +328,7 @@ export const TEXTS_DESTINATION: Destination = {
   label: "Texts",
   icon: "text",
   section: "talk",
+  beta: true,
   description: "Texts your Executive read and sent for you from your own number, and what it did about each.",
 };
 
