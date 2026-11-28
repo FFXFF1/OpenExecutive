@@ -75,3 +75,16 @@ test("a reply reads as plain text in a row", () => {
   assert.equal(plainReply("## Heads up\nIt *went*."), "Heads up\nIt went.");
   assert.equal(plainReply("a".repeat(700), 10).length, 10);
 });
+
+test("an answer sent in the same chat is working until a newer reply is saved", () => {
+  const earlier = [{ role: "user", content: "Text Dana" }, { role: "assistant", content: "What's Dana's number?" }];
+  // The answer and its reply are saved together when the turn ends.
+  assert.deepEqual(askStage(earlier, NOW - 1000, NOW, 2), { stage: "working" });
+  assert.equal(askStage(earlier, NOW - STUCK_MS - 1, NOW, 2).stage, "stuck");
+  const answered = [
+    ...earlier,
+    { role: "user", content: "617 555 0142" },
+    { role: "assistant", content: "Sent.", actions: [{ type: "action_taken", tool: "send_text", summary: "Texted Dana" }] },
+  ];
+  assert.equal(askStage(answered, NOW - 1000, NOW, 2).stage, "done");
+});

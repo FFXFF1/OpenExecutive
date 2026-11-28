@@ -10,7 +10,7 @@
 // turn's own Approvals did (orchestrator/levels.py), and this only shows it.
 
 import Link from "next/link";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import ChatHeldActionCard from "@/components/ChatHeldActionCard";
 import { FOLD_TAG } from "@/components/lists/FoldList";
@@ -65,6 +65,9 @@ function tagOf(shown: Shown, noun: { done: string }): { words: string; tone: Fol
 function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string; onSettled?: () => void }) {
   const [shown, setShown] = useState<Shown>({ stage: { stage: "working" }, cards: {} });
   const [asked, setAsked] = useState(() => Date.parse(ask.at));
+  // How many messages the chat had when the latest ask went in (askStage).
+  const [before, setBefore] = useState(0);
+  const count = useRef(0);
   const [answer, setAnswer] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,7 +82,8 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
         return null; // a blip: the next look tries again
       }
       if (signal.aborted) return null;
-      const stage = askStage(messages, asked);
+      count.current = messages.length;
+      const stage = askStage(messages, asked, Date.now(), before);
       const cards: Record<number, string> = {};
       if (stage.stage === "waiting") {
         await Promise.all(
@@ -98,7 +102,7 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
       if (!signal.aborted) setShown({ stage, cards });
       return stage;
     },
-    [ask.session, asked],
+    [ask.session, asked, before],
   );
 
   useEffect(() => {
@@ -139,6 +143,7 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
         return;
       }
       setAnswer("");
+      setBefore(count.current);
       setAsked(Date.now());
       setShown({ stage: { stage: "working" }, cards: {} });
       setTick((n) => n + 1);

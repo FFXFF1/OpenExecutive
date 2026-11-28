@@ -104,9 +104,16 @@ export type AskStage =
 
 /** Where an ask stands, from its chat's messages (GET /sessions/{id}/messages).
  * `asked` is when the latest message was sent, for telling a slow turn from
- * one that never answered. */
-export function askStage(messages: ChatMessage[], asked: number, now: number = Date.now()): AskStage {
-  const last = messages[messages.length - 1];
+ * one that never answered. `before` is how many messages the chat had when
+ * it was sent: a turn saves the ask and its reply together when it ends, so
+ * until the chat has more than that, the reply on show is the earlier one. */
+export function askStage(
+  messages: ChatMessage[],
+  asked: number,
+  now: number = Date.now(),
+  before = 0,
+): AskStage {
+  const last = messages.length > before ? messages[messages.length - 1] : undefined;
   if (!last || last.role !== "assistant") {
     return now - asked > STUCK_MS ? { stage: "stuck", reply: "" } : { stage: "working" };
   }
