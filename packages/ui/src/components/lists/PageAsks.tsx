@@ -25,6 +25,8 @@ const ASKS_CHANGED = "oe:page-asks";
 const WORKING_MS = 3_000;
 const WAITING_MS = 15_000;
 const DONE_STATUSES = new Set(["approved_unchanged", "approved_with_edit", "executed"]);
+// Failed looks in a row before the row stops saying it is working.
+const MISSES_TO_STUCK = 3;
 // A card this person can't load (gone, or not theirs to see).
 const GONE = "gone";
 
@@ -78,6 +80,8 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
   // How many messages the chat had when the latest ask went in (askStage).
   const [before, setBefore] = useState(() => ask.before ?? 0);
   const count = useRef(0);
+  // Looks in a row that couldn't read the chat (gone, or no longer theirs).
+  const misses = useRef(0);
   const [answer, setAnswer] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -89,9 +93,18 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
       try {
         messages = await getSessionMessages(ask.session);
       } catch {
-        return null; // a blip: the next look tries again
+        if (signal.aborted) return null;
+        // A blip: the next look tries again. A chat that keeps failing is
+        // shown as stuck (and keeps being looked at, slowly), so it can be
+        // cleared and opened rather than read as still working.
+        misses.current += 1;
+        if (misses.current < MISSES_TO_STUCK) return null;
+        const gone: Shown = { stage: { stage: "stuck", reply: "" }, cards: {} };
+        setShown(gone);
+        return gone;
       }
       if (signal.aborted) return null;
+      misses.current = 0;
       count.current = messages.length;
       const stage = askStage(messages, asked, Date.now(), before);
       const cards: Record<number, string> = {};
@@ -193,11 +206,10 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
           <Link href={chatHref(ask.session)} className="text-accent hover:underline">
             Open chat
           </Link>
-          {s.stage !== "working" ? (
-            <button type="button" onClick={() => forget(ask.session)} className="text-fg-muted hover:text-fg" aria-label="Clear this row">
-              Clear
-            </button>
-          ) : null}
+          {/* Clearing only hides the row; the work goes on and lands in its chat. */}
+          <button type="button" onClick={() => forget(ask.session)} className="text-fg-muted hover:text-fg" aria-label="Clear this row">
+            Clear
+          </button>
         </span>
       </div>
       <p className="text-sm text-fg-muted break-words">You asked: {ask.what}</p>
