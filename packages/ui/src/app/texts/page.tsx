@@ -258,7 +258,7 @@ export default function TextsPage() {
             {data?.enabled ? (
               <>
                 <TextSomeone />
-                <PageAsks page="texts" doneWords="On its way" doneTools={TEXT_TOOLS} onSettled={onSettled} />
+                <PageAsks page="texts" doneWords="Sent" doneTools={TEXT_TOOLS} onSettled={onSettled} />
                 {error ? <p className="text-sm text-rose-500">{error}</p> : null}
                 {all.length === 0 ? (
                   <SettingsCard>

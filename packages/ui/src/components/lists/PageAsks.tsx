@@ -70,12 +70,15 @@ function tagOf(shown: Shown, noun: { done: string }): { words: string; tone: Fol
   if (s.stage === "done") {
     if (s.failed) return { words: "Didn't go", tone: "bad" };
     if (s.unsure) return { words: "Not sure it went", tone: "warn" };
+    // Handed over but not confirmed yet: never says more than the chip.
+    if (s.pending) return { words: "On its way", tone: "good" };
     return { words: noun.done, tone: "good" };
   }
   if (allDecided(shown)) {
     // Done only by an approved card of the page's own step: an approved
     // meeting on the way to a text isn't the text.
-    if (s.own.some((id) => DONE_STATUSES.has(shown.cards[id]))) return { words: noun.done, tone: "good" };
+    // The row stops looking once the card is answered, so it says only that.
+    if (s.own.some((id) => DONE_STATUSES.has(shown.cards[id]))) return { words: "Approved", tone: "good" };
     const own = s.own.map((id) => shown.cards[id]);
     if (own.length > 0 && own.every((st) => st !== GONE)) return { words: "Not sent", tone: "plain" };
     return { words: "See the chat", tone: "plain" };
@@ -281,7 +284,7 @@ function AskRow({
 
 /** The rows for `page`'s asks, newest first; nothing when there are none.
  * `doneTools` are the steps that do what the page asks (["send_text"]), and
- * `doneWords` names an ask one of them did ("On its way"); `onSettled` is told
+ * `doneWords` names an ask one of them did ("Sent"); `onSettled` is told
  * when one has done its step or waits on a card, so the page can look again. */
 export default function PageAsks({
   page,
