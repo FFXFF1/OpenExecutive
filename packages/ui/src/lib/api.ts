@@ -6114,6 +6114,15 @@ export interface FirstWeekCard {
   brief_tomorrow: boolean;
 }
 
+/** Home's First look card: still reading the caller's newly connected mail,
+ * or the few lines it learned from it. Only ever the caller's own. */
+export interface FirstLookCard {
+  reading: boolean;
+  lines: string[];
+  more: string[];
+  finished_at: string | null;
+}
+
 export interface NarrativePoint {
   text: string;
   // When the point first appeared today (ISO UTC).
@@ -6324,6 +6333,7 @@ export interface Today {
   // card shows instead of a quiet day. Optional for older API builds.
   first_week?: boolean;
   first_week_card?: FirstWeekCard | null;
+  first_look?: FirstLookCard | null;
   // What waits on the reader on other pages (watch suggestions, …): one row
   // each in Needs you. Optional for older API builds.
   waiting_elsewhere?: WaitingElsewhereItem[];
@@ -6364,6 +6374,15 @@ export async function markTodaySeen(): Promise<string | null> {
 
 // The owner cleared a Right now row: gone until something newer lands on it.
 // True when it was kept.
+// Got it on the First look card (it leaves Home), or Forget this (the lines
+// it learned are dropped too). True when it changed something.
+export async function settleFirstLook(how: "dismiss" | "forget"): Promise<boolean> {
+  const res = await fetch(`${API_BASE}/today/first-look/${how}`, { method: "POST" });
+  if (!res.ok) return false;
+  const body = (await res.json()) as { dismissed?: boolean; forgotten?: boolean };
+  return body.dismissed === true || body.forgotten === true;
+}
+
 export async function dismissRightNowRow(key: string): Promise<boolean> {
   const res = await fetch(`${API_BASE}/today/right-now/dismiss`, {
     method: "POST",

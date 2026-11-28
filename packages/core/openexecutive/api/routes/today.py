@@ -812,6 +812,16 @@ class FirstWeekCardModel(BaseModel):
     brief_tomorrow: bool = False
 
 
+class FirstLookCardModel(BaseModel):
+    """Home's First look card (``briefing.first_look.card_for``): still
+    reading the caller's newly connected mail, or what it learned."""
+
+    reading: bool = False
+    lines: list[str] = Field(default_factory=list)
+    more: list[str] = Field(default_factory=list)
+    finished_at: str | None = None
+
+
 class HeldBackItem(BaseModel):
     """Lines grounding left out of one of the principal's briefs (the
     "Left out of your brief" block on Home, which the brief's note names)."""
@@ -1045,6 +1055,8 @@ class TodayResponse(BaseModel):
     # Home shows the first-week card instead of calling the day quiet.
     first_week: bool = False
     first_week_card: FirstWeekCardModel | None = None
+    # What First look learned from the caller's own mail (theirs only).
+    first_look: FirstLookCardModel | None = None
     # Following up (``_watching``): what it is keeping an eye on for the
     # reader, with when it acts next. The owner sees the company's; anyone
     # else only what they asked it to do.
@@ -3099,6 +3111,7 @@ async def get_today(request: Request, background_tasks: BackgroundTasks) -> Toda
         viewer=viewer_for_person(caller),
     )
     response.caller_person_id = caller
+    response.first_look = await asyncio.to_thread(_first_look_card, caller)
     if stale:
         background_tasks.add_task(_regen_stale_insights, stale)
     _attach_narrative(
@@ -3785,6 +3798,32 @@ async def dismiss_right_now_row(body: DismissRowRequest, request: Request) -> di
     return {"dismissed": right_now_list.dismiss(body.key)}
 
 
+@router.post("/today/first-look/dismiss", tags=["today"])
+async def dismiss_first_look(request: Request) -> dict[str, bool]:
+    """Got it on the caller's own First look card: it leaves Home, and what
+    was learned stays."""
+    from openexecutive.api.routes.chat import _resolve_caller_person_id
+    from openexecutive.briefing import first_look
+
+    caller = _resolve_caller_person_id(request)
+    if caller is None:
+        return {"dismissed": False}
+    return {"dismissed": await asyncio.to_thread(first_look.dismiss, caller)}
+
+
+@router.post("/today/first-look/forget", tags=["today"])
+async def forget_first_look(request: Request) -> dict[str, bool]:
+    """Forget this on the caller's own First look card: the lines it learned
+    are dropped, and the card leaves Home."""
+    from openexecutive.api.routes.chat import _resolve_caller_person_id
+    from openexecutive.briefing import first_look
+
+    caller = _resolve_caller_person_id(request)
+    if caller is None:
+        return {"forgotten": False}
+    return {"forgotten": await asyncio.to_thread(first_look.forget, caller)}
+
+
 @router.post("/today/seen", tags=["today"])
 async def mark_today_seen(request: Request) -> dict[str, str | None]:
     """The reader looked at Right now: the next view counts its points as new
@@ -3893,6 +3932,16 @@ def _calendar_next(now: datetime) -> list[CalendarNextItem]:
         logger.exception("today: calendar read failed")
         return []
     return items[:_CALENDAR_NEXT_MAX]
+
+
+def _first_look_card(caller: int | None) -> FirstLookCardModel | None:
+    """The caller's own First look card, or None. Never raises."""
+    from dataclasses import asdict
+
+    from openexecutive.briefing.first_look import card_for
+
+    card = card_for(caller)
+    return FirstLookCardModel.model_validate(asdict(card)) if card else None
 
 
 def _first_week_card() -> FirstWeekCardModel | None:

@@ -1,0 +1,264 @@
+"""First look (briefing/first_look.py): what the Executive learns from a
+person's own mail the first time they connect it, where it keeps it, and who
+sees it."""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterator
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from openexecutive.attunement import open_loops
+from openexecutive.briefing import first_look, take_on
+from openexecutive.delegation import gmail as gmail_mod
+from openexecutive.delegation.gmail import CalendarEvent, MailMessage
+from openexecutive.delegation.settings import set_enabled
+from openexecutive.memory import episodic
+from openexecutive.people import registry as people_registry
+from openexecutive.people import store as people_store
+
+OWNER = "olivia@co.example"
+PRIYA = "priya.shah@northwind.example"
+NOW = datetime(2026, 10, 19, 15, 0, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    path = tmp_path / "episodic.db"
+    monkeypatch.setattr(episodic, "DB_PATH", path)
+    monkeypatch.setattr(people_store, "DB_PATH", path)
+    episodic.initialize_db(path)
+    people_store.initialize_db(path)
+    monkeypatch.setattr("openexecutive.audit.log_event", lambda *a, **kw: None)
+    monkeypatch.setattr("openexecutive.integrations.roster_intake.after_roster_write", lambda: None)
+
+    async def connected(email: str | None, *, gmail: Any = None) -> str:
+        return "connected"
+
+    monkeypatch.setattr(gmail_mod, "gmail_status", connected)
+    first_look._checked.clear()
+    people_registry.invalidate()
+    yield path
+    people_registry.invalidate()
+
+
+@pytest.fixture
+def owner() -> Any:
+    pid = people_store.upsert_person(full_name="Olivia Owner", is_principal=True, email=OWNER)
+    people_registry.invalidate()
+    set_enabled(pid, True, updated_by="test")
+    return people_store.get_person(pid)
+
+
+def _sent(to: str, text: str, *, days_ago: int = 1, subject: str = "Update", name: str = "Priya Shah") -> MailMessage:
+    when = (NOW - timedelta(days=days_ago)).isoformat()
+    return MailMessage(
+        id=f"m{days_ago}{to}", thread_id="t", from_addr=OWNER, to=[to], labels=["SENT"], received_at=when,
+        subject=subject, text=text, names={to: name},
+    )
+
+
+class FakeMailbox:
+    def __init__(self) -> None:
+        self.sent: list[MailMessage] = []
+        self.events: list[CalendarEvent] = []
+
+    async def send_as_addresses(self) -> list[str]:
+        return [OWNER]
+
+    async def list_sent(self, limit: int = 40) -> list[MailMessage]:
+        return self.sent[:limit]
+
+    async def list_events(self, start: datetime, end: datetime, **_kw: Any) -> list[CalendarEvent]:
+        return self.events
+
+
+def _model(monkeypatch: pytest.MonkeyPatch, made: dict[str, Any] | None) -> list[str]:
+    seen: list[str] = []
+
+    async def ask(material: first_look.Material, today: date) -> dict[str, Any] | None:
+        seen.append(first_look.render(material, today=today))
+        return made
+
+    monkeypatch.setattr(first_look, "_ask_model", ask)
+    return seen
+
+
+def _mailbox() -> FakeMailbox:
+    box = FakeMailbox()
+    box.sent = [
+        _sent(PRIYA, "Hi Priya, I'll send the proposal by Nov 2 once legal signs.\n\n> On Monday you wrote: send it now", days_ago=2),
+        _sent(PRIYA, "Here is this week's report.", days_ago=9, subject="Friday report"),
+        _sent("news@list.example", "unsubscribe", days_ago=3),
+        _sent("old@far.example", "Long ago", days_ago=120, name="Old Friend"),
+    ]
+    box.sent[2].mailing_list = True
+    box.events = [
+        CalendarEvent(id="e1", title="Weekly 1:1", start=(NOW - timedelta(days=7)).isoformat(), end="",
+                      attendees=("Dan Lee <dan@co.example>",), response="organizer"),
+        CalendarEvent(id="e2", title="Weekly 1:1", start=(NOW - timedelta(days=14)).isoformat(), end="",
+                      attendees=("Dan Lee <dan@co.example>",), response="organizer"),
+    ]
+    return box
+
+
+# --- checking what the model wrote ------------------------------------------
+
+
+def test_a_line_is_one_short_plain_sentence() -> None:
+    assert first_look.clean_line("  - You work most with Priya.  ") == "You work most with Priya."
+    assert first_look.clean_line("Mail priya@x.example often") == ""
+    assert first_look.clean_line("See https://x.example") == ""
+    assert first_look.clean_line("<b>bold</b>") == ""
+    assert first_look.clean_line("x" * 200) == ""
+    assert first_look.clean_lines(["A.", "a.", "B.", "", 3], 5) == ["A.", "B."]
+    assert first_look.clean_lines(["A.", "B."], 5, besides=["A."]) == ["B."]
+
+
+def test_a_promise_is_kept_only_with_their_own_words_and_a_date_ahead() -> None:
+    words = ["Hi Priya, I'll send the proposal by Nov 2 once legal signs."]
+    today = date(2026, 10, 19)
+    good = {"what": "Send Priya the proposal", "due_date": "2026-11-02", "quote": "I'll send the proposal by Nov 2"}
+    assert [o.what for o in first_look.clean_owed([good], words, today=today)] == ["Send Priya the proposal"]
+    made_up = {**good, "quote": "I promise to pay you a million"}
+    past = {**good, "due_date": "2026-10-01"}
+    far = {**good, "due_date": "2027-06-01"}
+    bad_date = {**good, "due_date": "soon"}
+    assert first_look.clean_owed([made_up, past, far, bad_date, "x"], words, today=today) == []
+
+
+# --- the run ------------------------------------------------------------------
+
+
+def test_the_first_look_reads_own_sent_words_and_keeps_what_it_learned(
+    owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _model(monkeypatch, {
+        "summary": ["You work most with Priya Shah at Northwind.", "You have a weekly 1:1 with Dan Lee."],
+        "more": ["You keep your mail short.", "You work most with Priya Shah at Northwind."],
+        "owed": [{"what": "Send Priya the proposal", "due_date": "2026-11-02",
+                  "quote": "I'll send the proposal by Nov 2"}],
+        "repeats": [{"title": "Send the Friday report", "how_often": "every Friday"}],
+    })
+    result = asyncio.run(first_look.run_person(owner, gmail=_mailbox(), now=NOW))
+    assert result.status == "ok"
+    (prompt,) = seen
+    # Their own words only: not the quoted mail, a list, or older than 90 days.
+    assert "I'll send the proposal" in prompt and "send it now" not in prompt
+    assert "unsubscribe" not in prompt and "Long ago" not in prompt
+    assert "Weekly 1:1" in prompt and 'times="2"' in prompt
+    assert "Priya Shah" in prompt and PRIYA not in prompt
+
+    card = first_look.card_for(owner.id, now=NOW)
+    assert card is not None and not card.reading
+    assert card.lines[0].startswith("You work most with Priya")
+    assert card.more == ["You keep your mail short."]
+    loops = open_loops.list_open_loops(person_id=owner.id)
+    assert [loop.description for loop in loops] == ["Send Priya the proposal"]
+    assert loops[0].private_to_person_id == owner.id
+    offers = take_on._made(take_on.who(OWNER), take_on._now(), None)
+    assert [o.title for o in offers] == ["Send the Friday report"]
+
+    # Once per person.
+    again = asyncio.run(first_look.run_person(owner, gmail=_mailbox(), now=NOW))
+    assert again.status == "already" and len(seen) == 1
+
+
+def test_a_mailbox_not_connected_yet_is_looked_at_again(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def not_yet(email: str | None, *, gmail: Any = None) -> str:
+        return "not_connected"
+
+    monkeypatch.setattr(gmail_mod, "gmail_status", not_yet)
+    seen = _model(monkeypatch, {"summary": ["You work most with Priya."]})
+    assert asyncio.run(first_look.run_person(owner, gmail=_mailbox(), now=NOW)).status == "not_connected"
+    assert first_look.get(owner.id) is None and seen == []
+
+
+def test_a_failed_run_is_tried_again_later_a_few_times(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _model(monkeypatch, None)
+    assert asyncio.run(first_look.run_person(owner, gmail=_mailbox(), now=NOW)).status == "error"
+    assert first_look.card_for(owner.id, now=NOW) is None
+    assert not first_look.claim(owner.id, NOW + timedelta(hours=1))
+    later = NOW + first_look.RETRY_AFTER
+    assert first_look.claim(owner.id, later)
+    assert first_look.get(owner.id).tries == 2  # type: ignore[union-attr]
+
+
+def test_act_as_me_off_reads_nothing(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    set_enabled(owner.id, False, updated_by="test")
+    seen = _model(monkeypatch, {"summary": ["x"]})
+    assert asyncio.run(first_look.run_person(owner, gmail=_mailbox(), now=NOW)).status == "act_as_me_off"
+    assert seen == []
+
+
+# --- the card and the turns ---------------------------------------------------
+
+
+def _done(person_id: int) -> None:
+    assert first_look.claim(person_id, NOW)
+    first_look._finish(person_id, first_look.DONE, NOW, ["You work most with Priya."], ["You keep mail short."])
+
+
+def test_reading_shows_for_a_while_then_the_lines(owner: Any) -> None:
+    assert first_look.claim(owner.id, NOW)
+    assert first_look.card_for(owner.id, now=NOW + timedelta(minutes=5)).reading  # type: ignore[union-attr]
+    assert first_look.card_for(owner.id, now=NOW + timedelta(hours=2)) is None
+
+
+def test_got_it_hides_the_card_and_keeps_what_was_learned(owner: Any) -> None:
+    _done(owner.id)
+    assert first_look.dismiss(owner.id)
+    assert first_look.card_for(owner.id) is None
+    block = first_look.block_for(owner.id)
+    assert "- You work most with Priya." in block and "- You keep mail short." in block
+
+
+def test_forget_drops_the_lines(owner: Any) -> None:
+    _done(owner.id)
+    assert first_look.forget(owner.id)
+    assert first_look.card_for(owner.id) is None
+    assert first_look.block_for(owner.id) == ""
+    assert first_look.get(owner.id).state == first_look.FORGOTTEN  # type: ignore[union-attr]
+
+
+def test_the_lines_reach_only_the_persons_own_conversation(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from openexecutive.orchestrator import executive
+
+    _done(owner.id)
+    monkeypatch.setattr(executive, "own_chat_person", lambda session: owner.id)
+    assert "You work most with Priya." in executive._first_look_block(object())  # type: ignore[arg-type]
+    monkeypatch.setattr(executive, "own_chat_person", lambda session: None)
+    assert executive._first_look_block(object()) == ""  # type: ignore[arg-type]
+
+
+def test_home_serves_only_the_callers_own_card(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from openexecutive.api.routes import chat as chat_route
+    from openexecutive.api.routes import today as today_route
+
+    mate = people_store.upsert_person(full_name="Tom Mate", email="tom@co.example")
+    people_registry.invalidate()
+    _done(owner.id)
+    assert today_route._first_look_card(owner.id) is not None
+    assert today_route._first_look_card(mate) is None
+
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    app.include_router(today_route.router)
+    client = TestClient(app)
+    monkeypatch.setattr(chat_route, "_resolve_caller_person_id", lambda request: mate)
+    assert client.post("/today/first-look/dismiss").json() == {"dismissed": False}
+    assert first_look.card_for(owner.id) is not None
+    monkeypatch.setattr(chat_route, "_resolve_caller_person_id", lambda request: owner.id)
+    assert client.post("/today/first-look/dismiss").json() == {"dismissed": True}
+    assert first_look.card_for(owner.id) is None
+
+
+def test_the_scheduler_finds_who_is_due(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert first_look._due(NOW) == [owner.id]
+    _done(owner.id)
+    assert first_look._due(NOW) == []

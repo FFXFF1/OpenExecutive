@@ -190,6 +190,19 @@ def _maybe_keep_contacts(now: datetime) -> bool:
         return False
 
 
+def _maybe_first_look(now: datetime) -> bool:
+    """First look (briefing/first_look.py): learn from a person's own mail
+    once, right after they connect it. Throttled there, its own task, like
+    the contact keeper. Never raises."""
+    try:
+        from openexecutive.briefing.first_look import maybe_run
+
+        return maybe_run(now)
+    except Exception:
+        logger.exception("scheduler: first look failed to start")
+        return False
+
+
 def _maybe_remind_notes(now: datetime) -> bool:
     """Always in the loop's due-today reminders (memory/history_reminders.py),
     throttled there. A hook here, like the inbox watcher, rather than a
@@ -417,6 +430,7 @@ async def run_scheduler(
                 _maybe_scan_inbox(now)
                 _maybe_read_mail_context(now)
                 _maybe_keep_contacts(now)
+                _maybe_first_look(now)
                 _maybe_remind_notes(now)
                 _maybe_send_reminders(now)
                 _maybe_watch_for_lead(now)

@@ -53,6 +53,7 @@ import { MonitoringPanelBody } from "./briefing/AwarenessPanels";
 import DoneForYou from "./briefing/DoneForYou";
 import TakeOn from "./briefing/TakeOn";
 import { anyWorking } from "@/lib/doneForYou";
+import FirstLookCard from "./briefing/FirstLookCard";
 import FirstWeekCard from "./briefing/FirstWeekCard";
 import { RightNowItem } from "./briefing/RightNow";
 import WaitingElsewhereRow from "./briefing/WaitingElsewhere";
@@ -660,6 +661,7 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
   // The first week: the first-week card takes the page's top slot, so the
   // day isn't called quiet and the summary line points at it.
   const firstWeekCard = today?.first_week_card ?? null;
+  const firstLook = today?.first_look ?? null;
   const firstWeek = Boolean(today?.first_week);
   // With nothing waiting, Needs you isn't shown: the summary line says
   // all clear. It stays in the first week, where its empty line points at
@@ -789,6 +791,8 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
               {error}
             </div>
           )}
+
+          {firstLook && <FirstLookCard card={firstLook} />}
 
           {firstWeekCard && <FirstWeekCard card={firstWeekCard} />}
 
