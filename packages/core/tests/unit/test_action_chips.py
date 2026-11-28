@@ -423,6 +423,8 @@ _KNOWN_READ_ONLY_TOOLS: frozenset[str] = frozenset({
     "what_came_in",
     # app_control — a list of what the person may change
     "find_in_app",
+    # text_tools — the person's own texts (send_text is side-effecting)
+    "read_texts",
 })
 
 
@@ -446,6 +448,7 @@ def _all_registered_tool_names() -> set[str]:
     from openexecutive.orchestrator.people_tools import PEOPLE_TOOL_HANDLERS
     from openexecutive.orchestrator.schedule_tools import SCHEDULE_TOOL_HANDLERS
     from openexecutive.orchestrator.skills_tools import SKILL_TOOL_HANDLERS
+    from openexecutive.orchestrator.text_tools import TEXT_TOOL_HANDLERS
     from openexecutive.orchestrator.workflow_authoring_tools import WORKFLOW_AUTHORING_TOOL_HANDLERS
     from openexecutive.orchestrator.workflow_run_tools import WORKFLOW_RUN_TOOL_HANDLERS
 
@@ -467,6 +470,8 @@ def _all_registered_tool_names() -> set[str]:
         | set(APP_TOOL_HANDLERS)
         # Act as me: its own registry, offered per turn (never _ALL_SKILL_TOOLS).
         | set(DELEGATION_TOOL_HANDLERS)
+        # Texts: from the person's own phone, through their browser.
+        | set(TEXT_TOOL_HANDLERS)
         # `create_alert` is in chat module rather than a HANDLERS dict.
         | {"create_alert"}
     )
@@ -568,3 +573,34 @@ def test_a_message_chip_names_the_person_never_their_id(monkeypatch: pytest.Monk
     chip = summarize_action(tool_name="message_person", tool_input={"person_id": 99, "text": "hi"},
                             tool_result=json.dumps({"ok": True}))
     assert chip is not None and chip["summary"] == "Messaged a person"
+
+
+def test_a_text_chip_says_only_what_the_browser_confirmed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from openexecutive.orchestrator import text_tools
+
+    # Who comes from send_text's own result: the chip reads no database.
+    def _no_lookup(_tool_input: object) -> str:
+        raise AssertionError("the chip looked the recipient up again")
+
+    monkeypatch.setattr(text_tools, "recipient_words", _no_lookup)
+    ask = {"conversation_id": "c1", "text": "running late"}
+
+    def chip_for(result: dict[str, object]) -> dict[str, object] | None:
+        return summarize_action(tool_name="send_text", tool_input=ask, tool_result=json.dumps(result))
+
+    sent = chip_for({"status": "sent", "send_id": 1, "who": "Dana Ruiz"})
+    assert sent is not None and sent["summary"] == "Texted Dana Ruiz" and sent["link"] == "/texts"
+    assert sent["send_id"] == 1
+    on_way = chip_for({"status": "on_its_way", "send_id": 2, "who": "Dana Ruiz"})
+    assert on_way is not None and on_way["summary"] == "Text to Dana Ruiz on its way" and on_way["pending"] is True
+    unsure = chip_for({"status": "unsure", "send_id": 3, "who": "Dana Ruiz"})
+    assert unsure is not None and unsure["summary"] == "Not sure the text to Dana Ruiz went" and unsure["unsure"] is True
+    assert "unsure" not in sent and "unsure" not in on_way
+    nameless = chip_for({"status": "sent", "send_id": 4})
+    assert nameless is not None and nameless["summary"] == "Texted someone"
+    # Held by Approvals: its card rides on the chip.
+    held = chip_for({"status": "waiting_for_approval", "decision_instance_id": 12})
+    assert held is not None and held["summary"] == "Waiting for approval" and held["decision_id"] == 12
+    # Nothing went: no chip.
+    assert chip_for({"error": "Their browser couldn't send it."}) is None
+    assert chip_for({"status": "something_else"}) is None

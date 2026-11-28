@@ -279,3 +279,168 @@ def test_a_background_turn_that_fails_still_ends_its_live_stream(
 
     assert ended == [session_id]
     assert chat_live.snapshot(session_id) is None
+
+
+def _wait_for_answers(session_id: str, db_path: Path, count: int) -> list[dict[str, Any]]:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        history = session_store.load_messages(session_id, db_path=db_path)
+        if sum(1 for m in history if m["role"] == "assistant") >= count:
+            return history
+        time.sleep(0.05)
+    raise AssertionError("the background turn never saved its answer")
+
+
+def test_background_turn_carries_on_in_the_callers_own_chat(
+    temp_db: Path, patched_deps: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answer to what a background chat asked goes on in that chat."""
+    seen = _executive(monkeypatch)
+    app = FastAPI()
+    app.include_router(chat_route.router)
+    with TestClient(app) as client:
+        first = client.post("/chat/background", json={"message": "Text Dana: running late"})
+        session_id = first.json()["session_id"]
+        _wait_for_answer(session_id, temp_db)
+        again = client.post(
+            "/chat/background", json={"message": "Her number is 617 555 0142", "session_id": session_id},
+        )
+        assert again.status_code == 202
+        assert again.json()["session_id"] == session_id
+        history = _wait_for_answers(session_id, temp_db, 2)
+
+    assert [m["role"] for m in history] == ["user", "assistant", "user", "assistant"]
+    assert history[2]["content"] == "Her number is 617 555 0142"
+    assert seen["message"] == "Her number is 617 555 0142"
+
+
+def test_background_turn_given_a_chat_it_cannot_use_starts_a_new_one(
+    temp_db: Path, patched_deps: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An id that isn't the caller's chat (here: someone else's) gets a fresh
+    chat, and the response names that one, never the id asked for."""
+    _executive(monkeypatch)
+    theirs = "11111111-2222-3333-4444-555555555555"
+    real_access = chat_route._turn_access
+
+    def _access(request: Any, session_id: str, caller: int | None) -> Any:
+        return ("forbidden", False) if session_id == theirs else real_access(request, session_id, caller)
+
+    monkeypatch.setattr(chat_route, "_turn_access", _access)
+    app = FastAPI()
+    app.include_router(chat_route.router)
+    with TestClient(app) as client:
+        resp = client.post("/chat/background", json={"message": "Go ahead.", "session_id": theirs})
+        assert resp.status_code == 202
+        session_id = resp.json()["session_id"]
+        assert session_id != theirs
+        _wait_for_answer(session_id, temp_db)
+    assert session_store.load_messages(theirs, db_path=temp_db) == []
+
+
+def test_a_failed_look_at_the_chat_gives_the_slot_back(
+    temp_db: Path, patched_deps: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reading who may use the chat can fail (a busy database); the caller's
+    background slot must not stay taken when it does."""
+    import sqlite3
+
+    def _busy(*_a: Any, **_k: Any) -> Any:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(chat_route, "_turn_access", _busy)
+    app = FastAPI()
+    app.include_router(chat_route.router)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        for _ in range(4):
+            resp = client.post(
+                "/chat/background",
+                json={"message": "Go.", "session_id": "11111111-2222-3333-4444-555555555555"},
+            )
+            assert resp.status_code == 500
+    assert chat_route._background_counts == {}
+
+
+def test_an_answer_to_a_chat_still_answering_returns_at_once(
+    temp_db: Path, patched_deps: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn already running in the chat holds it; the answer's request
+    still returns now, and its turn runs once the first has ended."""
+    import threading
+
+    from openexecutive.orchestrator import executive as exec_mod
+
+    gate = threading.Event()
+    asked: list[str] = []
+
+    class _Exec:
+        _THINKING = exec_mod.Executive._THINKING
+
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        async def stream_chat(self, *, user_message: str, **_kwargs: Any) -> AsyncIterator[str]:
+            asked.append(user_message)
+            yield "Working: "
+            if user_message == "first":
+                await asyncio.to_thread(gate.wait, 5)
+            yield f"done with {user_message}."
+
+        async def stream_chat_with_committee(self, **_kwargs: Any) -> AsyncIterator[str]:
+            yield "unused"
+
+    monkeypatch.setattr(exec_mod, "Executive", _Exec)
+    app = FastAPI()
+    app.include_router(chat_route.router)
+    try:
+        with TestClient(app) as client:
+            session_id = client.post("/chat/background", json={"message": "first"}).json()["session_id"]
+            deadline = time.monotonic() + 5
+            while asked != ["first"] and time.monotonic() < deadline:
+                time.sleep(0.02)
+            started = time.monotonic()
+            again = client.post("/chat/background", json={"message": "second", "session_id": session_id})
+            assert again.status_code == 202
+            assert again.json()["session_id"] == session_id
+            assert time.monotonic() - started < 2
+            assert asked == ["first"]
+            gate.set()
+            history = _wait_for_answers(session_id, temp_db, 2)
+    finally:
+        gate.set()
+
+    assert [m["content"] for m in history] == ["first", "Working: done with first.", "second", "Working: done with second."]
+
+
+def test_a_deferred_answer_refused_once_it_has_the_chat_ends_and_frees_its_slot(
+    temp_db: Path, patched_deps: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the busy path, a turn turned down once it has the chat still tells
+    on_finished it didn't answer, and gives the caller's slot back."""
+    from starlette.requests import Request
+
+    async def _refused(**_kwargs: Any) -> Any:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    monkeypatch.setattr(chat_route, "_run_chat_turn", _refused)
+    monkeypatch.setattr(chat_route, "_turn_access", lambda *_a, **_k: ("allowed", None))
+    heard: list[bool] = []
+
+    async def go() -> str:
+        chat_route._session_turn_users["busy-chat"] = 1
+        try:
+            request = Request({"type": "http", "headers": [], "state": {}, "method": "POST", "path": "/"})
+            sid = await chat_route.start_background_turn(
+                request, message="the first one", session_id="busy-chat", on_finished=heard.append,
+            )
+            await asyncio.gather(*list(chat_route._background_tasks))
+            await asyncio.sleep(0)  # the task's done callback frees the slot
+            return sid
+        finally:
+            chat_route._session_turn_users.pop("busy-chat", None)
+
+    assert asyncio.run(go()) == "busy-chat"
+    assert heard == [False]
+    assert sum(chat_route._background_counts.values()) == 0

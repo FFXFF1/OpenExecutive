@@ -653,6 +653,9 @@ def test_do_it_runs_one_turn_as_the_caller_and_reads_what_it_did(
     monkeypatch.setattr(session_store, "load_messages", lambda _s: [
         {"role": "assistant", "content": "I sent Dana the proposal.",
          "actions": [{"summary": "Emailed Dana", "link": "/sent/1"}]},
+        # A step that didn't happen (a text that didn't go) isn't done.
+        {"role": "assistant", "content": "The text to Dana didn't go.",
+         "actions": [{"summary": "Text to Dana didn't go", "link": "/texts", "failed": True}]},
     ])
     monkeypatch.setattr(decision_ledger, "cards_for_session", lambda _s: {})
     seen["on_finished"](True)

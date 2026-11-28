@@ -338,7 +338,9 @@ def _what_came_of_it(me: Me, offer: take_on.Offer, session_id: str, answered: bo
     done: list[tuple[str, str]] = []
     for m in replies:
         for chip in m.get("actions") or []:
-            if isinstance(chip, dict) and chip.get("summary"):
+            # A chip marked failed says a step didn't happen (a text that
+            # didn't go, texts._tell): not something the run did.
+            if isinstance(chip, dict) and chip.get("summary") and not chip.get("failed"):
                 done.append((str(chip["summary"]), str(chip.get("link") or "")))
     try:
         cards = dl.cards_for_session(session_id)

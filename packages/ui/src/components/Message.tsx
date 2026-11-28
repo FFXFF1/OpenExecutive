@@ -309,6 +309,9 @@ export default function Message({
     () => dropReplaced(actions ?? []).flatMap((a) => (a.draft && typeof a.draft.row === "number" ? [a.draft] : [])),
     [actions],
   );
+  // A chip marked failed only ties a line to its step (a text that didn't
+  // go): never shown.
+  const shownChips = useMemo(() => dropReplaced(actions ?? []).filter((a) => !a.failed), [actions]);
   if (role === "user" && author && !author.mine) {
     return (
       <div className="flex gap-2.5 mb-6">
@@ -407,7 +410,7 @@ export default function Message({
 
         {status && <div className="mt-3">{status}</div>}
 
-        {actions && actions.length > 0 && <ActionChips actions={dropReplaced(actions)} />}
+        {shownChips.length > 0 && <ActionChips actions={shownChips} />}
 
         {memory}
 

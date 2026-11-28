@@ -242,17 +242,19 @@ async def handle_send_text(tool_input: dict[str, Any]) -> str:
         return json.dumps({
             "status": "on_its_way",
             "send_id": send.id,
+            "who": who,
             "message": (
                 f"Handed to their browser to text {who}; it hasn't confirmed it yet.{away} Say it is on its way, "
                 f"never that it was sent, and {later}."
             ),
         })
     if settled.status == texts.SENT:
-        return json.dumps({"status": "sent", "send_id": send.id, "message": f"Texted {who} from your phone."})
+        return json.dumps({"status": "sent", "send_id": send.id, "who": who, "message": f"Texted {who} from your phone."})
     if settled.status == texts.UNSURE:
         return json.dumps({
             "status": "unsure",
             "send_id": send.id,
+            "who": who,
             "done": texts.outcome_words(settled, who),
             "message": texts.outcome_words(settled, who) + " Say exactly that; never send it again on your own.",
         })
