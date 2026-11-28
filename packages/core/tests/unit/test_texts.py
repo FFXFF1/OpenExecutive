@@ -509,6 +509,8 @@ def test_a_text_goes_through_their_browser(ids: dict[str, int], as_turn_for: Any
     monkeypatch.setattr(text_tools, "_settled", browser_sends)
     out = json.loads(asyncio.run(text_tools.handle_send_text({"conversation_id": conv.id, "text": "Friday."})))
     assert out["status"] == "sent"
+    # Who it went to, for its chip (action_chips reads it, not the database).
+    assert out["who"] == conv.who
     # Done for you shows it to the person who sent it: their own phone is "your phone".
     assert out["message"].endswith(" from your phone.")
 

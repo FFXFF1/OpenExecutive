@@ -578,20 +578,26 @@ def test_a_message_chip_names_the_person_never_their_id(monkeypatch: pytest.Monk
 def test_a_text_chip_says_only_what_the_browser_confirmed(monkeypatch: pytest.MonkeyPatch) -> None:
     from openexecutive.orchestrator import text_tools
 
-    monkeypatch.setattr(text_tools, "recipient_words", lambda tool_input: "Dana Ruiz")
+    # Who comes from send_text's own result: the chip reads no database.
+    def _no_lookup(_tool_input: object) -> str:
+        raise AssertionError("the chip looked the recipient up again")
+
+    monkeypatch.setattr(text_tools, "recipient_words", _no_lookup)
     ask = {"conversation_id": "c1", "text": "running late"}
 
     def chip_for(result: dict[str, object]) -> dict[str, object] | None:
         return summarize_action(tool_name="send_text", tool_input=ask, tool_result=json.dumps(result))
 
-    sent = chip_for({"status": "sent", "send_id": 1})
+    sent = chip_for({"status": "sent", "send_id": 1, "who": "Dana Ruiz"})
     assert sent is not None and sent["summary"] == "Texted Dana Ruiz" and sent["link"] == "/texts"
     assert sent["send_id"] == 1
-    on_way = chip_for({"status": "on_its_way", "send_id": 2})
+    on_way = chip_for({"status": "on_its_way", "send_id": 2, "who": "Dana Ruiz"})
     assert on_way is not None and on_way["summary"] == "Text to Dana Ruiz on its way" and on_way["pending"] is True
-    unsure = chip_for({"status": "unsure", "send_id": 3})
+    unsure = chip_for({"status": "unsure", "send_id": 3, "who": "Dana Ruiz"})
     assert unsure is not None and unsure["summary"] == "Not sure the text to Dana Ruiz went" and unsure["unsure"] is True
     assert "unsure" not in sent and "unsure" not in on_way
+    nameless = chip_for({"status": "sent", "send_id": 4})
+    assert nameless is not None and nameless["summary"] == "Texted someone"
     # Held by Approvals: its card rides on the chip.
     held = chip_for({"status": "waiting_for_approval", "decision_instance_id": 12})
     assert held is not None and held["summary"] == "Waiting for approval" and held["decision_id"] == 12

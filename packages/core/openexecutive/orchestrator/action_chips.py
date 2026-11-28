@@ -388,9 +388,8 @@ def summarize_action(
         status = (parsed or {}).get("status")
         if status not in ("sent", "on_its_way", "unsure"):
             return None
-        from openexecutive.orchestrator.text_tools import recipient_words
-
-        who = recipient_words(tool_input) or "someone"
+        # Who, as send_text worked it out: no database read here, on the loop.
+        who = str((parsed or {}).get("who") or "").strip() or "someone"
         if status == "sent":
             payload["summary"] = f"Texted {who}"
         elif status == "on_its_way":
