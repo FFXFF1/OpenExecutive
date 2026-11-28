@@ -275,3 +275,19 @@ test("a text on its way that never says how it went is not sure, and stops waiti
   assert.equal(late.pending, false);
   assert.equal(late.unsure, true);
 });
+
+test("a question back answered in Open chat moves the row on", () => {
+  const msgs = [
+    { role: "user", content: "Text Dana: running late" },
+    { role: "assistant", content: "What's Dana's number?" },
+    { role: "user", content: "What's on my calendar?" },
+    { role: "assistant", content: "Two meetings." },
+    { role: "user", content: "617 555 0142" },
+    { role: "assistant", content: "Sent.", actions: [{ type: "action_taken", tool: "send_text", summary: "Texted Dana" }] },
+  ];
+  const stage = askStage(msgs, NOW, NOW, 0, ["send_text"]);
+  assert.equal(stage.stage, "done");
+  assert.deepEqual(stage.did, ["Texted Dana"]);
+  // Only the unrelated turn so far: still the question.
+  assert.deepEqual(askStage(msgs.slice(0, 4), NOW, NOW, 0, ["send_text"]), { stage: "asked", reply: "What's Dana's number?" });
+});

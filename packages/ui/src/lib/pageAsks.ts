@@ -173,7 +173,17 @@ export function askStage(
   // Done only by the page's own step (send_text on Texts): a contact saved
   // or a follow-up set on the way doesn't mean the text went.
   const own = ownChips(answer, doneTools);
-  if (own.length === 0) return { stage: "asked", reply };
+  if (own.length === 0) {
+    // A question back answered in Open chat: a later turn there that did the
+    // page's step (or holds it on a card) moves the row on. A turn about
+    // something else leaves the question as it was.
+    for (let j = at + 1; j < recent.length; j++) {
+      if (recent[j].role !== "user") continue;
+      const next = askStage(messages, asked, now, before + j, doneTools);
+      if (next.stage === "done" || (next.stage === "waiting" && next.own.length > 0)) return next;
+    }
+    return { stage: "asked", reply };
+  }
   const did = own.map((c) => (c.summary || "").trim());
   const pending = own.every((c) => c.pending === true);
   const ids = own.map((c) => c.send_id).filter((id): id is number => typeof id === "number");
