@@ -1,0 +1,135 @@
+// Asks started from a page's own form (Text someone on Texts): the page hands
+// the ask to the Executive as a chat answered on the server
+// (POST /chat/background), so the person stays on the page, and shows the
+// ask as a row there until it is done (components/lists/PageAsks.tsx). This
+// is the part kept apart from the React so it can be tested: which asks a
+// page remembers, and what the chat's messages say about where one stands.
+// Nothing here decides anything: the turn's own chips say whether a step
+// ran or waits on a card (orchestrator/action_chips.py).
+
+import type { ActionTaken, ChatMessage } from "./api";
+
+export interface PageAsk {
+  // The chat the ask runs in.
+  session: string;
+  // Which page's form started it ("texts", "calls").
+  page: string;
+  // Who it is to, as typed, for the row's bold start.
+  who: string;
+  // What was asked, as typed.
+  what: string;
+  // When it was asked (ISO).
+  at: string;
+}
+
+const KEY = "oe.pageAsks";
+// How long a page keeps an ask's row, and how many it keeps.
+export const KEEP_MS = 24 * 60 * 60 * 1000;
+export const MAX_ASKS = 20;
+// A turn not answered in this long is shown as stuck, with its chat to open.
+export const STUCK_MS = 10 * 60 * 1000;
+
+function isAsk(v: unknown): v is PageAsk {
+  if (!v || typeof v !== "object") return false;
+  const a = v as Record<string, unknown>;
+  return ["session", "page", "who", "what", "at"].every((k) => typeof a[k] === "string") && Boolean(a.session);
+}
+
+/** The asks kept in `raw` (what storage held), newest first, the old and
+ * malformed ones dropped. */
+export function parseAsks(raw: string | null, now: number = Date.now()): PageAsk[] {
+  if (!raw) return [];
+  let list: unknown;
+  try {
+    list = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter(isAsk)
+    .filter((a) => {
+      const t = Date.parse(a.at);
+      return Number.isFinite(t) && now - t < KEEP_MS;
+    })
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, MAX_ASKS);
+}
+
+function read(): PageAsk[] {
+  try {
+    return parseAsks(window.localStorage.getItem(KEY));
+  } catch {
+    return [];
+  }
+}
+
+function write(asks: PageAsk[]): void {
+  try {
+    window.localStorage.setItem(KEY, JSON.stringify(asks.slice(0, MAX_ASKS)));
+  } catch {
+    /* a private window: the row lasts as long as the page */
+  }
+}
+
+/** This page's asks, newest first. */
+export function loadAsks(page: string): PageAsk[] {
+  return read().filter((a) => a.page === page);
+}
+
+/** Keep `ask` (newest first); an ask already kept for its chat is replaced. */
+export function keepAsk(ask: PageAsk): void {
+  write([ask, ...read().filter((a) => a.session !== ask.session)]);
+}
+
+/** Stop showing the ask in `session`. */
+export function dropAsk(session: string): void {
+  write(read().filter((a) => a.session !== session));
+}
+
+export type AskStage =
+  // The turn is still going.
+  | { stage: "working" }
+  // A step waits on the person's OK: these cards, shown in the row.
+  | { stage: "waiting"; cards: number[]; reply: string }
+  // It did something: what, in the chip's words.
+  | { stage: "done"; did: string[]; reply: string }
+  // It answered without doing anything: most often a question back.
+  | { stage: "asked"; reply: string }
+  // The reply was stopped before it ended, or the turn never answered.
+  | { stage: "stuck"; reply: string };
+
+/** Where an ask stands, from its chat's messages (GET /sessions/{id}/messages).
+ * `asked` is when the latest message was sent, for telling a slow turn from
+ * one that never answered. */
+export function askStage(messages: ChatMessage[], asked: number, now: number = Date.now()): AskStage {
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== "assistant") {
+    return now - asked > STUCK_MS ? { stage: "stuck", reply: "" } : { stage: "working" };
+  }
+  const reply = (last.content || "").trim();
+  if (last.stopped) return { stage: "stuck", reply };
+  const chips: ActionTaken[] = Array.isArray(last.actions) ? last.actions : [];
+  const cards = chips
+    .map((c) => c.decision_id)
+    .filter((id): id is number => typeof id === "number" && Number.isInteger(id));
+  if (cards.length > 0) return { stage: "waiting", cards: [...new Set(cards)], reply };
+  const did = chips.map((c) => (c.summary || "").trim()).filter(Boolean);
+  if (did.length > 0) return { stage: "done", did, reply };
+  return { stage: "asked", reply };
+}
+
+/** The reply as plain text for a row: Markdown marks taken out, cut to `max`. */
+export function plainReply(reply: string, max = 600): string {
+  const text = reply
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/(\*\*|__)(.+?)\1/g, "$2")
+    .replace(/(^|[^*])\*(?!\s)([^*\n]+)\*/g, "$1$2")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+}

@@ -1,0 +1,77 @@
+// Asks started from a page's own form, shown as rows on that page.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { askStage, KEEP_MS, MAX_ASKS, parseAsks, plainReply, STUCK_MS } from "../src/lib/pageAsks.ts";
+
+const NOW = Date.parse("2026-11-28T20:00:00Z");
+const ask = (session, minsAgo, extra = {}) => ({
+  session,
+  page: "texts",
+  who: "Dana",
+  what: "running late",
+  at: new Date(NOW - minsAgo * 60_000).toISOString(),
+  ...extra,
+});
+
+test("kept asks come back newest first; old, malformed and junk ones are dropped", () => {
+  const raw = JSON.stringify([
+    ask("a", 30),
+    ask("b", 5),
+    { session: "c", page: "texts" },
+    ask("d", KEEP_MS / 60_000 + 1),
+    ask("", 1),
+    "nope",
+  ]);
+  assert.deepEqual(parseAsks(raw, NOW).map((a) => a.session), ["b", "a"]);
+  assert.deepEqual(parseAsks("not json", NOW), []);
+  assert.deepEqual(parseAsks('{"a":1}', NOW), []);
+  assert.deepEqual(parseAsks(null, NOW), []);
+});
+
+test("at most MAX_ASKS are kept", () => {
+  const many = Array.from({ length: MAX_ASKS + 5 }, (_, i) => ask(`s${i}`, i));
+  assert.equal(parseAsks(JSON.stringify(many), NOW).length, MAX_ASKS);
+});
+
+test("no reply yet is working, and stuck once it has taken too long", () => {
+  assert.deepEqual(askStage([], NOW - 1000, NOW), { stage: "working" });
+  assert.deepEqual(askStage([{ role: "user", content: "Text Dana" }], NOW - 1000, NOW), { stage: "working" });
+  assert.equal(askStage([{ role: "user", content: "Text Dana" }], NOW - STUCK_MS - 1, NOW).stage, "stuck");
+});
+
+test("a held step shows its card; the same card once", () => {
+  const msgs = [
+    { role: "user", content: "Text Dana" },
+    {
+      role: "assistant",
+      content: "It's ready for your OK.",
+      actions: [
+        { type: "action_taken", tool: "send_text", summary: "Waiting for approval", decision_id: 7 },
+        { type: "action_taken", tool: "send_text", summary: "Waiting for approval", decision_id: 7 },
+      ],
+    },
+  ];
+  assert.deepEqual(askStage(msgs, NOW, NOW), { stage: "waiting", cards: [7], reply: "It's ready for your OK." });
+});
+
+test("a step that ran is done, in its chip's words", () => {
+  const msgs = [
+    { role: "user", content: "Text Dana" },
+    { role: "assistant", content: "Sent.", actions: [{ type: "action_taken", tool: "send_text", summary: "Texted Dana" }] },
+  ];
+  assert.deepEqual(askStage(msgs, NOW, NOW), { stage: "done", did: ["Texted Dana"], reply: "Sent." });
+});
+
+test("a reply that did nothing is a question back; a stopped one is stuck", () => {
+  const asked = [{ role: "user", content: "Text Dana" }, { role: "assistant", content: "What's Dana's number?" }];
+  assert.deepEqual(askStage(asked, NOW, NOW), { stage: "asked", reply: "What's Dana's number?" });
+  const stopped = [{ role: "user", content: "x" }, { role: "assistant", content: "Look", stopped: true }];
+  assert.equal(askStage(stopped, NOW, NOW).stage, "stuck");
+});
+
+test("a reply reads as plain text in a row", () => {
+  assert.equal(plainReply("**Done.** I texted [Dana](/people/3) `now`."), "Done. I texted Dana now.");
+  assert.equal(plainReply("## Heads up\nIt *went*."), "Heads up\nIt went.");
+  assert.equal(plainReply("a".repeat(700), 10).length, 10);
+});

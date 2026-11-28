@@ -1,0 +1,229 @@
+"use client";
+
+// Asks started from a page's own form (Text someone on Texts), shown as rows
+// at the top of that page while the Executive works on them in a chat
+// answered on the server (POST /chat/background), so the person never has to
+// go to the chat. Each row says where its ask stands (lib/pageAsks.ts):
+// working on it, a step waiting on their OK (the same card as in Needs you,
+// answered here), done, or a question back with a box to answer it in. The
+// chat stays one tap away. Nothing here decides whether a step runs: the
+// turn's own Approvals did (orchestrator/levels.py), and this only shows it.
+
+import Link from "next/link";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+
+import ChatHeldActionCard from "@/components/ChatHeldActionCard";
+import { FOLD_TAG } from "@/components/lists/FoldList";
+import { Spinner } from "@/components/ui/Spinner";
+import { getDecision, getSessionMessages, startBackgroundChat } from "@/lib/api";
+import type { FoldTone } from "@/lib/foldList";
+import { askStage, dropAsk, keepAsk, loadAsks, plainReply, type AskStage, type PageAsk } from "@/lib/pageAsks";
+
+// Tells every PageAsks on the page that an ask was kept or dropped.
+const ASKS_CHANGED = "oe:page-asks";
+// How often a row looks again: often while the turn runs, then slower.
+const WORKING_MS = 3_000;
+const WAITING_MS = 15_000;
+const DONE_STATUSES = new Set(["approved_unchanged", "approved_with_edit", "executed"]);
+
+/** Hand `message` to the Executive in the background and keep a row for it
+ * on `page`. Resolves once the server has taken it; throws its refusal. */
+export async function askInBackground(page: string, who: string, what: string, message: string): Promise<void> {
+  const session = await startBackgroundChat(message);
+  keepAsk({ session, page, who: who.trim(), what: what.trim(), at: new Date().toISOString() });
+  window.dispatchEvent(new Event(ASKS_CHANGED));
+}
+
+function forget(session: string): void {
+  dropAsk(session);
+  window.dispatchEvent(new Event(ASKS_CHANGED));
+}
+
+function chatHref(session: string): string {
+  return `/?session=${encodeURIComponent(session)}`;
+}
+
+interface Shown {
+  stage: AskStage;
+  // The held cards' statuses, by id, once known.
+  cards: Record<number, string>;
+}
+
+function tagOf(shown: Shown, noun: { done: string }): { words: string; tone: FoldTone } {
+  const s = shown.stage;
+  if (s.stage === "working") return { words: "Working on it", tone: "accent" };
+  if (s.stage === "stuck") return { words: "Didn't finish", tone: "bad" };
+  if (s.stage === "asked") return { words: "Needs your answer", tone: "warn" };
+  if (s.stage === "done") return { words: noun.done, tone: "good" };
+  const statuses = s.cards.map((id) => shown.cards[id]).filter(Boolean);
+  if (statuses.length === s.cards.length && statuses.every((st) => st !== "proposed")) {
+    return statuses.some((st) => DONE_STATUSES.has(st)) ? { words: noun.done, tone: "good" } : { words: "Not sent", tone: "plain" };
+  }
+  return { words: "Waiting on your OK", tone: "warn" };
+}
+
+function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string; onSettled?: () => void }) {
+  const [shown, setShown] = useState<Shown>({ stage: { stage: "working" }, cards: {} });
+  const [asked, setAsked] = useState(() => Date.parse(ask.at));
+  const [answer, setAnswer] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+
+  const look = useCallback(
+    async (signal: AbortSignal): Promise<AskStage | null> => {
+      let messages;
+      try {
+        messages = await getSessionMessages(ask.session);
+      } catch {
+        return null; // a blip: the next look tries again
+      }
+      if (signal.aborted) return null;
+      const stage = askStage(messages, asked);
+      const cards: Record<number, string> = {};
+      if (stage.stage === "waiting") {
+        await Promise.all(
+          stage.cards.map((id) =>
+            getDecision(id, signal).then(
+              (d) => {
+                cards[id] = d.status;
+              },
+              () => {
+                /* not this person's, or gone */
+              },
+            ),
+          ),
+        );
+      }
+      if (!signal.aborted) setShown({ stage, cards });
+      return stage;
+    },
+    [ask.session, asked],
+  );
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    let timer: number | undefined;
+    let settled = false;
+    const run = async () => {
+      const stage = await look(ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      if (stage && (stage.stage === "done" || stage.stage === "waiting") && !settled) {
+        settled = true;
+        onSettled?.();
+      }
+      // A finished ask only changes again through its card, or not at all.
+      if (stage?.stage === "done" || stage?.stage === "stuck" || stage?.stage === "asked") return;
+      timer = window.setTimeout(run, stage?.stage === "waiting" ? WAITING_MS : WORKING_MS);
+    };
+    void run();
+    return () => {
+      ctrl.abort();
+      window.clearTimeout(timer);
+    };
+  }, [look, tick, onSettled]);
+
+  const reply = async (e: FormEvent) => {
+    e.preventDefault();
+    const text = answer.trim();
+    if (!text || sending) return;
+    setSending(true);
+    setError(null);
+    try {
+      const session = await startBackgroundChat(text, ask.session);
+      if (session !== ask.session) {
+        // Not the chat it was (gone, or no longer theirs): the row follows the new one.
+        keepAsk({ ...ask, session, at: new Date().toISOString() });
+        dropAsk(ask.session);
+        window.dispatchEvent(new Event(ASKS_CHANGED));
+        return;
+      }
+      setAnswer("");
+      setAsked(Date.now());
+      setShown({ stage: { stage: "working" }, cards: {} });
+      setTick((n) => n + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "That didn't go through.");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const s = shown.stage;
+  const tag = tagOf(shown, { done: doneWords });
+  const words = s.stage === "working" ? "" : plainReply(s.reply);
+  return (
+    <li className="px-4 sm:px-5 py-4 space-y-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="text-[15px] font-semibold text-fg">{ask.who || "Someone"}</span>
+        <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${FOLD_TAG[tag.tone]}`}>
+          {s.stage === "working" ? <Spinner label="Working on it" size="sm" /> : null}
+          {tag.words}
+        </span>
+        <span className="ml-auto flex items-center gap-3 text-sm">
+          <Link href={chatHref(ask.session)} className="text-accent hover:underline">
+            Open chat
+          </Link>
+          {s.stage !== "working" ? (
+            <button type="button" onClick={() => forget(ask.session)} className="text-fg-muted hover:text-fg" aria-label="Clear this row">
+              Clear
+            </button>
+          ) : null}
+        </span>
+      </div>
+      <p className="text-sm text-fg-muted break-words">You asked: {ask.what}</p>
+      {s.stage === "done" ? <p className="text-[15px] text-fg break-words">{s.did.join(" · ")}</p> : null}
+      {words ? <p className="text-[15px] leading-relaxed text-fg whitespace-pre-line break-words">{words}</p> : null}
+      {s.stage === "stuck" && !words ? (
+        <p className="text-[15px] text-fg">It didn&apos;t finish. Open the chat to see where it got to, or ask again.</p>
+      ) : null}
+      {s.stage === "waiting" ? s.cards.map((id) => <ChatHeldActionCard key={id} id={id} />) : null}
+      {s.stage === "asked" || s.stage === "stuck" ? (
+        <form onSubmit={reply} className="flex flex-wrap gap-2 pt-1">
+          <input
+            value={answer}
+            onChange={(e) => setAnswer(e.target.value)}
+            placeholder="Answer here"
+            aria-label={`Answer about ${ask.who || "this"}`}
+            maxLength={2000}
+            className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 py-2 text-[15px] text-fg placeholder:text-fg-muted"
+          />
+          <button
+            type="submit"
+            disabled={!answer.trim() || sending}
+            className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+          >
+            {sending ? "Sending…" : "Send"}
+          </button>
+        </form>
+      ) : null}
+      {error ? <p className="text-sm text-rose-500">{error}</p> : null}
+    </li>
+  );
+}
+
+/** The rows for `page`'s asks, newest first; nothing when there are none.
+ * `doneWords` names a finished ask ("Sent", "Called"); `onSettled` is told
+ * when one has done its step or waits on a card, so the page can look again. */
+export default function PageAsks({ page, doneWords, onSettled }: { page: string; doneWords: string; onSettled?: () => void }) {
+  const [asks, setAsks] = useState<PageAsk[]>([]);
+
+  useEffect(() => {
+    const reload = () => setAsks(loadAsks(page));
+    reload();
+    window.addEventListener(ASKS_CHANGED, reload);
+    return () => window.removeEventListener(ASKS_CHANGED, reload);
+  }, [page]);
+
+  if (asks.length === 0) return null;
+  return (
+    <section aria-label="Asked from here" className="space-y-2">
+      <h2 className="px-1 text-xs font-semibold uppercase tracking-wide text-fg-muted">Now</h2>
+      <ul className="rounded-2xl border border-line bg-surface-elevated overflow-hidden divide-y divide-line">
+        {asks.map((ask) => (
+          <AskRow key={ask.session} ask={ask} doneWords={doneWords} onSettled={onSettled} />
+        ))}
+      </ul>
+    </section>
+  );
+}

@@ -91,6 +91,10 @@ class BackgroundChatRequest(BaseModel):
 
     message: str = Field(..., min_length=1, max_length=32000)
     memory_text: str | None = Field(None, min_length=1, max_length=2000)
+    # Carry on in this chat of the caller's (an answer to what its last reply
+    # asked) instead of a new one. An id the caller can't write in starts a
+    # new chat, as /chat does; the response says which chat it is.
+    session_id: str | None = Field(None, min_length=1, max_length=200)
 
 
 class BackgroundChatResponse(BaseModel):

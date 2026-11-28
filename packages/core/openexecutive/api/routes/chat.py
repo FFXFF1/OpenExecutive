@@ -2337,14 +2337,18 @@ async def start_background_turn(
     message: str,
     memory_text: str | None = None,
     on_finished: Callable[[bool], None] | None = None,
+    session_id: str | None = None,
 ) -> str:
     """Start a new chat for the caller of ``request`` and answer it on the
-    server, to the end. Returns the new chat's session id. Raises 429 when the
-    caller already has as many running as they may, and any refusal of the
-    turn itself (who is calling, their access) as this call's error.
+    server, to the end, or carry on in ``session_id`` when it is a chat the
+    caller may write in (``_turn_access``; any other id gets a new chat, as
+    /chat does). Returns the chat's session id. Raises 429 when the caller
+    already has as many running as they may, and any refusal of the turn
+    itself (who is calling, their access) as this call's error.
     ``on_finished`` is called once the turn has ended, with whether it
     answered."""
-    owner = _stop_owner_key(request, _resolve_caller_person_id(request))
+    caller_person_id = _resolve_caller_person_id(request)
+    owner = _stop_owner_key(request, caller_person_id)
     # Claim the slot before the first await: the pre-stream work below takes
     # long enough for a burst of requests to all pass a check made earlier.
     if _background_counts.get(owner, 0) >= _BACKGROUND_TURNS_PER_CALLER:
@@ -2353,9 +2357,13 @@ async def start_background_turn(
             detail="A few things are already being worked on. Try again when one has finished.",
         )
     _background_counts[owner] = _background_counts.get(owner, 0) + 1
-    # Always a fresh chat, minted here, so the id returned is the one the
-    # turn uses (a client id could be refused and swapped for another).
-    session_id = str(uuid.uuid4())
+    # The id returned must be the one the turn uses, so it is settled here:
+    # the caller's own chat (or one shared with them) as asked, else a fresh
+    # one minted here, where /chat would swap it for another.
+    requested = _clean_session_id(session_id) if session_id else None
+    if requested is None or _turn_access(request, requested, caller_person_id)[0] != "allowed":
+        requested = str(uuid.uuid4())
+    session_id = requested
     try:
         response = await _run_chat_turn(
             message=message,
@@ -2385,7 +2393,8 @@ async def start_background_turn(
 
 @router.post("/chat/background", status_code=202, response_model=BackgroundChatResponse)
 async def chat_background(body: BackgroundChatRequest, request: Request) -> BackgroundChatResponse:
-    """Start a new chat and answer it on the server, to the end.
+    """Start a new chat (or carry on in ``session_id``, the caller's own) and
+    answer it on the server, to the end.
 
     Unlike /chat, nobody needs to stay connected: a phone that approves a
     card and closes the app still gets the work done, and the answer appears
@@ -2394,7 +2403,7 @@ async def chat_background(body: BackgroundChatRequest, request: Request) -> Back
     this request's error rather than a silent no-op later.
     """
     session_id = await start_background_turn(
-        request, message=body.message, memory_text=body.memory_text,
+        request, message=body.message, memory_text=body.memory_text, session_id=body.session_id,
     )
     return BackgroundChatResponse(session_id=session_id)
 

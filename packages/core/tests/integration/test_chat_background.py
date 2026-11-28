@@ -279,3 +279,60 @@ def test_a_background_turn_that_fails_still_ends_its_live_stream(
 
     assert ended == [session_id]
     assert chat_live.snapshot(session_id) is None
+
+
+def _wait_for_answers(session_id: str, db_path: Path, count: int) -> list[dict[str, Any]]:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        history = session_store.load_messages(session_id, db_path=db_path)
+        if sum(1 for m in history if m["role"] == "assistant") >= count:
+            return history
+        time.sleep(0.05)
+    raise AssertionError("the background turn never saved its answer")
+
+
+def test_background_turn_carries_on_in_the_callers_own_chat(
+    temp_db: Path, patched_deps: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answer to what a background chat asked goes on in that chat."""
+    seen = _executive(monkeypatch)
+    app = FastAPI()
+    app.include_router(chat_route.router)
+    with TestClient(app) as client:
+        first = client.post("/chat/background", json={"message": "Text Dana: running late"})
+        session_id = first.json()["session_id"]
+        _wait_for_answer(session_id, temp_db)
+        again = client.post(
+            "/chat/background", json={"message": "Her number is 617 555 0142", "session_id": session_id},
+        )
+        assert again.status_code == 202
+        assert again.json()["session_id"] == session_id
+        history = _wait_for_answers(session_id, temp_db, 2)
+
+    assert [m["role"] for m in history] == ["user", "assistant", "user", "assistant"]
+    assert history[2]["content"] == "Her number is 617 555 0142"
+    assert seen["message"] == "Her number is 617 555 0142"
+
+
+def test_background_turn_given_a_chat_it_cannot_use_starts_a_new_one(
+    temp_db: Path, patched_deps: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An id that isn't the caller's chat (here: someone else's) gets a fresh
+    chat, and the response names that one, never the id asked for."""
+    _executive(monkeypatch)
+    theirs = "11111111-2222-3333-4444-555555555555"
+    real_access = chat_route._turn_access
+
+    def _access(request: Any, session_id: str, caller: int | None) -> Any:
+        return ("forbidden", False) if session_id == theirs else real_access(request, session_id, caller)
+
+    monkeypatch.setattr(chat_route, "_turn_access", _access)
+    app = FastAPI()
+    app.include_router(chat_route.router)
+    with TestClient(app) as client:
+        resp = client.post("/chat/background", json={"message": "Go ahead.", "session_id": theirs})
+        assert resp.status_code == 202
+        session_id = resp.json()["session_id"]
+        assert session_id != theirs
+        _wait_for_answer(session_id, temp_db)
+    assert session_store.load_messages(theirs, db_path=temp_db) == []

@@ -1,17 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 
 import TextsCard from "@/components/delegate/TextsCard";
 import FoldList from "@/components/lists/FoldList";
+import PageAsks, { askInBackground } from "@/components/lists/PageAsks";
 import SettingsCard from "@/components/settings/SettingsCard";
 import { PageSpinner } from "@/components/ui/Spinner";
 import { getTexts, getTextThreads, TEXTS_CHANGED_EVENT, type TextThread, type TextThreads } from "@/lib/api";
 import type { FoldEntry, FoldTone } from "@/lib/foldList";
 import { groupOf } from "@/lib/textGroups";
-import { remember, STORAGE_KEYS } from "@/lib/firstRun";
 
 // Texts: the person's own texts the Executive read and sent for them,
 // through Google Messages in their browser (delegation/texts.py). Shown like
@@ -19,12 +18,14 @@ import { remember, STORAGE_KEYS } from "@/lib/firstRun";
 // have, stays open under Needs a look (lib/textGroups.ts); the rest fold by
 // day or by person, one line per conversation that opens to the Executive's
 // own line on what it did, and what was said. Nobody else's
-// texts show here. "Text someone" hands the ask to the Executive in a new
-// chat, as if typed there, so Approvals decide like any other send. The menu
-// shows Texts only while it is on for this person (AppSidebar).
+// texts show here. "Text someone" hands the ask to the Executive in a chat
+// answered on the server, as if typed there, so Approvals decide like any
+// other send; the person stays here and the ask shows as a row under Now
+// (components/lists/PageAsks.tsx) until it is done. The menu shows Texts
+// only while it is on for this person (AppSidebar).
 
 const RECHECK_MS = 15_000;
-// The home page asks at most 2000 characters; leave room for "Text <who> (<number>): ".
+// Keep the ask short; leave room for "Text <who> (<number>): ".
 const MAX_WORDS = 1600;
 const MAX_WHO = 120;
 // Where Texts is set later, with the rest of what the Executive does as you.
@@ -63,25 +64,36 @@ function when(iso: string): string {
   return d.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-/** What a new chat is asked, as if the person typed it there. */
+/** What the Executive is asked, as if the person typed it in a chat. */
 function textAsk(who: string, number: string, what: string): string {
   const to = [who.trim(), number.trim() ? `(${number.trim()})` : ""].filter(Boolean).join(" ");
   return `Text ${to}: ${what.trim()}`;
 }
 
 function TextSomeone() {
-  const router = useRouter();
   const [who, setWho] = useState("");
   const [number, setNumber] = useState("");
   const [what, setWhat] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const ready = (who.trim() || number.trim()) && what.trim();
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!ready) return;
-    // Asked in a new chat as if typed there (the home page reads it once).
-    remember(STORAGE_KEYS.firstQuestion, textAsk(who, number, what));
-    router.push("/");
+    if (!ready || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      // Worked on in the background; its row shows under Now.
+      await askInBackground("texts", who.trim() || number.trim(), what, textAsk(who, number, what));
+      setWho("");
+      setNumber("");
+      setWhat("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't start that. Try again.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const field = "w-full rounded-lg border border-line bg-surface px-3 py-2 text-[15px] text-fg placeholder:text-fg-muted";
@@ -103,15 +115,16 @@ function TextSomeone() {
           className={field}
         />
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-fg-muted">The Executive asks first if your Approvals say to.</p>
+          <p className="text-sm text-fg-muted">The Executive asks first if your Approvals say to. You&apos;ll see it below.</p>
           <button
             type="submit"
-            disabled={!ready}
+            disabled={!ready || busy}
             className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
           >
-            Text
+            {busy ? "Starting…" : "Text"}
           </button>
         </div>
+        {error ? <p className="text-sm text-rose-500">{error}</p> : null}
       </form>
     </SettingsCard>
   );
@@ -161,6 +174,9 @@ export default function TextsPage() {
   // walks the person through setup only where there is something to set up.
   const [available, setAvailable] = useState<boolean | undefined>(undefined);
   const [flips, setFlips] = useState(0);
+  // An ask from the form did its step: look at the list again now.
+  const [settled, setSettled] = useState(0);
+  const onSettled = useCallback(() => setSettled((n) => n + 1), []);
 
   useEffect(() => {
     const onFlip = () => setFlips((n) => n + 1);
@@ -199,7 +215,7 @@ export default function TextsPage() {
       ctrl.abort();
       window.clearInterval(timer);
     };
-  }, [flips]);
+  }, [flips, settled]);
 
   const all = data?.conversations ?? [];
 
@@ -236,6 +252,7 @@ export default function TextsPage() {
             {data?.enabled ? (
               <>
                 <TextSomeone />
+                <PageAsks page="texts" doneWords="On its way" onSettled={onSettled} />
                 {error ? <p className="text-sm text-rose-500">{error}</p> : null}
                 {all.length === 0 ? (
                   <SettingsCard>

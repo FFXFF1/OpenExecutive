@@ -1312,6 +1312,31 @@ export async function searchSessions(query: string, signal?: AbortSignal): Promi
   return res.json();
 }
 
+/** Ask the Executive in a chat answered on the server, to the end, whether or
+ * not anyone stays to watch (POST /chat/background). `sessionId` carries on in
+ * that chat of the caller's (an answer to what it asked); the chat it runs in
+ * comes back. */
+export async function startBackgroundChat(message: string, sessionId?: string): Promise<string> {
+  const res = await fetch(`${API_BASE}/chat/background`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(sessionId ? { message, session_id: sessionId } : { message }),
+  });
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const body = await res.json();
+      if (typeof body?.detail === "string") detail = body.detail;
+    } catch {
+      /* no body */
+    }
+    throw new Error(detail || "Couldn't start that. Try again.");
+  }
+  const body = await res.json();
+  if (typeof body?.session_id !== "string") throw new Error("Couldn't start that. Try again.");
+  return body.session_id;
+}
+
 export async function getSessionMessages(sessionId: string): Promise<ChatMessage[]> {
   const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/messages`);
   if (!res.ok) throw new Error("Failed to load session messages");
