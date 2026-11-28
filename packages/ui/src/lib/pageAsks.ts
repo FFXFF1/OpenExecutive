@@ -168,18 +168,20 @@ export function askStage(
   const did = own.map((c) => (c.summary || "").trim());
   const pending = own.every((c) => c.pending === true);
   const later = recent.slice(at + 1).filter((m) => m.role === "assistant");
-  const told = later[later.length - 1];
-  if (pending && told) {
-    // How the step on its way went, said in the chat once it settled.
-    const outcome = ownChips(told, doneTools);
-    const words = (told.content || "").trim();
-    if (outcome.length === 0) return { stage: "done", did: [], unsure: false, pending: false, failed: true, reply: words };
+  if (pending && later.length > 0) {
+    // How the steps on their way went, one line each in the chat once each
+    // settled (texts._tell): until every one is in, it is still on its way.
+    if (later.length < own.length) return { stage: "done", did, unsure: false, pending: true, failed: false, reply };
+    const told = later.slice(0, own.length);
+    const outcome = told.flatMap((m) => ownChips(m, doneTools));
+    const words = told.map((m) => (m.content || "").trim()).filter(Boolean).join("\n");
     return {
       stage: "done",
       did: outcome.map((c) => (c.summary || "").trim()),
-      unsure: outcome.every((c) => c.unsure === true),
+      // A line with no chip is a step that didn't go.
+      failed: told.some((m) => ownChips(m, doneTools).length === 0),
+      unsure: outcome.length > 0 && outcome.every((c) => c.unsure === true),
       pending: false,
-      failed: false,
       reply: words,
     };
   }

@@ -217,3 +217,19 @@ test("a line from an earlier turn before the answer is saved is no reply to it",
   ];
   assert.deepEqual(askStage(msgs, NOW - 1000, NOW, 2, ["send_text"]), { stage: "working" });
 });
+
+test("two texts on their way are done once both lines are in, and failed if either didn't go", () => {
+  const pending = (who) => ({ type: "action_taken", tool: "send_text", summary: `Text to ${who} on its way`, pending: true });
+  const sent = [
+    { role: "user", content: "Text Dana and Sam I'm late" },
+    { role: "assistant", content: "Both on their way.", actions: [pending("Dana"), pending("Sam")] },
+  ];
+  const dana = { role: "assistant", content: "I couldn't text Dana. Nothing went." };
+  const sam = { role: "assistant", content: "Texted Sam", actions: [{ type: "action_taken", tool: "send_text", summary: "Texted Sam" }] };
+  assert.equal(askStage([...sent, sam], NOW, NOW, 0, ["send_text"]).pending, true);
+  const both = askStage([...sent, dana, sam], NOW, NOW, 0, ["send_text"]);
+  assert.equal(both.stage, "done");
+  assert.equal(both.failed, true);
+  assert.deepEqual(both.did, ["Texted Sam"]);
+  assert.equal(both.reply, "I couldn't text Dana. Nothing went.\nTexted Sam");
+});
