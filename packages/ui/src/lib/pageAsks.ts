@@ -5,7 +5,10 @@
 // is the part kept apart from the React so it can be tested: which asks a
 // page remembers, and what the chat's messages say about where one stands.
 // Nothing here decides anything: the turn's own chips say whether a step
-// ran or waits on a card (orchestrator/action_chips.py).
+// ran or waits on a card (orchestrator/action_chips.py). The asks hold the
+// person's own words, so they live in this tab's sessionStorage, as a
+// first question does (lib/firstRun.ts), never where the next person to
+// sign in on this browser would see them.
 
 import type { ActionTaken, ChatMessage } from "./api";
 
@@ -58,7 +61,7 @@ export function parseAsks(raw: string | null, now: number = Date.now()): PageAsk
 
 function read(): PageAsk[] {
   try {
-    return parseAsks(window.localStorage.getItem(KEY));
+    return parseAsks(window.sessionStorage.getItem(KEY));
   } catch {
     return [];
   }
@@ -66,9 +69,9 @@ function read(): PageAsk[] {
 
 function write(asks: PageAsk[]): void {
   try {
-    window.localStorage.setItem(KEY, JSON.stringify(asks.slice(0, MAX_ASKS)));
+    window.sessionStorage.setItem(KEY, JSON.stringify(asks.slice(0, MAX_ASKS)));
   } catch {
-    /* a private window: the row lasts as long as the page */
+    /* storage refused: the row lasts as long as the page */
   }
 }
 

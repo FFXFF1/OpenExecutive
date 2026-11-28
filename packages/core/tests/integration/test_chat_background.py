@@ -336,3 +336,26 @@ def test_background_turn_given_a_chat_it_cannot_use_starts_a_new_one(
         assert session_id != theirs
         _wait_for_answer(session_id, temp_db)
     assert session_store.load_messages(theirs, db_path=temp_db) == []
+
+
+def test_a_failed_look_at_the_chat_gives_the_slot_back(
+    temp_db: Path, patched_deps: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reading who may use the chat can fail (a busy database); the caller's
+    background slot must not stay taken when it does."""
+    import sqlite3
+
+    def _busy(*_a: Any, **_k: Any) -> Any:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(chat_route, "_turn_access", _busy)
+    app = FastAPI()
+    app.include_router(chat_route.router)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        for _ in range(4):
+            resp = client.post(
+                "/chat/background",
+                json={"message": "Go.", "session_id": "11111111-2222-3333-4444-555555555555"},
+            )
+            assert resp.status_code == 500
+    assert chat_route._background_counts == {}

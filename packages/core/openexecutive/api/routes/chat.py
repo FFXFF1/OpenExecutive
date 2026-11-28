@@ -2360,11 +2360,11 @@ async def start_background_turn(
     # The id returned must be the one the turn uses, so it is settled here:
     # the caller's own chat (or one shared with them) as asked, else a fresh
     # one minted here, where /chat would swap it for another.
-    requested = _clean_session_id(session_id) if session_id else None
-    if requested is None or _turn_access(request, requested, caller_person_id)[0] != "allowed":
-        requested = str(uuid.uuid4())
-    session_id = requested
     try:
+        requested = _clean_session_id(session_id) if session_id else None
+        if requested is None or _turn_access(request, requested, caller_person_id)[0] != "allowed":
+            requested = str(uuid.uuid4())
+        session_id = requested
         response = await _run_chat_turn(
             message=message,
             session_id=session_id,
