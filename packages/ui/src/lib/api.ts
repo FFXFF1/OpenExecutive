@@ -33,6 +33,9 @@ export interface ActionTaken {
   draft?: ChatDraft;
   // The step may not have happened (a text the browser couldn't confirm).
   unsure?: boolean;
+  // The step is on its way, not confirmed yet (a text its browser hasn't
+  // sent): a later line in the chat says how it went.
+  pending?: boolean;
 }
 
 export interface ChatDraft {

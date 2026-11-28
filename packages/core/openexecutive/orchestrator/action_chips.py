@@ -395,6 +395,9 @@ def summarize_action(
             payload["summary"] = f"Texted {who}"
         elif status == "on_its_way":
             payload["summary"] = f"Text to {who} on its way"
+            # Not confirmed yet: how it went is said later in this chat
+            # (``texts._tell``), and a page showing the chip waits for that.
+            payload["pending"] = True
         else:
             payload["summary"] = f"Not sure the text to {who} went"
             # The browser couldn't say: a page showing the chip reads it as a

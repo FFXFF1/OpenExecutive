@@ -111,19 +111,32 @@ export type AskStage =
   | { stage: "waiting"; cards: number[]; own: number[]; reply: string }
   // It did what was asked (a chip from one of the page's tools): what, in
   // the chips' words. `unsure` when every such chip says it may not have
-  // happened (a text the browser couldn't confirm).
-  | { stage: "done"; did: string[]; unsure: boolean; reply: string }
+  // happened (a text the browser couldn't confirm); `pending` while every
+  // one is on its way and how it went isn't in yet; `failed` when the line
+  // saying how it went has no chip (it didn't go).
+  | { stage: "done"; did: string[]; unsure: boolean; pending: boolean; failed: boolean; reply: string }
   // It answered without doing what was asked (it may have done something
   // else on the way): most often a question back.
   | { stage: "asked"; reply: string }
   // The reply was stopped before it ended, or the turn never answered.
   | { stage: "stuck"; reply: string };
 
+function chipsOf(message: ChatMessage): ActionTaken[] {
+  return Array.isArray(message.actions) ? message.actions : [];
+}
+
+function ownChips(message: ChatMessage, doneTools: readonly string[]): ActionTaken[] {
+  return chipsOf(message).filter((c) => doneTools.includes(c.tool) && (c.summary || "").trim());
+}
+
 /** Where an ask stands, from its chat's messages (GET /sessions/{id}/messages).
  * `asked` is when the latest message was sent, for telling a slow turn from
  * one that never answered. `before` is how many messages the chat had when
  * it was sent: a turn saves the ask and its reply together when it ends, so
- * until the chat has more than that, the reply on show is the earlier one. */
+ * until the chat has the ask after that, the reply on show is the earlier
+ * one. The turn's reply is the first assistant message after the latest
+ * ask; a line after it saying how its step went (a text that was on its
+ * way, texts._tell) tells how that ended. */
 export function askStage(
   messages: ChatMessage[],
   asked: number,
@@ -131,14 +144,16 @@ export function askStage(
   before = 0,
   doneTools: readonly string[] = [],
 ): AskStage {
-  const last = messages.length > before ? messages[messages.length - 1] : undefined;
-  if (!last || last.role !== "assistant") {
+  const recent = messages.slice(before);
+  const lastAsk = recent.map((m) => m.role).lastIndexOf("user");
+  const at = lastAsk < 0 ? -1 : recent.findIndex((m, i) => i > lastAsk && m.role === "assistant");
+  if (at < 0) {
     return now - asked > STUCK_MS ? { stage: "stuck", reply: "" } : { stage: "working" };
   }
-  const reply = (last.content || "").trim();
-  if (last.stopped) return { stage: "stuck", reply };
-  const chips: ActionTaken[] = Array.isArray(last.actions) ? last.actions : [];
-  const held = chips.filter(
+  const answer = recent[at];
+  const reply = (answer.content || "").trim();
+  if (answer.stopped) return { stage: "stuck", reply };
+  const held = chipsOf(answer).filter(
     (c): c is ActionTaken & { decision_id: number } => typeof c.decision_id === "number" && Number.isInteger(c.decision_id),
   );
   if (held.length > 0) {
@@ -148,10 +163,27 @@ export function askStage(
   }
   // Done only by the page's own step (send_text on Texts): a contact saved
   // or a follow-up set on the way doesn't mean the text went.
-  const own = chips.filter((c) => doneTools.includes(c.tool) && (c.summary || "").trim());
+  const own = ownChips(answer, doneTools);
+  if (own.length === 0) return { stage: "asked", reply };
   const did = own.map((c) => (c.summary || "").trim());
-  if (did.length > 0) return { stage: "done", did, unsure: own.every((c) => c.unsure === true), reply };
-  return { stage: "asked", reply };
+  const pending = own.every((c) => c.pending === true);
+  const later = recent.slice(at + 1).filter((m) => m.role === "assistant");
+  const told = later[later.length - 1];
+  if (pending && told) {
+    // How the step on its way went, said in the chat once it settled.
+    const outcome = ownChips(told, doneTools);
+    const words = (told.content || "").trim();
+    if (outcome.length === 0) return { stage: "done", did: [], unsure: false, pending: false, failed: true, reply: words };
+    return {
+      stage: "done",
+      did: outcome.map((c) => (c.summary || "").trim()),
+      unsure: outcome.every((c) => c.unsure === true),
+      pending: false,
+      failed: false,
+      reply: words,
+    };
+  }
+  return { stage: "done", did, unsure: own.every((c) => c.unsure === true), pending, failed: false, reply };
 }
 
 /** The reply as plain text for a row: Markdown marks taken out, cut to `max`. */

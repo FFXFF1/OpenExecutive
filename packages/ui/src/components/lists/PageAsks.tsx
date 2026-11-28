@@ -67,7 +67,11 @@ function tagOf(shown: Shown, noun: { done: string }): { words: string; tone: Fol
   if (s.stage === "working") return { words: "Working on it", tone: "accent" };
   if (s.stage === "stuck") return s.reply ? { words: "Didn't finish", tone: "bad" } : { words: "Taking long", tone: "warn" };
   if (s.stage === "asked") return { words: "Needs your answer", tone: "warn" };
-  if (s.stage === "done") return s.unsure ? { words: "Not sure it went", tone: "warn" } : { words: noun.done, tone: "good" };
+  if (s.stage === "done") {
+    if (s.failed) return { words: "Didn't go", tone: "bad" };
+    if (s.unsure) return { words: "Not sure it went", tone: "warn" };
+    return { words: noun.done, tone: "good" };
+  }
   if (allDecided(shown)) {
     // Done only by an approved card of the page's own step: an approved
     // meeting on the way to a text isn't the text.
@@ -147,21 +151,29 @@ function AskRow({
   useEffect(() => {
     const ctrl = new AbortController();
     let timer: number | undefined;
-    let settled = false;
+    // The last settled state the page was told of: told again once a step
+    // on its way has gone (or didn't), so its list looks again.
+    let told = "";
     const run = async () => {
       const seen = await look(ctrl.signal);
       if (ctrl.signal.aborted) return;
       const stage = seen?.stage;
-      if (stage && (stage.stage === "done" || stage.stage === "waiting") && !settled) {
-        settled = true;
-        onSettled?.();
+      if (stage && (stage.stage === "done" || stage.stage === "waiting")) {
+        const key = stage.stage === "done" ? `done:${stage.pending}` : "waiting";
+        if (key !== told) {
+          told = key;
+          onSettled?.();
+        }
       }
       // A finished ask only changes again through its card, or not at all.
-      // One stuck without a reply may still answer late: keep looking, slowly.
-      if (stage?.stage === "done" || stage?.stage === "asked") return;
+      // One stuck without a reply may still answer late, a step on its way
+      // is told how it went, and a question back may be answered in the
+      // chat itself: keep looking at those, slowly.
+      if (stage?.stage === "done" && !stage.pending) return;
       if (seen && stage?.stage === "waiting" && allDecided(seen)) return;
       if (stage?.stage === "stuck" && stage.reply) return;
-      timer = window.setTimeout(run, stage?.stage === "waiting" || stage?.stage === "stuck" ? WAITING_MS : WORKING_MS);
+      const slow = stage !== undefined && stage.stage !== "working";
+      timer = window.setTimeout(run, slow ? WAITING_MS : WORKING_MS);
     };
     void run();
     return () => {

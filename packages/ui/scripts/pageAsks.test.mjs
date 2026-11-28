@@ -84,6 +84,8 @@ test("a step that ran is done, in its chip's words", () => {
     stage: "done",
     did: ["Texted Dana"],
     unsure: false,
+    pending: false,
+    failed: false,
     reply: "Sent.",
   });
 });
@@ -163,4 +165,55 @@ test("a page shows only the signed-in person's own asks", () => {
   } finally {
     delete globalThis.window;
   }
+});
+
+test("a step on its way is pending until the chat says how it went", () => {
+  const sent = [
+    { role: "user", content: "Text Dana" },
+    {
+      role: "assistant",
+      content: "It's on its way.",
+      actions: [{ type: "action_taken", tool: "send_text", summary: "Text to Dana on its way", pending: true }],
+    },
+  ];
+  const waiting = askStage(sent, NOW, NOW, 0, ["send_text"]);
+  assert.equal(waiting.stage, "done");
+  assert.equal(waiting.pending, true);
+  // It went: the later line carries its chip.
+  const went = [
+    ...sent,
+    { role: "assistant", content: 'Texted Dana: "running late"', actions: [{ type: "action_taken", tool: "send_text", summary: "Texted Dana" }] },
+  ];
+  assert.deepEqual(askStage(went, NOW, NOW, 0, ["send_text"]), {
+    stage: "done",
+    did: ["Texted Dana"],
+    unsure: false,
+    pending: false,
+    failed: false,
+    reply: 'Texted Dana: "running late"',
+  });
+  // It didn't go: the later line has no chip.
+  const failed = [...sent, { role: "assistant", content: "I couldn't text Dana: no signal. Nothing went." }];
+  const stage = askStage(failed, NOW, NOW, 0, ["send_text"]);
+  assert.equal(stage.stage, "done");
+  assert.equal(stage.failed, true);
+  assert.equal(stage.reply, "I couldn't text Dana: no signal. Nothing went.");
+});
+
+test("a line after a reply that wasn't on its way doesn't change it", () => {
+  const msgs = [
+    { role: "user", content: "Text Dana" },
+    { role: "assistant", content: "What's her number?" },
+    { role: "assistant", content: "Texted Sam: hi" },
+  ];
+  assert.deepEqual(askStage(msgs, NOW, NOW, 0, ["send_text"]), { stage: "asked", reply: "What's her number?" });
+});
+
+test("a line from an earlier turn before the answer is saved is no reply to it", () => {
+  const msgs = [
+    { role: "user", content: "Text Dana" },
+    { role: "assistant", content: "What's her number?" },
+    { role: "assistant", content: "Texted Sam: hi" },
+  ];
+  assert.deepEqual(askStage(msgs, NOW - 1000, NOW, 2, ["send_text"]), { stage: "working" });
 });

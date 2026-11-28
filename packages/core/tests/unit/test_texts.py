@@ -1592,3 +1592,32 @@ def test_a_text_a_chat_asked_for_is_an_errand_however_fast_it_went(
     assert out["status"] == "sent"
     assert tx.get_send(out["send_id"]).tell_session is None
     assert tx.errand_sent(conv.id, later) is True
+
+
+def test_the_line_saying_how_a_send_went_carries_its_chip(ids: dict[str, int]) -> None:
+    from openexecutive.memory import session_store
+
+    owner = ids["principal"]
+    _on(owner)
+    tx.record(owner, [_item("a")])
+    (conv,) = tx.conversations(owner)
+    session_store.create_session("chat-3", "Texts", NOW.isoformat(), caller_person_id=owner, db_path=episodic.DB_PATH)
+    went = tx.queue_send(owner, "On my way", conversation_id=conv.id)
+    tx.tell_later(went.id, "chat-3")
+    tx.take_send(owner)
+    tx.settle_send(owner, went.id, status=tx.SENT)
+    unsure = tx.queue_send(owner, "Still on?", conversation_id=conv.id)
+    tx.tell_later(unsure.id, "chat-3")
+    tx.take_send(owner)
+    tx.settle_send(owner, unsure.id, status=tx.UNSURE, error="Chrome closed")
+    failed = tx.queue_send(owner, "Late", conversation_id=conv.id)
+    tx.tell_later(failed.id, "chat-3")
+    tx.take_send(owner)
+    tx.settle_send(owner, failed.id, status=tx.FAILED, error="No signal")
+    said = session_store.load_messages("chat-3", db_path=episodic.DB_PATH)
+    chips = [m.get("actions") for m in said]
+    assert chips[0] == [{"type": "action_taken", "tool": "send_text", "target": "Dana Ruiz", "link": "/texts",
+                         "summary": "Texted Dana Ruiz"}]
+    assert chips[1][0]["unsure"] is True and chips[1][0]["summary"] == "Not sure the text to Dana Ruiz went"
+    # One that didn't go has no chip.
+    assert chips[2] is None
