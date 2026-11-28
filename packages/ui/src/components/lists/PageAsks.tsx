@@ -101,6 +101,9 @@ function AskRow({
   const count = useRef(0);
   // Looks in a row that couldn't read the chat (gone, or no longer theirs).
   const misses = useRef(0);
+  // Failed looks at each held card in a row: a passing blip retries, and only
+  // a card that keeps failing (not this person's, or gone) is let go.
+  const cardMisses = useRef<Record<number, number>>({});
   const [answer, setAnswer] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -132,11 +135,14 @@ function AskRow({
           stage.cards.map((id) =>
             getDecision(id, signal).then(
               (d) => {
+                cardMisses.current[id] = 0;
                 cards[id] = d.status;
               },
               () => {
+                const missed = (cardMisses.current[id] ?? 0) + 1;
+                cardMisses.current[id] = missed;
                 // Not this person's, or gone: nothing more to wait for here.
-                cards[id] = GONE;
+                if (missed >= MISSES_TO_STUCK) cards[id] = GONE;
               },
             ),
           ),

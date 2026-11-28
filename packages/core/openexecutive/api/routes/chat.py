@@ -2344,7 +2344,9 @@ async def start_background_turn(
     caller may write in (``_turn_access``; any other id gets a new chat, as
     /chat does). Returns the chat's session id. Raises 429 when the caller
     already has as many running as they may, and any refusal of the turn
-    itself (who is calling, their access) as this call's error.
+    itself (who is calling, their access) as this call's error, except in a
+    chat with a turn still answering: this one then waits inside the task,
+    and anything it is turned down for once it gets the chat is logged.
     ``on_finished`` is called once the turn has ended, with whether it
     answered."""
     caller_person_id = _resolve_caller_person_id(request)
@@ -2365,20 +2367,47 @@ async def start_background_turn(
         if requested is None or _turn_access(request, requested, caller_person_id)[0] != "allowed":
             requested = str(uuid.uuid4())
         session_id = requested
-        response = await _run_chat_turn(
-            message=message,
-            session_id=session_id,
-            committee_review=False,
-            attachment_blocks=None,
-            request=_StaysConnected(request.scope, request.receive),
-            memory_text=memory_text,
-            background=True,
-        )
+        turn_id = session_id
+
+        async def start() -> Any:
+            return await _run_chat_turn(
+                message=message,
+                session_id=turn_id,
+                committee_review=False,
+                attachment_blocks=None,
+                request=_StaysConnected(request.scope, request.receive),
+                memory_text=memory_text,
+                background=True,
+            )
+
+        # A chat with a turn still answering: this one waits its turn inside
+        # the task, so the request returns now rather than once that turn
+        # ends. The caller was checked above; anything the turn itself turns
+        # down is then only logged, as a stream's error is.
+        busy = _session_turn_users.get(session_id, 0) > 0
+        response = None if busy else await start()
     except BaseException:
         _release_background_slot(owner)
         raise
+
+    async def later() -> None:
+        try:
+            started = await start()
+        except BaseException as exc:
+            if not isinstance(exc, asyncio.CancelledError):
+                logger.exception("chat.background_failed session_id=%s", turn_id)
+            if on_finished is not None:
+                try:
+                    on_finished(False)
+                except Exception:
+                    logger.exception("chat.background_on_finished_failed session_id=%s", turn_id)
+            if isinstance(exc, Exception):
+                return
+            raise
+        await _drain_background_turn(started.body_iterator, turn_id, on_finished)
+
     task = asyncio.create_task(
-        _drain_background_turn(response.body_iterator, session_id, on_finished)
+        later() if response is None else _drain_background_turn(response.body_iterator, session_id, on_finished)
     )
     _background_tasks.add(task)
 
@@ -2400,7 +2429,9 @@ async def chat_background(body: BackgroundChatRequest, request: Request) -> Back
     card and closes the app still gets the work done, and the answer appears
     in its chat list. Everything before the stream (who is calling, their
     access, the session) is checked here as /chat checks it, so a refusal is
-    this request's error rather than a silent no-op later.
+    this request's error rather than a silent no-op later. An answer to a
+    chat still answering is the exception: the caller is checked here, and
+    the turn waits for the chat on the server (``start_background_turn``).
     """
     session_id = await start_background_turn(
         request, message=body.message, memory_text=body.memory_text, session_id=body.session_id,

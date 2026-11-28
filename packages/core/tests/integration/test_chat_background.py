@@ -359,3 +359,54 @@ def test_a_failed_look_at_the_chat_gives_the_slot_back(
             )
             assert resp.status_code == 500
     assert chat_route._background_counts == {}
+
+
+def test_an_answer_to_a_chat_still_answering_returns_at_once(
+    temp_db: Path, patched_deps: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn already running in the chat holds it; the answer's request
+    still returns now, and its turn runs once the first has ended."""
+    import threading
+
+    from openexecutive.orchestrator import executive as exec_mod
+
+    gate = threading.Event()
+    asked: list[str] = []
+
+    class _Exec:
+        _THINKING = exec_mod.Executive._THINKING
+
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        async def stream_chat(self, *, user_message: str, **_kwargs: Any) -> AsyncIterator[str]:
+            asked.append(user_message)
+            yield "Working: "
+            if user_message == "first":
+                await asyncio.to_thread(gate.wait, 5)
+            yield f"done with {user_message}."
+
+        async def stream_chat_with_committee(self, **_kwargs: Any) -> AsyncIterator[str]:
+            yield "unused"
+
+    monkeypatch.setattr(exec_mod, "Executive", _Exec)
+    app = FastAPI()
+    app.include_router(chat_route.router)
+    try:
+        with TestClient(app) as client:
+            session_id = client.post("/chat/background", json={"message": "first"}).json()["session_id"]
+            deadline = time.monotonic() + 5
+            while asked != ["first"] and time.monotonic() < deadline:
+                time.sleep(0.02)
+            started = time.monotonic()
+            again = client.post("/chat/background", json={"message": "second", "session_id": session_id})
+            assert again.status_code == 202
+            assert again.json()["session_id"] == session_id
+            assert time.monotonic() - started < 2
+            assert asked == ["first"]
+            gate.set()
+            history = _wait_for_answers(session_id, temp_db, 2)
+    finally:
+        gate.set()
+
+    assert [m["content"] for m in history] == ["first", "Working: done with first.", "second", "Working: done with second."]
