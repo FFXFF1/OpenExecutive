@@ -86,3 +86,85 @@ def test_public_deployment_drops_localhost_origins(monkeypatch: pytest.MonkeyPat
     allowed = client.options("/health", headers={"Origin": "https://exec.example.com", **preflight})
     assert allowed.headers["access-control-allow-origin"] == "https://exec.example.com"
     assert allowed.headers["access-control-allow-credentials"] == "true"
+
+
+async def _raw_asgi_status(
+    app,
+    method: str,
+    path: str,
+    headers: list[tuple[bytes, bytes]],
+    body: bytes = b"",
+) -> int:
+    sent: list[dict] = []
+    body_sent = False
+
+    async def receive() -> dict:
+        nonlocal body_sent
+        if not body_sent:
+            body_sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "query_string": b"",
+        "headers": headers,
+        "client": ("127.0.0.1", 12345),
+        "server": ("127.0.0.1", 8000),
+    }
+    await app(scope, receive, send)
+    return next(m["status"] for m in sent if m["type"] == "http.response.start")
+
+
+@pytest.mark.asyncio
+async def test_shared_secret_gate_rejects_non_ascii_api_key_with_401(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-ASCII latin-1 bytes in X-API-Key must return 401 rather than TypeError/500."""
+    monkeypatch.setenv("BACKEND_SHARED_SECRET", "s" * 32)
+    monkeypatch.delenv("OE_LOCAL_LOGIN", raising=False)
+    app = create_app()
+    status = await _raw_asgi_status(
+        app,
+        "GET",
+        "/api/version",
+        [(b"host", b"127.0.0.1:8000"), (b"x-api-key", b"caf\xe9")],
+    )
+    assert status == 401
+
+
+@pytest.mark.asyncio
+async def test_local_login_gate_rejects_duplicate_host_and_sec_fetch_site(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Duplicate Host or Sec-Fetch-Site headers must not bypass _local_login_gate."""
+    monkeypatch.setenv("OE_LOCAL_LOGIN", "1")
+    app = create_app()
+    dup_host = await _raw_asgi_status(
+        app,
+        "GET",
+        "/health",
+        [(b"host", b"127.0.0.1:8000"), (b"host", b"evil.example")],
+    )
+    assert dup_host == 403
+
+    dup_fetch_site = await _raw_asgi_status(
+        app,
+        "POST",
+        "/health",
+        [
+            (b"host", b"127.0.0.1:8000"),
+            (b"sec-fetch-site", b"same-origin"),
+            (b"sec-fetch-site", b"cross-site"),
+        ],
+    )
+    assert dup_fetch_site == 403

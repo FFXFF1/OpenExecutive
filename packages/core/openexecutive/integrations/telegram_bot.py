@@ -663,7 +663,10 @@ async def telegram_webhook(request: Request, background_tasks: BackgroundTasks) 
             )
             raise HTTPException(status_code=401, detail="Invalid webhook secret")
         sent = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-        if not hmac.compare_digest(sent, settings.telegram_webhook_secret):
+        if not hmac.compare_digest(
+            sent.encode("utf-8", "surrogatepass"),
+            settings.telegram_webhook_secret.encode("utf-8"),
+        ):
             logger.warning("Telegram: webhook secret mismatch")
             raise HTTPException(status_code=401, detail="Invalid webhook secret")
 

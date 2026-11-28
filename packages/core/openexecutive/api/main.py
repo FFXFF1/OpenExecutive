@@ -909,12 +909,17 @@ def create_app() -> FastAPI:
             "Generate one with: openssl rand -hex 32"
         )
     if shared_secret:
+        shared_secret_bytes = shared_secret.encode("utf-8")
+
         @app.middleware("http")
         async def _shared_secret_gate(request: Request, call_next):  # type: ignore[no-untyped-def]
             if request.url.path in _UNAUTHENTICATED_PATHS or request.method == "OPTIONS":
                 return await call_next(request)
             provided = request.headers.get("x-api-key", "")
-            if not provided or not hmac.compare_digest(provided, shared_secret):
+            if not provided or not hmac.compare_digest(
+                provided.encode("utf-8", "surrogatepass"),
+                shared_secret_bytes,
+            ):
                 return JSONResponse({"error": "unauthorized"}, status_code=401)
             return await call_next(request)
     else:
@@ -939,17 +944,18 @@ def create_app() -> FastAPI:
     if _is_local_login():
         @app.middleware("http")
         async def _local_login_gate(request: Request, call_next):  # type: ignore[no-untyped-def]
-            addressed_here = _LOOPBACK_HOST_RE.fullmatch(request.headers.get("host", "").strip())
+            hosts = request.headers.getlist("host")
+            addressed_here = len(hosts) == 1 and bool(_LOOPBACK_HOST_RE.fullmatch(hosts[0].strip()))
             if not addressed_here and not _webhook_verifies_its_caller(request.url.path):
                 return JSONResponse(
                     {"error": "local login only accepts requests addressed to this computer"},
                     status_code=403,
                 )
-            fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
-            if (
-                request.method not in _READ_ONLY_METHODS
-                and fetch_site
-                and fetch_site not in _OWN_PAGE_FETCH_SITES
+            fetch_sites = [
+                v.strip().lower() for v in request.headers.getlist("sec-fetch-site") if v.strip()
+            ]
+            if request.method not in _READ_ONLY_METHODS and any(
+                site not in _OWN_PAGE_FETCH_SITES for site in fetch_sites
             ):
                 return JSONResponse({"error": "cross-site request refused"}, status_code=403)
             return await call_next(request)

@@ -75,3 +75,45 @@ def test_no_secret_still_accepts_updates(monkeypatch: pytest.MonkeyPatch) -> Non
     # else, which Setup status reports amber.
     monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", "")
     assert _post("", None) == 200
+
+
+@pytest.mark.asyncio
+async def test_non_ascii_secret_header_returns_401_not_500(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Raw latin-1 non-ASCII header bytes must return 401 rather than TypeError/500."""
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", "hook-secret")
+    app = create_app()
+    sent: list[dict] = []
+    body_sent = False
+
+    async def receive() -> dict:
+        nonlocal body_sent
+        if not body_sent:
+            body_sent = True
+            return {"type": "http.request", "body": b"{}", "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/webhook/telegram",
+        "raw_path": b"/webhook/telegram",
+        "query_string": b"",
+        "headers": [
+            (b"host", b"127.0.0.1:8000"),
+            (b"content-type", b"application/json"),
+            (b"x-telegram-bot-api-secret-token", b"s\xe9cret"),
+        ],
+        "client": ("127.0.0.1", 12345),
+        "server": ("127.0.0.1", 8000),
+    }
+    await app(scope, receive, send)
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    assert start["status"] == 401
