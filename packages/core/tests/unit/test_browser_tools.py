@@ -1022,3 +1022,82 @@ def test_a_step_that_ran_tells_the_timeline_its_site() -> None:
         return [e async for e in feed.until(done)]
 
     assert asyncio.run(go()) == [{"type": "step_site", "site": "papajohns.com"}]
+
+
+async def test_a_look_can_keep_its_screenshot_as_a_file_to_attach(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    import base64
+
+    from openexecutive.orchestrator import conversation_files, tool_images
+
+    monkeypatch.setattr(conversation_files, "root", lambda: tmp_path / "conversation_files")
+    tool_images._reset_for_tests()
+    token = current_session.set(_session(session_id="chat-shots"))
+    try:
+        await browser_relay.next_step(7, wait=0)
+        run = asyncio.create_task(browser_tools._handler("browser_look")({"save_as": "Meetings page / beta!"}))
+        shot = {"media_type": "image/jpeg", "data": _JPEG, "width": 1280, "height": 720}
+        step = await _extension(7, {"ok": True, "url": "https://oe.example/meetings", "screenshot": shot})
+        raw = await run
+    finally:
+        current_session.reset(token)
+    # The name isn't sent to the browser: only the look is.
+    assert "save_as" not in step["args"]
+    text, image = tool_images.take(raw)
+    saved = json.loads(text)["screenshot_saved"]
+    assert saved["handle"] == "file:Meetings page beta.jpg"
+    # The model still sees the picture, and the file is the picture itself,
+    # found by its handle in this conversation only.
+    assert image is not None and image["data"] == _JPEG
+    assert conversation_files.get("chat-shots", "Meetings page beta.jpg") == base64.b64decode(_JPEG)
+    assert conversation_files.get("another-chat", "Meetings page beta.jpg") is None
+
+
+async def test_a_look_with_no_screenshot_says_none_was_saved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from openexecutive.orchestrator import conversation_files
+
+    monkeypatch.setattr(conversation_files, "root", lambda: tmp_path / "conversation_files")
+    token = current_session.set(_session(session_id="chat-shots"))
+    try:
+        await browser_relay.next_step(7, wait=0)
+        run = asyncio.create_task(browser_tools._handler("browser_look")({"save_as": "calls"}))
+        await _extension(7, {"ok": True, "url": "https://oe.example/calls"})
+        out = json.loads(await run)
+    finally:
+        current_session.reset(token)
+    assert "screenshot_saved" not in out and "look again" in out["screenshot_not_saved"]
+    assert conversation_files.names("chat-shots") == []
+
+
+def test_a_saved_screenshots_name_is_short_and_plain() -> None:
+    assert browser_tools._save_as({}) is None
+    assert browser_tools._save_as({"save_as": "  "}) is None
+    assert browser_tools._save_as({"save_as": "texts.png"}) == "texts.jpg"
+    assert browser_tools._save_as({"save_as": "../../etc/passwd"}) == "etc passwd.jpg"
+    assert browser_tools._save_as({"save_as": "///"}) == "screenshot.jpg"
+    assert len(browser_tools._save_as({"save_as": "x" * 500}) or "") == 64
+
+
+async def test_each_saved_screenshot_is_its_own_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from openexecutive.orchestrator import conversation_files, tool_images
+
+    monkeypatch.setattr(conversation_files, "root", lambda: tmp_path / "conversation_files")
+    conversation_files.keep("chat-shots", {"page.jpg": b"their upload"})
+    token = current_session.set(_session(session_id="chat-shots"))
+    handles = []
+    try:
+        for _ in range(2):
+            tool_images._reset_for_tests()
+            await browser_relay.next_step(7, wait=0)
+            run = asyncio.create_task(browser_tools._handler("browser_look")({"save_as": "page"}))
+            shot = {"media_type": "image/jpeg", "data": _JPEG, "width": 9, "height": 9}
+            await _extension(7, {"ok": True, "url": "https://oe.example/", "screenshot": shot})
+            handles.append(json.loads(tool_images.take(await run)[0])["screenshot_saved"]["handle"])
+    finally:
+        current_session.reset(token)
+    # Nothing is put over the person's own file or an earlier screenshot.
+    assert handles == ["file:page (2).jpg", "file:page (3).jpg"]
+    assert conversation_files.get("chat-shots", "page.jpg") == b"their upload"
