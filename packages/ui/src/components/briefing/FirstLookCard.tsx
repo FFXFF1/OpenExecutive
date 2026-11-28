@@ -68,7 +68,7 @@ export default function FirstLookCard({ card }: { card: FirstLookCardData }) {
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
         <span className="text-fg-muted">Something wrong? Just tell me.</span>
         <span className="flex items-center gap-4">
-          {open && (
+          {(open || card.more.length === 0) && (
             <button
               type="button"
               disabled={busy}

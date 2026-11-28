@@ -601,11 +601,10 @@ async def _ask_model(material: Material, today: date) -> dict[str, Any] | None:
     return None
 
 
-def _keep(person: Any, made: dict[str, Any], material: Material, today: date, result: RunResult) -> tuple[list[str], list[str]]:
-    """Check what the model wrote, and keep it where it belongs."""
-    lines = clean_lines(made.get("summary"), CARD_LINES)
-    more = clean_lines(made.get("more"), MORE_LINES, besides=lines)
-    result.lines = len(lines) + len(more)
+def _keep(person: Any, made: dict[str, Any], material: Material, today: date, result: RunResult) -> None:
+    """Keep the promises and repeated work where they belong. Runs after the
+    look is recorded done, so a failure here never runs the look again (a
+    retry would word the promises differently and keep them twice)."""
     owed = clean_owed(made.get("owed"), [m[3] for m in material.mails], today=today)
     if owed:
         from openexecutive.attunement import open_loops
@@ -643,7 +642,6 @@ def _keep(person: Any, made: dict[str, Any], material: Material, today: date, re
             result.repeats = take_on.put_made(person.email, offers)
         except Exception:
             logger.warning("first_look: couldn't keep the offers", exc_info=True)
-    return lines, more
 
 
 async def run_person(person: Any, *, gmail: Any = None, now: datetime | None = None) -> RunResult:
@@ -684,8 +682,11 @@ async def run_person(person: Any, *, gmail: Any = None, now: datetime | None = N
                 _finish(person.id, FAILED, _now())
                 return RunResult("error")
             result = RunResult("ok")
-            lines, more = _keep(person, made, material, moment.date(), result)
+            lines = clean_lines(made.get("summary"), CARD_LINES)
+            more = clean_lines(made.get("more"), MORE_LINES, besides=lines)
+            result.lines = len(lines) + len(more)
             _finish(person.id, DONE, _now(), lines, more)
+            _keep(person, made, material, moment.date(), result)
     except GmailError as exc:
         logger.warning("first_look: the mailbox failed (%s)", type(exc).__name__)
         _finish(person.id, FAILED, _now())
