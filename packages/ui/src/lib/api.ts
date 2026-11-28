@@ -31,6 +31,8 @@ export interface ActionTaken {
   // A draft written as you (ghostwrite_email): the chat shows it under the
   // message with a Send button.
   draft?: ChatDraft;
+  // The step may not have happened (a text the browser couldn't confirm).
+  unsure?: boolean;
 }
 
 export interface ChatDraft {

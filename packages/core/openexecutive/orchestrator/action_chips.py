@@ -397,6 +397,9 @@ def summarize_action(
             payload["summary"] = f"Text to {who} on its way"
         else:
             payload["summary"] = f"Not sure the text to {who} went"
+            # The browser couldn't say: a page showing the chip reads it as a
+            # doubt, never as done.
+            payload["unsure"] = True
         payload["target"] = who
         payload["link"] = "/texts"
     elif tool_name == "propose_actions":

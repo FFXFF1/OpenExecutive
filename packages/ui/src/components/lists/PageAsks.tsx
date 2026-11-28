@@ -65,7 +65,7 @@ function tagOf(shown: Shown, noun: { done: string }): { words: string; tone: Fol
   if (s.stage === "working") return { words: "Working on it", tone: "accent" };
   if (s.stage === "stuck") return s.reply ? { words: "Didn't finish", tone: "bad" } : { words: "Taking long", tone: "warn" };
   if (s.stage === "asked") return { words: "Needs your answer", tone: "warn" };
-  if (s.stage === "done") return { words: noun.done, tone: "good" };
+  if (s.stage === "done") return s.unsure ? { words: "Not sure it went", tone: "warn" } : { words: noun.done, tone: "good" };
   if (allDecided(shown)) {
     // Done only by an approved card of the page's own step: an approved
     // meeting on the way to a text isn't the text.

@@ -78,7 +78,26 @@ test("a step that ran is done, in its chip's words", () => {
     { role: "user", content: "Text Dana" },
     { role: "assistant", content: "Sent.", actions: [{ type: "action_taken", tool: "send_text", summary: "Texted Dana" }] },
   ];
-  assert.deepEqual(askStage(msgs, NOW, NOW, 0, ["send_text"]), { stage: "done", did: ["Texted Dana"], reply: "Sent." });
+  assert.deepEqual(askStage(msgs, NOW, NOW, 0, ["send_text"]), {
+    stage: "done",
+    did: ["Texted Dana"],
+    unsure: false,
+    reply: "Sent.",
+  });
+});
+
+test("a step that may not have happened is done but unsure", () => {
+  const msgs = [
+    { role: "user", content: "Text Dana" },
+    {
+      role: "assistant",
+      content: "Check your phone.",
+      actions: [{ type: "action_taken", tool: "send_text", summary: "Not sure the text to Dana went", unsure: true }],
+    },
+  ];
+  const stage = askStage(msgs, NOW, NOW, 0, ["send_text"]);
+  assert.equal(stage.stage, "done");
+  assert.equal(stage.unsure, true);
 });
 
 test("a reply that did nothing is a question back; a stopped one is stuck", () => {

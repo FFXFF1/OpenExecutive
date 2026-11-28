@@ -107,8 +107,9 @@ export type AskStage =
   // those, once approved, mean it did what was asked.
   | { stage: "waiting"; cards: number[]; own: number[]; reply: string }
   // It did what was asked (a chip from one of the page's tools): what, in
-  // the chips' words.
-  | { stage: "done"; did: string[]; reply: string }
+  // the chips' words. `unsure` when every such chip says it may not have
+  // happened (a text the browser couldn't confirm).
+  | { stage: "done"; did: string[]; unsure: boolean; reply: string }
   // It answered without doing what was asked (it may have done something
   // else on the way): most often a question back.
   | { stage: "asked"; reply: string }
@@ -144,11 +145,9 @@ export function askStage(
   }
   // Done only by the page's own step (send_text on Texts): a contact saved
   // or a follow-up set on the way doesn't mean the text went.
-  const did = chips
-    .filter((c) => doneTools.includes(c.tool))
-    .map((c) => (c.summary || "").trim())
-    .filter(Boolean);
-  if (did.length > 0) return { stage: "done", did, reply };
+  const own = chips.filter((c) => doneTools.includes(c.tool) && (c.summary || "").trim());
+  const did = own.map((c) => (c.summary || "").trim());
+  if (did.length > 0) return { stage: "done", did, unsure: own.every((c) => c.unsure === true), reply };
   return { stage: "asked", reply };
 }
 

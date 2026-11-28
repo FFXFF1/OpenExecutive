@@ -589,7 +589,8 @@ def test_a_text_chip_says_only_what_the_browser_confirmed(monkeypatch: pytest.Mo
     on_way = chip_for({"status": "on_its_way", "send_id": 2})
     assert on_way is not None and on_way["summary"] == "Text to Dana Ruiz on its way"
     unsure = chip_for({"status": "unsure", "send_id": 3})
-    assert unsure is not None and unsure["summary"] == "Not sure the text to Dana Ruiz went"
+    assert unsure is not None and unsure["summary"] == "Not sure the text to Dana Ruiz went" and unsure["unsure"] is True
+    assert "unsure" not in sent and "unsure" not in on_way
     # Held by Approvals: its card rides on the chip.
     held = chip_for({"status": "waiting_for_approval", "decision_instance_id": 12})
     assert held is not None and held["summary"] == "Waiting for approval" and held["decision_id"] == 12
