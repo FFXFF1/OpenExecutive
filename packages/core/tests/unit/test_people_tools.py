@@ -130,6 +130,34 @@ def test_upsert_updates_existing_person() -> None:
     assert person.role == "VP Marketing"
 
 
+def test_upsert_update_keeps_what_it_leaves_out() -> None:
+    """Adding a phone number sends only the name and the phone: the email the
+    person signs in with, their role and chat ids stay as they were."""
+    created = _call(handle_upsert_person, {
+        "full_name": "Cindy Lee", "role": "VP Marketing", "email": "cindy@example.com",
+        "slack_user_id": "U123", "department_slugs": ["marketing"], "preferred_channel": "slack",
+        "response_sla_hours": 4,
+    })
+    pid = created["person_id"]
+
+    updated = _call(handle_upsert_person, {
+        "person_id": pid, "full_name": "Cindy Lee", "details": [{"kind": "phone", "value": "+1 415 555 0134"}],
+    })
+    assert updated["status"] == "ok"
+    person = people_store.get_person(pid)
+    assert person is not None
+    assert (person.email, person.role, person.slack_user_id, person.department_slugs) == (
+        "cindy@example.com", "VP Marketing", "U123", ["marketing"],
+    )
+    assert (person.preferred_channel, person.response_sla_hours) == ("slack", 4)
+    assert [d.kind for d in person.details] == ["phone"]
+
+    # Named, a field still changes.
+    _call(handle_upsert_person, {"person_id": pid, "full_name": "Cindy Lee", "role": "CMO"})
+    person = people_store.get_person(pid)
+    assert person is not None and person.role == "CMO" and person.email == "cindy@example.com"
+
+
 def test_upsert_rejects_invalid_authority_scope() -> None:
     result = _call(
         handle_upsert_person,

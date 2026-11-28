@@ -64,7 +64,8 @@ UPSERT_PERSON_TOOL: dict[str, Any] = {
     "name": "upsert_person",
     "description": (
         "Create or update a person in the People roster. Pass `person_id` to "
-        "update an existing row; omit it to create a new one. When the user "
+        "update an existing row (fields you leave out keep what they are); "
+        "omit it to create a new one. When the user "
         "asks you to add someone, fill in everything you know — name, role, "
         "email, department slugs, authority scopes — and call this directly. "
         "Do not refuse and do not redirect to the UI. Call list_people first "
@@ -1053,6 +1054,13 @@ def _new_way_to_reach(existing: Any, tool_input: dict[str, Any], aliases: list[s
 
 
 
+# What an upsert_person update that leaves a field out keeps from the row.
+_KEPT_ON_UPDATE = (
+    "role", "department_slugs", "email", "slack_user_id", "telegram_chat_id", "discord_user_id",
+    "preferred_channel", "response_sla_hours", "on_leave_until", "reports_to_person_id",
+)
+
+
 def _is_store_refusal(exc: BaseException) -> bool:
     """True for a rule the people store refuses a write with: a plain
     ``ValueError`` or one of its named refusals. Other ``ValueError``
@@ -1213,7 +1221,14 @@ async def handle_upsert_person(tool_input: dict[str, Any]) -> str:
         "reports_to_person_id": tool_input.get("reports_to_person_id"),
         "kind": kind,
     }
-    if person_id is not None:
+    if existing is not None:
+        # An update rewrites the whole row (``upsert_person``), so a field the
+        # call leaves out keeps what the row has. Otherwise "add my phone
+        # number" sends only the name and the phone, and wipes the email the
+        # person signs in with, along with their role and chat ids.
+        for key in _KEPT_ON_UPDATE:
+            if key not in tool_input:
+                kwargs[key] = getattr(existing, key)
         kwargs["person_id"] = person_id
 
     action = "updated" if person_id is not None else "created"
