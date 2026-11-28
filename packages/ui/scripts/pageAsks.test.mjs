@@ -88,3 +88,11 @@ test("an answer sent in the same chat is working until a newer reply is saved", 
   ];
   assert.equal(askStage(answered, NOW - 1000, NOW, 2).stage, "done");
 });
+
+test("an ask answered from its row keeps how far the chat had got, across a reload", () => {
+  const raw = JSON.stringify([ask("a", 1, { before: 2 }), ask("b", 1, { before: -1 }), ask("c", 1, { before: "2" })]);
+  const kept = parseAsks(raw, NOW);
+  assert.deepEqual(kept.map((a) => [a.session, a.before]), [["a", 2]]);
+  const earlier = [{ role: "user", content: "Text Dana" }, { role: "assistant", content: "What's Dana's number?" }];
+  assert.deepEqual(askStage(earlier, Date.parse(kept[0].at), NOW, kept[0].before), { stage: "working" });
+});

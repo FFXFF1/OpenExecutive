@@ -21,8 +21,11 @@ export interface PageAsk {
   who: string;
   // What was asked, as typed.
   what: string;
-  // When it was asked (ISO).
+  // When it was asked (ISO), or last answered from the row.
   at: string;
+  // How many messages the chat had when it was last answered from the row
+  // (askStage's `before`), so a reload mid-answer still waits for the reply.
+  before?: number;
 }
 
 const KEY = "oe.pageAsks";
@@ -38,6 +41,9 @@ export const STUCK_MS = 20 * 60 * 1000;
 function isAsk(v: unknown): v is PageAsk {
   if (!v || typeof v !== "object") return false;
   const a = v as Record<string, unknown>;
+  if (a.before !== undefined && !(typeof a.before === "number" && Number.isInteger(a.before) && a.before >= 0)) {
+    return false;
+  }
   return ["session", "page", "who", "what", "at"].every((k) => typeof a[k] === "string") && Boolean(a.session);
 }
 

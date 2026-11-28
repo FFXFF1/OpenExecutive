@@ -76,7 +76,7 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
   const [shown, setShown] = useState<Shown>({ stage: { stage: "working" }, cards: {} });
   const [asked, setAsked] = useState(() => Date.parse(ask.at));
   // How many messages the chat had when the latest ask went in (askStage).
-  const [before, setBefore] = useState(0);
+  const [before, setBefore] = useState(() => ask.before ?? 0);
   const count = useRef(0);
   const [answer, setAnswer] = useState("");
   const [sending, setSending] = useState(false);
@@ -157,9 +157,12 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
         window.dispatchEvent(new Event(ASKS_CHANGED));
         return;
       }
+      // Kept on the ask too, so a reload before the reply still waits for it.
+      const now = Date.now();
+      keepAsk({ ...ask, at: new Date(now).toISOString(), before: count.current });
       setAnswer("");
       setBefore(count.current);
-      setAsked(Date.now());
+      setAsked(now);
       setShown({ stage: { stage: "working" }, cards: {} });
       setTick((n) => n + 1);
     } catch (err) {
