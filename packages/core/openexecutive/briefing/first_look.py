@@ -608,13 +608,21 @@ def _keep(person: Any, made: dict[str, Any], material: Material, today: date, re
     owed = clean_owed(made.get("owed"), [m[3] for m in material.mails], today=today)
     if owed:
         from openexecutive.attunement import open_loops
+        from openexecutive.config import get_settings
 
+        cap = get_settings().attunement_max_open_loops_per_person
         for item in owed:
             due_at = datetime.combine(item.due, datetime.min.time(), tzinfo=UTC) + timedelta(hours=17)
+            what = item.what[:1].lower() + item.what[1:]
             try:
+                # The same per-person limit and wording every other way in uses,
+                # so the brief reads it alike and the same promise met later
+                # in chat matches this one.
+                if open_loops.count_open_loops(int(person.id)) >= cap:
+                    break
                 if open_loops.open_loop(
-                    owner_person_id=int(person.id), description=item.what, due_at=due_at,
-                    private_to_person_id=int(person.id),
+                    owner_person_id=int(person.id), description=f"{person.full_name} committed to: {what}",
+                    due_at=due_at, private_to_person_id=int(person.id),
                 ) is not None:
                     result.owed += 1
             except Exception:

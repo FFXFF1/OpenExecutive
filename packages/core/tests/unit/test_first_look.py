@@ -158,7 +158,7 @@ def test_the_first_look_reads_own_sent_words_and_keeps_what_it_learned(
     assert card.lines[0].startswith("You work most with Priya")
     assert card.more == ["You keep your mail short."]
     loops = open_loops.list_open_loops(person_id=owner.id)
-    assert [loop.description for loop in loops] == ["Send Priya the proposal"]
+    assert [loop.description for loop in loops] == ["Olivia Owner committed to: send Priya the proposal"]
     assert loops[0].private_to_person_id == owner.id
     offers = take_on._made(take_on.who(OWNER), take_on._now(), None)
     assert [o.title for o in offers] == ["Send the Friday report"]
@@ -321,3 +321,13 @@ def test_a_repeat_already_offered_is_not_offered_twice(owner: Any, monkeypatch: 
     result = asyncio.run(first_look.run_person(owner, gmail=_mailbox(), now=NOW))
     assert result.repeats == 0
     assert [o.title for o in take_on._made(take_on.who(OWNER), take_on._now(), None)] == [title]
+
+
+def test_promises_stop_at_the_per_person_limit(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ATTUNEMENT_MAX_OPEN_LOOPS_PER_PERSON", "0")
+    _model(monkeypatch, {"summary": ["You work most with Priya."],
+                         "owed": [{"what": "Send Priya the proposal", "due_date": "2026-11-02",
+                                   "quote": "I'll send the proposal by Nov 2"}]})
+    result = asyncio.run(first_look.run_person(owner, gmail=_mailbox(), now=NOW))
+    assert result.status == "ok" and result.owed == 0
+    assert open_loops.list_open_loops(person_id=owner.id) == []
