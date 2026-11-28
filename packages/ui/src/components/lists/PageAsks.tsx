@@ -25,6 +25,8 @@ const ASKS_CHANGED = "oe:page-asks";
 const WORKING_MS = 3_000;
 const WAITING_MS = 15_000;
 const DONE_STATUSES = new Set(["approved_unchanged", "approved_with_edit", "executed"]);
+// A card this person can't load (gone, or not theirs to see).
+const GONE = "gone";
 
 /** Hand `message` to the Executive in the background and keep a row for it
  * on `page`. Resolves once the server has taken it; throws its refusal. */
@@ -49,15 +51,23 @@ interface Shown {
   cards: Record<number, string>;
 }
 
+/** Whether every held card has been answered (or can't be loaded). */
+function allDecided(shown: Shown): boolean {
+  const s = shown.stage;
+  if (s.stage !== "waiting") return false;
+  return s.cards.every((id) => shown.cards[id] !== undefined && shown.cards[id] !== "proposed");
+}
+
 function tagOf(shown: Shown, noun: { done: string }): { words: string; tone: FoldTone } {
   const s = shown.stage;
   if (s.stage === "working") return { words: "Working on it", tone: "accent" };
   if (s.stage === "stuck") return s.reply ? { words: "Didn't finish", tone: "bad" } : { words: "Taking long", tone: "warn" };
   if (s.stage === "asked") return { words: "Needs your answer", tone: "warn" };
   if (s.stage === "done") return { words: noun.done, tone: "good" };
-  const statuses = s.cards.map((id) => shown.cards[id]).filter(Boolean);
-  if (statuses.length === s.cards.length && statuses.every((st) => st !== "proposed")) {
-    return statuses.some((st) => DONE_STATUSES.has(st)) ? { words: noun.done, tone: "good" } : { words: "Not sent", tone: "plain" };
+  if (allDecided(shown)) {
+    const statuses = s.cards.map((id) => shown.cards[id]);
+    if (statuses.some((st) => DONE_STATUSES.has(st))) return { words: noun.done, tone: "good" };
+    return statuses.every((st) => st === GONE) ? { words: "See the chat", tone: "plain" } : { words: "Not sent", tone: "plain" };
   }
   return { words: "Waiting on your OK", tone: "warn" };
 }
@@ -74,7 +84,7 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
   const [tick, setTick] = useState(0);
 
   const look = useCallback(
-    async (signal: AbortSignal): Promise<AskStage | null> => {
+    async (signal: AbortSignal): Promise<Shown | null> => {
       let messages;
       try {
         messages = await getSessionMessages(ask.session);
@@ -93,14 +103,15 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
                 cards[id] = d.status;
               },
               () => {
-                /* not this person's, or gone */
+                // Not this person's, or gone: nothing more to wait for here.
+                cards[id] = GONE;
               },
             ),
           ),
         );
       }
       if (!signal.aborted) setShown({ stage, cards });
-      return stage;
+      return { stage, cards };
     },
     [ask.session, asked, before],
   );
@@ -110,8 +121,9 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
     let timer: number | undefined;
     let settled = false;
     const run = async () => {
-      const stage = await look(ctrl.signal);
+      const seen = await look(ctrl.signal);
       if (ctrl.signal.aborted) return;
+      const stage = seen?.stage;
       if (stage && (stage.stage === "done" || stage.stage === "waiting") && !settled) {
         settled = true;
         onSettled?.();
@@ -119,6 +131,7 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
       // A finished ask only changes again through its card, or not at all.
       // One stuck without a reply may still answer late: keep looking, slowly.
       if (stage?.stage === "done" || stage?.stage === "asked") return;
+      if (seen && stage?.stage === "waiting" && allDecided(seen)) return;
       if (stage?.stage === "stuck" && stage.reply) return;
       timer = window.setTimeout(run, stage?.stage === "waiting" || stage?.stage === "stuck" ? WAITING_MS : WORKING_MS);
     };
