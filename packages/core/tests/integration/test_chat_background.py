@@ -410,3 +410,37 @@ def test_an_answer_to_a_chat_still_answering_returns_at_once(
         gate.set()
 
     assert [m["content"] for m in history] == ["first", "Working: done with first.", "second", "Working: done with second."]
+
+
+def test_a_deferred_answer_refused_once_it_has_the_chat_ends_and_frees_its_slot(
+    temp_db: Path, patched_deps: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the busy path, a turn turned down once it has the chat still tells
+    on_finished it didn't answer, and gives the caller's slot back."""
+    from starlette.requests import Request
+
+    async def _refused(**_kwargs: Any) -> Any:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    monkeypatch.setattr(chat_route, "_run_chat_turn", _refused)
+    monkeypatch.setattr(chat_route, "_turn_access", lambda *_a, **_k: ("allowed", None))
+    heard: list[bool] = []
+
+    async def go() -> str:
+        chat_route._session_turn_users["busy-chat"] = 1
+        try:
+            request = Request({"type": "http", "headers": [], "state": {}, "method": "POST", "path": "/"})
+            sid = await chat_route.start_background_turn(
+                request, message="the first one", session_id="busy-chat", on_finished=heard.append,
+            )
+            await asyncio.gather(*list(chat_route._background_tasks))
+            await asyncio.sleep(0)  # the task's done callback frees the slot
+            return sid
+        finally:
+            chat_route._session_turn_users.pop("busy-chat", None)
+
+    assert asyncio.run(go()) == "busy-chat"
+    assert heard == [False]
+    assert sum(chat_route._background_counts.values()) == 0
