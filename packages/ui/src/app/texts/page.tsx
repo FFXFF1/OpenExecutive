@@ -26,6 +26,8 @@ import { groupOf } from "@/lib/textGroups";
 // only while it is on for this person (AppSidebar).
 
 const RECHECK_MS = 15_000;
+// The step that does what Text someone asks: an ask is done once it ran.
+const TEXT_TOOLS = ["send_text"] as const;
 // Keep the ask short; leave room for "Text <who> (<number>): ".
 const MAX_WORDS = 1600;
 const MAX_WHO = 120;
@@ -256,7 +258,7 @@ export default function TextsPage() {
             {data?.enabled ? (
               <>
                 <TextSomeone />
-                <PageAsks page="texts" doneWords="On its way" onSettled={onSettled} />
+                <PageAsks page="texts" doneWords="On its way" doneTools={TEXT_TOOLS} onSettled={onSettled} />
                 {error ? <p className="text-sm text-rose-500">{error}</p> : null}
                 {all.length === 0 ? (
                   <SettingsCard>

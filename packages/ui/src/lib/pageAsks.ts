@@ -104,9 +104,11 @@ export type AskStage =
   | { stage: "working" }
   // A step waits on the person's OK: these cards, shown in the row.
   | { stage: "waiting"; cards: number[]; reply: string }
-  // It did something: what, in the chip's words.
+  // It did what was asked (a chip from one of the page's tools): what, in
+  // the chips' words.
   | { stage: "done"; did: string[]; reply: string }
-  // It answered without doing anything: most often a question back.
+  // It answered without doing what was asked (it may have done something
+  // else on the way): most often a question back.
   | { stage: "asked"; reply: string }
   // The reply was stopped before it ended, or the turn never answered.
   | { stage: "stuck"; reply: string };
@@ -121,6 +123,7 @@ export function askStage(
   asked: number,
   now: number = Date.now(),
   before = 0,
+  doneTools: readonly string[] = [],
 ): AskStage {
   const last = messages.length > before ? messages[messages.length - 1] : undefined;
   if (!last || last.role !== "assistant") {
@@ -133,7 +136,12 @@ export function askStage(
     .map((c) => c.decision_id)
     .filter((id): id is number => typeof id === "number" && Number.isInteger(id));
   if (cards.length > 0) return { stage: "waiting", cards: [...new Set(cards)], reply };
-  const did = chips.map((c) => (c.summary || "").trim()).filter(Boolean);
+  // Done only by the page's own step (send_text on Texts): a contact saved
+  // or a follow-up set on the way doesn't mean the text went.
+  const did = chips
+    .filter((c) => doneTools.includes(c.tool))
+    .map((c) => (c.summary || "").trim())
+    .filter(Boolean);
   if (did.length > 0) return { stage: "done", did, reply };
   return { stage: "asked", reply };
 }

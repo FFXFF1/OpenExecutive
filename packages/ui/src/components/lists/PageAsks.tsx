@@ -74,7 +74,17 @@ function tagOf(shown: Shown, noun: { done: string }): { words: string; tone: Fol
   return { words: "Waiting on your OK", tone: "warn" };
 }
 
-function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string; onSettled?: () => void }) {
+function AskRow({
+  ask,
+  doneWords,
+  doneTools,
+  onSettled,
+}: {
+  ask: PageAsk;
+  doneWords: string;
+  doneTools: readonly string[];
+  onSettled?: () => void;
+}) {
   const [shown, setShown] = useState<Shown>({ stage: { stage: "working" }, cards: {} });
   const [asked, setAsked] = useState(() => Date.parse(ask.at));
   // How many messages the chat had when the latest ask went in (askStage).
@@ -106,7 +116,7 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
       if (signal.aborted) return null;
       misses.current = 0;
       count.current = messages.length;
-      const stage = askStage(messages, asked, Date.now(), before);
+      const stage = askStage(messages, asked, Date.now(), before, doneTools);
       const cards: Record<number, string> = {};
       if (stage.stage === "waiting") {
         await Promise.all(
@@ -126,7 +136,7 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
       if (!signal.aborted) setShown({ stage, cards });
       return { stage, cards };
     },
-    [ask.session, asked, before],
+    [ask.session, asked, before, doneTools],
   );
 
   useEffect(() => {
@@ -244,9 +254,20 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
 }
 
 /** The rows for `page`'s asks, newest first; nothing when there are none.
- * `doneWords` names a finished ask ("Sent", "Called"); `onSettled` is told
+ * `doneTools` are the steps that do what the page asks (["send_text"]), and
+ * `doneWords` names an ask one of them did ("On its way"); `onSettled` is told
  * when one has done its step or waits on a card, so the page can look again. */
-export default function PageAsks({ page, doneWords, onSettled }: { page: string; doneWords: string; onSettled?: () => void }) {
+export default function PageAsks({
+  page,
+  doneWords,
+  doneTools,
+  onSettled,
+}: {
+  page: string;
+  doneWords: string;
+  doneTools: readonly string[];
+  onSettled?: () => void;
+}) {
   const [asks, setAsks] = useState<PageAsk[]>([]);
 
   useEffect(() => {
@@ -262,7 +283,7 @@ export default function PageAsks({ page, doneWords, onSettled }: { page: string;
       <h2 className="px-1 text-xs font-semibold uppercase tracking-wide text-fg-muted">Now</h2>
       <ul className="rounded-2xl border border-line bg-surface-elevated overflow-hidden divide-y divide-line">
         {asks.map((ask) => (
-          <AskRow key={ask.session} ask={ask} doneWords={doneWords} onSettled={onSettled} />
+          <AskRow key={ask.session} ask={ask} doneWords={doneWords} doneTools={doneTools} onSettled={onSettled} />
         ))}
       </ul>
     </section>

@@ -60,7 +60,7 @@ test("a step that ran is done, in its chip's words", () => {
     { role: "user", content: "Text Dana" },
     { role: "assistant", content: "Sent.", actions: [{ type: "action_taken", tool: "send_text", summary: "Texted Dana" }] },
   ];
-  assert.deepEqual(askStage(msgs, NOW, NOW), { stage: "done", did: ["Texted Dana"], reply: "Sent." });
+  assert.deepEqual(askStage(msgs, NOW, NOW, 0, ["send_text"]), { stage: "done", did: ["Texted Dana"], reply: "Sent." });
 });
 
 test("a reply that did nothing is a question back; a stopped one is stuck", () => {
@@ -86,7 +86,7 @@ test("an answer sent in the same chat is working until a newer reply is saved", 
     { role: "user", content: "617 555 0142" },
     { role: "assistant", content: "Sent.", actions: [{ type: "action_taken", tool: "send_text", summary: "Texted Dana" }] },
   ];
-  assert.equal(askStage(answered, NOW - 1000, NOW, 2).stage, "done");
+  assert.equal(askStage(answered, NOW - 1000, NOW, 2, ["send_text"]).stage, "done");
 });
 
 test("an ask answered from its row keeps how far the chat had got, across a reload", () => {
@@ -95,4 +95,16 @@ test("an ask answered from its row keeps how far the chat had got, across a relo
   assert.deepEqual(kept.map((a) => [a.session, a.before]), [["a", 2]]);
   const earlier = [{ role: "user", content: "Text Dana" }, { role: "assistant", content: "What's Dana's number?" }];
   assert.deepEqual(askStage(earlier, Date.parse(kept[0].at), NOW, kept[0].before), { stage: "working" });
+});
+
+test("a step other than the page's own is not done: the reply is a question back", () => {
+  const msgs = [
+    { role: "user", content: "Text Dana" },
+    {
+      role: "assistant",
+      content: "Which Dana?",
+      actions: [{ type: "action_taken", tool: "upsert_person", summary: "Updated Dana" }],
+    },
+  ];
+  assert.deepEqual(askStage(msgs, NOW, NOW, 0, ["send_text"]), { stage: "asked", reply: "Which Dana?" });
 });
