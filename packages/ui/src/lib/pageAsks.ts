@@ -190,39 +190,42 @@ export function askStage(
     }
     return { stage: "asked", reply };
   }
-  const did = own.map((c) => (c.summary || "").trim());
-  const pending = own.every((c) => c.pending === true);
-  const ids = own.map((c) => c.send_id).filter((id): id is number => typeof id === "number");
-  if (pending && ids.length === own.length) {
-    // How each step on its way went is a line in the chat with a chip of the
-    // same send_id (texts._tell). It can be saved before or after this turn's
-    // rows, so look for it anywhere but the reply; until every one is in, it
-    // is still on its way.
-    const told = new Map<number, { chip: ActionTaken; words: string }>();
+  const summary = (c: ActionTaken) => (c.summary || "").trim();
+  // A step on its way is told how it went by a line in the chat with a chip
+  // of the same send_id (texts._tell). It can be saved before or after this
+  // turn's rows, so look for it anywhere but the reply. A step that settled
+  // in the reply itself is its own outcome.
+  const waitingOn = new Set(
+    own.flatMap((c) => (c.pending === true && typeof c.send_id === "number" ? [c.send_id] : [])),
+  );
+  const told = new Map<number, { chip: ActionTaken; words: string }>();
+  if (waitingOn.size > 0) {
     recent.forEach((m, i) => {
       if (i === at || m.role !== "assistant") return;
       for (const c of ownChips(m, doneTools)) {
-        if (typeof c.send_id === "number" && ids.includes(c.send_id) && c.pending !== true && !told.has(c.send_id)) {
+        if (typeof c.send_id === "number" && waitingOn.has(c.send_id) && c.pending !== true && !told.has(c.send_id)) {
           told.set(c.send_id, { chip: c, words: (m.content || "").trim() });
         }
       }
     });
-    if (told.size < new Set(ids).size) {
-      const late = now - asked > OUTCOME_MS;
-      return { stage: "done", did, unsure: late, pending: !late, failed: false, reply };
-    }
-    const outcome = [...new Set(ids)].map((id) => told.get(id)!);
-    const went = outcome.filter((o) => !o.chip.failed).map((o) => o.chip);
-    return {
-      stage: "done",
-      did: went.map((c) => (c.summary || "").trim()),
-      failed: outcome.some((o) => o.chip.failed === true),
-      unsure: went.length > 0 && went.every((c) => c.unsure === true),
-      pending: false,
-      reply: [...new Set(outcome.map((o) => o.words).filter(Boolean))].join("\n"),
-    };
   }
-  return { stage: "done", did, unsure: own.every((c) => c.unsure === true), pending, failed: false, reply };
+  const outcome = own.map((c) =>
+    c.pending === true && typeof c.send_id === "number" ? (told.get(c.send_id)?.chip ?? c) : c,
+  );
+  const stillPending = outcome.some((c) => c.pending === true);
+  const late = stillPending && now - asked > OUTCOME_MS;
+  const went = outcome.filter((c) => !c.failed);
+  const lines = [...new Set([...told.values()].map((t) => t.words).filter(Boolean))];
+  return {
+    stage: "done",
+    did: (stillPending ? own : went).map(summary),
+    failed: outcome.some((c) => c.failed === true),
+    // Says no more than any one chip confirmed; one on its way too long is a
+    // doubt too.
+    unsure: late || went.some((c) => c.unsure === true),
+    pending: stillPending && !late,
+    reply: stillPending || lines.length === 0 ? reply : lines.join("\n"),
+  };
 }
 
 /** The reply as plain text for a row: Markdown marks taken out, cut to `max`. */

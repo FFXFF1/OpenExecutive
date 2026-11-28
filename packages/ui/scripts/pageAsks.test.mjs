@@ -311,3 +311,29 @@ test("an answer sent while Open chat was still answering finds its own turn", ()
   const kept = parseAsks(JSON.stringify([ask("a", 1, { before: 2, answer: "617 555 0142" }), ask("b", 1, { answer: 5 })]), NOW);
   assert.deepEqual(kept.map((a) => [a.session, a.answer]), [["a", "617 555 0142"]]);
 });
+
+test("a reply with one text sent and one on its way waits for the second", () => {
+  const sent = [
+    { role: "user", content: "Text Dana the plan" },
+    { role: "assistant", content: "One went, one is on its way.", actions: [went("Dana", 10), onWay("Dana", 11)] },
+  ];
+  const waiting = askStage(sent, NOW, NOW, 0, ["send_text"]);
+  assert.equal(waiting.pending, true);
+  const bad = askStage(
+    [...sent, { role: "assistant", content: "The second text to Dana didn't go.", actions: [didnt("Dana", 11)] }],
+    NOW, NOW, 0, ["send_text"],
+  );
+  assert.equal(bad.pending, false);
+  assert.equal(bad.failed, true);
+  assert.deepEqual(bad.did, ["Texted Dana"]);
+  // A sent text beside one the browser couldn't confirm is a doubt.
+  const mixed = [
+    { role: "user", content: "Text Dana and Sam" },
+    {
+      role: "assistant",
+      content: "Done.",
+      actions: [went("Sam", 12), { type: "action_taken", tool: "send_text", summary: "Not sure the text to Dana went", unsure: true, send_id: 13 }],
+    },
+  ];
+  assert.equal(askStage(mixed, NOW, NOW, 0, ["send_text"]).unsure, true);
+});
