@@ -786,6 +786,19 @@ def _speaker_text(memory_text: str | None, user_message: str) -> str:
     return memory_text if memory_text is not None else user_message
 
 
+def _first_look_block(session: Session) -> str:
+    """What First look learned from this person's own mail
+    (``briefing.first_look``): only in their own conversation, since it came
+    from their private mailbox. Never raises."""
+    try:
+        from openexecutive.briefing.first_look import block_for
+
+        return block_for(own_chat_person(session))
+    except Exception:
+        logger.warning("first look block failed", exc_info=True)
+        return ""
+
+
 def _turn_lessons(session: Session, person_id: int | None, text: str) -> str:
     """The ``<lessons>`` body for this turn (``memory.lessons``), counted
     under the surface the turn is on: the session's ``memory_surface`` when
@@ -1223,6 +1236,7 @@ class Executive:
         standing_facts: str = "",
         lessons: str = "",
         worked_out: str = "",
+        first_look: str = "",
     ) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = []
         history = session.get_recent_history()
@@ -1281,6 +1295,13 @@ class Executive:
         if worked_out:
             user_content_parts.append(
                 {"type": "text", "text": f"<worked_out>\n{worked_out}\n</worked_out>"}
+            )
+        # What First look learned from this person's own mail when they
+        # connected it (briefing.first_look): their own conversation only,
+        # in the user turn.
+        if first_look:
+            user_content_parts.append(
+                {"type": "text", "text": f"<first_look>\n{first_look}\n</first_look>"}
             )
 
         # Facts and corrections the principal asked to keep (memory/facts.py).
@@ -1593,6 +1614,7 @@ class Executive:
                 standing_facts=standing_facts,
                 lessons=lessons,
                 worked_out=worked_out,
+                first_look=await asyncio.to_thread(_first_look_block, session),
             )
 
             _emit_memory_snapshot(
@@ -2016,6 +2038,7 @@ class Executive:
             standing_facts=standing_facts,
             lessons=lessons,
             worked_out=worked_out,
+            first_look=await asyncio.to_thread(_first_look_block, session),
         )
 
         # ----- Phase 1: drafting -----------------------------------------

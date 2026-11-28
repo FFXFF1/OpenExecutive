@@ -6187,6 +6187,15 @@ export interface FirstWeekCard {
   brief_tomorrow: boolean;
 }
 
+/** Home's First look card: still reading the caller's newly connected mail,
+ * or the few lines it learned from it. Only ever the caller's own. */
+export interface FirstLookCard {
+  reading: boolean;
+  lines: string[];
+  more: string[];
+  finished_at: string | null;
+}
+
 export interface NarrativePoint {
   text: string;
   // When the point first appeared today (ISO UTC).
@@ -6397,6 +6406,7 @@ export interface Today {
   // card shows instead of a quiet day. Optional for older API builds.
   first_week?: boolean;
   first_week_card?: FirstWeekCard | null;
+  first_look?: FirstLookCard | null;
   // What waits on the reader on other pages (watch suggestions, …): one row
   // each in Needs you. Optional for older API builds.
   waiting_elsewhere?: WaitingElsewhereItem[];
@@ -6433,6 +6443,22 @@ export async function markTodaySeen(): Promise<string | null> {
   if (!res.ok) return null;
   const body = (await res.json()) as { seen_at?: string };
   return body.seen_at ?? null;
+}
+
+// What First look kept from your own mail, whether or not its Home card was
+// closed. Null when nothing is kept.
+export async function getFirstLook(): Promise<FirstLookCard | null> {
+  const res = await fetch(`${API_BASE}/today/first-look`);
+  if (!res.ok) return null;
+  return (await res.json()) as FirstLookCard | null;
+}
+
+// Got it on the First look card (it leaves Home), or Forget this (the summary
+// lines are dropped too). True when it is settled.
+export async function settleFirstLook(how: "dismiss" | "forget"): Promise<boolean> {
+  // Any OK answer settles it: "false" only means another tab or page already did.
+  const res = await fetch(`${API_BASE}/today/first-look/${how}`, { method: "POST" });
+  return res.ok;
 }
 
 // The owner cleared a Right now row: gone until something newer lands on it.
