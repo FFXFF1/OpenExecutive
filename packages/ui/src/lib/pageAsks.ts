@@ -30,7 +30,10 @@ const KEY = "oe.pageAsks";
 export const KEEP_MS = 24 * 60 * 60 * 1000;
 export const MAX_ASKS = 20;
 // A turn not answered in this long is shown as stuck, with its chat to open.
-export const STUCK_MS = 10 * 60 * 1000;
+// Well past the longest a background turn runs (its stream deadline,
+// chat_stream_timeout_s, 600 s by default, plus wrapping up and saving), and
+// the row keeps looking even then, so a late reply still shows.
+export const STUCK_MS = 20 * 60 * 1000;
 
 function isAsk(v: unknown): v is PageAsk {
   if (!v || typeof v !== "object") return false;

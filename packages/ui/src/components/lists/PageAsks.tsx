@@ -52,7 +52,7 @@ interface Shown {
 function tagOf(shown: Shown, noun: { done: string }): { words: string; tone: FoldTone } {
   const s = shown.stage;
   if (s.stage === "working") return { words: "Working on it", tone: "accent" };
-  if (s.stage === "stuck") return { words: "Didn't finish", tone: "bad" };
+  if (s.stage === "stuck") return s.reply ? { words: "Didn't finish", tone: "bad" } : { words: "Taking long", tone: "warn" };
   if (s.stage === "asked") return { words: "Needs your answer", tone: "warn" };
   if (s.stage === "done") return { words: noun.done, tone: "good" };
   const statuses = s.cards.map((id) => shown.cards[id]).filter(Boolean);
@@ -117,8 +117,10 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
         onSettled?.();
       }
       // A finished ask only changes again through its card, or not at all.
-      if (stage?.stage === "done" || stage?.stage === "stuck" || stage?.stage === "asked") return;
-      timer = window.setTimeout(run, stage?.stage === "waiting" ? WAITING_MS : WORKING_MS);
+      // One stuck without a reply may still answer late: keep looking, slowly.
+      if (stage?.stage === "done" || stage?.stage === "asked") return;
+      if (stage?.stage === "stuck" && stage.reply) return;
+      timer = window.setTimeout(run, stage?.stage === "waiting" || stage?.stage === "stuck" ? WAITING_MS : WORKING_MS);
     };
     void run();
     return () => {
@@ -180,10 +182,10 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
       {s.stage === "done" ? <p className="text-[15px] text-fg break-words">{s.did.join(" · ")}</p> : null}
       {words ? <p className="text-[15px] leading-relaxed text-fg whitespace-pre-line break-words">{words}</p> : null}
       {s.stage === "stuck" && !words ? (
-        <p className="text-[15px] text-fg">It didn&apos;t finish. Open the chat to see where it got to, or ask again.</p>
+        <p className="text-[15px] text-fg">It&apos;s taking much longer than it should. Open the chat to see where it got to.</p>
       ) : null}
       {s.stage === "waiting" ? s.cards.map((id) => <ChatHeldActionCard key={id} id={id} />) : null}
-      {s.stage === "asked" || s.stage === "stuck" ? (
+      {s.stage === "asked" || (s.stage === "stuck" && s.reply) ? (
         <form onSubmit={reply} className="flex flex-wrap gap-2 pt-1">
           <input
             value={answer}
