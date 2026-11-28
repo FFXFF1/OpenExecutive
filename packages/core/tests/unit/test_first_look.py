@@ -4,6 +4,7 @@ sees it."""
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -68,6 +69,8 @@ class FakeMailbox:
     def __init__(self) -> None:
         self.sent: list[MailMessage] = []
         self.events: list[CalendarEvent] = []
+        self.windows: list[tuple[datetime, datetime]] = []
+        self.cap = 100
 
     async def send_as_addresses(self) -> list[str]:
         return [OWNER]
@@ -76,7 +79,14 @@ class FakeMailbox:
         return self.sent[:limit]
 
     async def list_events(self, start: datetime, end: datetime, **_kw: Any) -> list[CalendarEvent]:
-        return self.events
+        self.windows.append((start, end))
+        # Like the calendar API: what overlaps the window, at most ``cap``,
+        # counted from the start.
+        hits = [
+            e for e in self.events
+            if datetime.fromisoformat(e.start) < end and datetime.fromisoformat(e.end or e.start) >= start
+        ]
+        return hits[: self.cap]
 
 
 def _model(monkeypatch: pytest.MonkeyPatch, made: dict[str, Any] | None) -> list[str]:
@@ -428,3 +438,25 @@ def test_a_rate_limited_mailbox_does_not_use_a_try(owner: Any, monkeypatch: pyte
     seen = _model(monkeypatch, {"summary": ["x"]})
     assert asyncio.run(first_look.run_person(owner, gmail=box, now=NOW)).status == "rate_limited"
     assert first_look.get(owner.id) is None and seen == []
+
+
+def test_a_busy_month_back_still_reads_the_meetings_ahead(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _model(monkeypatch, {"summary": ["You have a weekly 1:1 with Dan Lee."]})
+    box = _mailbox()
+    busy = [
+        CalendarEvent(id=f"b{i}", title="Standup", start=(NOW - timedelta(days=29, hours=-i)).isoformat(), end="",
+                      response="accepted")
+        for i in range(5)
+    ]
+    ahead = CalendarEvent(id="a1", title="Board meeting", start=(NOW + timedelta(days=3)).isoformat(), end="",
+                          response="accepted")
+    # One across two windows' edge comes back from both reads: counted once.
+    edge = CalendarEvent(id="x1", title="Offsite", start=(NOW - timedelta(hours=2)).isoformat(),
+                         end=(NOW + timedelta(hours=2)).isoformat(), response="accepted")
+    box.events = [*busy, *box.events, edge, ahead]
+    box.cap = 3  # the client's cap, smaller here: one read from 30 days back would stop at the standups
+    assert asyncio.run(first_look.run_person(owner, gmail=box, now=NOW)).status == "ok"
+    (prompt,) = seen
+    assert len(box.windows) == len(first_look.CALENDAR_WINDOWS)
+    assert "Board meeting" in prompt and "Weekly 1:1" in prompt
+    assert re.search(r'<meeting times="1"[^>]*>Offsite</meeting>', prompt)

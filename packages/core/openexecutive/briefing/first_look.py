@@ -63,7 +63,16 @@ logger = logging.getLogger(__name__)
 
 LOOKBACK = timedelta(days=90)
 CALENDAR_BACK = timedelta(days=30)
-CALENDAR_AHEAD = timedelta(days=30)
+CALENDAR_AHEAD = timedelta(days=14)
+# The calendar is read in these windows, each its own read: one read stops at
+# the client's event cap (``delegation.gmail.MAX_EVENTS``) counting from the
+# start, so a busy month back would leave out every meeting ahead. Two halves
+# back and one ahead keep the latest past weeks and what's coming both in.
+CALENDAR_WINDOWS = (
+    (-CALENDAR_BACK, -CALENDAR_BACK / 2),
+    (-CALENDAR_BACK / 2, timedelta(0)),
+    (timedelta(0), CALENDAR_AHEAD),
+)
 # What the model reads: the newest sent mails, each cut to this many characters.
 MAILS_TO_READ = 60
 _MAIL_CHARS = 400
@@ -450,13 +459,22 @@ async def gather(client: Any, *, own: set[str], now: datetime) -> Material:
                 when.astimezone(zone).date().isoformat(), ", ".join(shown[:5]), str(message.subject or ""),
                 sender_new_text(str(message.text or "")),
             ))
-    try:
-        events = await client.list_events(now - CALENDAR_BACK, now + CALENDAR_AHEAD)
-    except (GmailAuthError, GmailRateLimited):
-        raise
-    except Exception:
-        logger.info("first_look: no meetings read (calendar not granted or failing)")
-        events = []
+    events: list[Any] = []
+    seen_events: set[tuple[str, str]] = set()
+    for back, ahead in CALENDAR_WINDOWS:
+        try:
+            window = await client.list_events(now + back, now + ahead)
+        except (GmailAuthError, GmailRateLimited):
+            raise
+        except Exception:
+            logger.info("first_look: no meetings read (calendar not granted or failing)")
+            break
+        for event in window:
+            # A meeting across two windows' edge comes back in both.
+            key = (str(event.id), str(event.start))
+            if key not in seen_events:
+                seen_events.add(key)
+                events.append(event)
     titles: Counter[str] = Counter()
     latest: dict[str, str] = {}
     for event in events:

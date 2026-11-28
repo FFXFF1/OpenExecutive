@@ -3238,7 +3238,7 @@ memory:
     - First look (briefing.first_look) learns from a person's own mail once,
       the first time they turn Act as me on with their mailbox connected (and,
       once, for anyone who already had it on when it shipped): their
-      own sent words from 90 days and their calendar (30 back, 30 ahead), one
+      own sent words from 90 days and their calendar (30 back, 14 ahead, read in three windows so the event cap never cuts what is ahead), one
       background-model call, up to 5 card lines and 6 more. A dated promise
       quoted word for word from their sent words becomes a private open loop;
       repeated work becomes a take-on workflow offer. Home shows the caller's
