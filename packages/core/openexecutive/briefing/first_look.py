@@ -257,9 +257,12 @@ def release(person_id: int, *, db_path: Path | None = None) -> None:
         conn.execute(
             "DELETE FROM first_look WHERE person_id = ? AND state = ? AND tries = 1", (person_id, RUNNING),
         )
+        # A retry that found no mailbox: dated so it is looked at again on the
+        # CHECK_AGAIN schedule, not a full RETRY_AFTER later.
+        again = (_now() - RETRY_AFTER + CHECK_AGAIN).isoformat()
         conn.execute(
-            "UPDATE first_look SET state = ?, tries = tries - 1 WHERE person_id = ? AND state = ?",
-            (FAILED, person_id, RUNNING),
+            "UPDATE first_look SET state = ?, tries = tries - 1, started_at = ? WHERE person_id = ? AND state = ?",
+            (FAILED, again, person_id, RUNNING),
         )
 
 

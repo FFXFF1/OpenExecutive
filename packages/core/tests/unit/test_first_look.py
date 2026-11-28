@@ -207,6 +207,13 @@ def test_a_failed_run_is_tried_again_later_a_few_times(owner: Any, monkeypatch: 
     later = NOW + first_look.RETRY_AFTER
     assert first_look.claim(owner.id, later)
     assert first_look.get(owner.id).tries == 2  # type: ignore[union-attr]
+    # That retry found no mailbox: it is looked at again an hour on, not six.
+    first_look.release(owner.id)
+    look = first_look.get(owner.id)
+    assert look is not None and look.state == first_look.FAILED and look.tries == 1
+    real = first_look._now()
+    assert not first_look.claim(owner.id, real)
+    assert first_look.claim(owner.id, real + first_look.CHECK_AGAIN + timedelta(seconds=5))
 
 
 def test_act_as_me_off_reads_nothing(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
