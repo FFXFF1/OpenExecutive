@@ -624,14 +624,22 @@ def _keep(person: Any, made: dict[str, Any], material: Material, today: date, re
     if repeats and person.email:
         from openexecutive.briefing import take_on
 
-        offers = [
-            take_on.Offer(
-                key=take_on.made_key(title), origin="made", kind="workflow", title=title,
-                source="Your sent email", source_detail=often,
-            )
-            for title, often in repeats
-        ]
         try:
+            # The checks the daily pass makes: not a kind they turned down,
+            # and nothing about what is already offered, done or set aside.
+            if "workflow" in take_on.turned_down_kinds(person.email):
+                repeats = []
+            already = take_on.about_already(person.email)
+            offers: list[Any] = []
+            for title, often in repeats:
+                if take_on.close_to(title, already):
+                    continue
+                already.append(title)
+                preview = [("Does", title)] + ([("When", often)] if often else [])
+                offers.append(take_on.Offer(
+                    key=take_on.made_key(title), origin="made", kind="workflow", title=title,
+                    source="Your sent email", source_detail=often, preview=preview,
+                ))
             result.repeats = take_on.put_made(person.email, offers)
         except Exception:
             logger.warning("first_look: couldn't keep the offers", exc_info=True)

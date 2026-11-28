@@ -162,6 +162,7 @@ def test_the_first_look_reads_own_sent_words_and_keeps_what_it_learned(
     assert loops[0].private_to_person_id == owner.id
     offers = take_on._made(take_on.who(OWNER), take_on._now(), None)
     assert [o.title for o in offers] == ["Send the Friday report"]
+    assert offers[0].preview == [("Does", "Send the Friday report"), ("When", "every Friday")]
 
     # Once per person.
     again = asyncio.run(first_look.run_person(owner, gmail=_mailbox(), now=NOW))
@@ -309,3 +310,14 @@ def test_a_run_left_running_by_a_dead_process_is_picked_up_again(owner: Any) -> 
     assert first_look._due(later) == [owner.id]
     assert first_look.claim(owner.id, later)
     assert first_look.get(owner.id).tries == 2  # type: ignore[union-attr]
+
+
+def test_a_repeat_already_offered_is_not_offered_twice(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    title = "Send Northwind the Friday client status report"
+    take_on.put_made(OWNER, [take_on.Offer(key=take_on.made_key(title), origin="made", kind="workflow",
+                                           title=title, source="Your chats")])
+    _model(monkeypatch, {"summary": ["You work most with Priya."],
+                         "repeats": [{"title": "Send the client status report to Northwind on Friday", "how_often": "weekly"}]})
+    result = asyncio.run(first_look.run_person(owner, gmail=_mailbox(), now=NOW))
+    assert result.repeats == 0
+    assert [o.title for o in take_on._made(take_on.who(OWNER), take_on._now(), None)] == [title]
