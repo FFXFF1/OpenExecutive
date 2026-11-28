@@ -4,7 +4,10 @@ they connect it.
 Everything else that learns from a mailbox (``people.contact_keeper``, the
 contact notes, ``briefing.take_on_maker``) trickles in over days and says
 nothing while it does. This reads once, right after a person turns Act as me
-on with their own mailbox connected, and keeps what it learned:
+on with their own mailbox connected, and keeps what it learned. Someone who
+had it on before First look existed gets theirs once too, on the first tick
+after it ships: no promise past its date or long after the mail is kept, so an
+old mailbox yields only what is still ahead.
 
 - **What it reads.** Their own sent mail from the last ``LOOKBACK`` (who it
   went to, when, the subject, and only the words they wrote, never the mail
