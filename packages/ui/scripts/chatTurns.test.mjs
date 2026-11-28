@@ -63,3 +63,11 @@ test("confirmRedoText names the first action, or says what kind", () => {
   );
   assert.match(confirmRedoText([]), /sent a message, booked a meeting or filed a card/);
 });
+
+test("a chip for a step that didn't happen isn't something done", () => {
+  const failed = { tool: "send_text", summary: "Text to Dana didn't go", failed: true };
+  const msgs = [user("text Dana"), reply("The text to Dana didn't go.", 6, [failed])];
+  assert.equal(lastTurn(msgs, WEB).didSomething, false);
+  const went = { tool: "send_text", summary: "Texted Sam" };
+  assert.match(confirmRedoText([failed, went]), /"Texted Sam"/);
+});

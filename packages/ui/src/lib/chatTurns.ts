@@ -45,7 +45,8 @@ export function lastTurn(messages: ChatMessage[], sessionId: string | null | und
     userIndex,
     replyId,
     canRedo: !!sessionId && !isChannelSession(sessionId) && replyId !== null,
-    didSomething: replyIndex !== null && (reply?.actions?.length ?? 0) > 0,
+    // A chip marked failed is a step that didn't happen (a text that didn't go).
+    didSomething: replyIndex !== null && (reply?.actions ?? []).some((a) => !a.failed),
   };
 }
 
@@ -61,8 +62,8 @@ export function dropLastTurn(messages: ChatMessage[]): ChatMessage[] {
 }
 
 /** The question asked before redoing a reply that already did something. */
-export function confirmRedoText(actions: { summary: string }[] | undefined): string {
-  const first = actions?.find((a) => a.summary.trim())?.summary.trim();
+export function confirmRedoText(actions: { summary: string; failed?: boolean }[] | undefined): string {
+  const first = actions?.find((a) => !a.failed && a.summary.trim())?.summary.trim();
   const what = first ? `("${first}")` : "(sent a message, booked a meeting or filed a card)";
   return `That answer already did something ${what}. Doing it again could repeat it. Go ahead?`;
 }
