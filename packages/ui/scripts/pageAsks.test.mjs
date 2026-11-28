@@ -250,3 +250,17 @@ test("two texts on their way are done once both lines are in, and failed if eith
   assert.deepEqual(both.did, ["Texted Sam"]);
   assert.equal(both.reply, "I couldn't text Dana. Nothing went.\nTexted Sam");
 });
+
+test("a later question typed in the same chat doesn't change the row", () => {
+  const msgs = [
+    { role: "user", content: "Text Dana: running late" },
+    { role: "assistant", content: "It's on its way.", actions: [onWay("Dana", 7)] },
+    { role: "user", content: "What's on my calendar today?" },
+    { role: "assistant", content: "Two meetings." },
+    { role: "assistant", content: "Texted Dana", actions: [went("Dana", 7)] },
+  ];
+  const stage = askStage(msgs, NOW, NOW, 0, ["send_text"]);
+  assert.equal(stage.stage, "done");
+  assert.equal(stage.pending, false);
+  assert.deepEqual(stage.did, ["Texted Dana"]);
+});

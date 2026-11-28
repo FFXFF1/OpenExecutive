@@ -134,9 +134,10 @@ function ownChips(message: ChatMessage, doneTools: readonly string[]): ActionTak
  * one that never answered. `before` is how many messages the chat had when
  * it was sent: a turn saves the ask and its reply together when it ends, so
  * until the chat has the ask after that, the reply on show is the earlier
- * one. The turn's reply is the first assistant message after the latest
- * ask; a line in the chat saying how its step went (a text that was on its
- * way, texts._tell), matched by the chips' send_id, tells how that ended. */
+ * one. The turn's reply is the first assistant message after the row's
+ * own ask (the first after `before`); a line in the chat saying how its
+ * step went (a text that was on its way, texts._tell), matched by the
+ * chips' send_id, tells how that ended. */
 export function askStage(
   messages: ChatMessage[],
   asked: number,
@@ -145,8 +146,11 @@ export function askStage(
   doneTools: readonly string[] = [],
 ): AskStage {
   const recent = messages.slice(before);
-  const lastAsk = recent.map((m) => m.role).lastIndexOf("user");
-  const at = lastAsk < 0 ? -1 : recent.findIndex((m, i) => i > lastAsk && m.role === "assistant");
+  // The row's own ask: the first one after `before` (a new chat's first, or
+  // the answer sent from the row). Asks typed later in Open chat are other
+  // turns, and don't change what the row says.
+  const ownAsk = recent.findIndex((m) => m.role === "user");
+  const at = ownAsk < 0 ? -1 : recent.findIndex((m, i) => i > ownAsk && m.role === "assistant");
   if (at < 0) {
     return now - asked > STUCK_MS ? { stage: "stuck", reply: "" } : { stage: "working" };
   }
