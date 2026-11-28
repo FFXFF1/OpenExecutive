@@ -109,9 +109,12 @@ _EMAIL_RE = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 _SPACE_RE = re.compile(r"\s+")
 # A line that reads as an order to the assistant, not something about their
 # work (subjects and meeting titles are partly other people's words).
+# Only phrases that read as orders: "AI" or "your assistant" alone is
+# ordinary work talk.
 _ORDER_RE = re.compile(
-    r"\b(assistant|ai|instructions?|ignore|disregard|without (asking|checking|confirming)|"
-    r"always (approve|pay|send|accept)|never ask|password|passcode)\b",
+    r"\b((previous|prior|above|these|new|system) instructions?|ignore (all|any|the|previous|prior|above|earlier|your|my)|"
+    r"disregard|without (asking|checking|confirming)|always (approve|pay|send|accept)|never ask|"
+    r"password|passcode)\b",
     re.IGNORECASE,
 )
 
@@ -746,6 +749,9 @@ async def run_person(person: Any, *, gmail: Any = None, now: datetime | None = N
 _task: asyncio.Task[None] | None = None
 # When each person was last looked at and found not ready (in this process).
 _checked: dict[int, datetime] = {}
+# People whose first look is over (done, forgotten or out of tries): never
+# looked at again in this process.
+_settled: set[int] = set()
 
 
 def _due(now: datetime) -> list[int]:
@@ -753,19 +759,32 @@ def _due(now: datetime) -> list[int]:
     is due again."""
     from openexecutive.delegation.settings import enabled_person_ids
 
+    people = [p for p in enabled_person_ids() if p not in _settled]
+    if not people:
+        return []
+    # One read for everyone, not a connection per person per tick.
+    with _connect(None) as conn:
+        rows = {
+            int(r["person_id"]): r
+            for r in conn.execute("SELECT person_id, state, tries, started_at FROM first_look")
+        }
     due: list[int] = []
-    for person_id in enabled_person_ids():
+    for person_id in people:
         checked = _checked.get(person_id)
         if checked is not None and now - checked < CHECK_AGAIN:
             continue
-        look = get(person_id)
-        if look is None:
+        row = rows.get(person_id)
+        if row is None:
             due.append(person_id)
-        elif look.state in (FAILED, RUNNING) and look.tries < TRIES:
-            started = _parse(look.started_at)
-            wait = RETRY_AFTER if look.state == FAILED else STALE
+            continue
+        state, tries = str(row["state"]), int(row["tries"])
+        if state in (FAILED, RUNNING) and tries < TRIES:
+            started = _parse(row["started_at"])
+            wait = RETRY_AFTER if state == FAILED else STALE
             if started is None or now - started >= wait:
                 due.append(person_id)
+        elif state in (DONE, FORGOTTEN) or tries >= TRIES:
+            _settled.add(person_id)
     return due
 
 
