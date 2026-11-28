@@ -7,6 +7,7 @@ import BrandMark from "@/components/BrandMark";
 import ApprovalsChip from "@/components/shell/ApprovalsChip";
 import Icon, { IconName } from "@/components/Icon";
 import UserBadge from "@/components/UserBadge";
+import { BetaTag } from "@/components/ui/BetaTag";
 import { useWorkspace } from "@/components/workspace/WorkspaceContext";
 import {
   buildDestinations,
@@ -168,6 +169,7 @@ export default function AppSidebar({
                       description={d.description}
                       active={isActive(d)}
                       badge={d.badge}
+                      beta={d.beta}
                       dot={d.key === "pulse" && memoryNews}
                     />
                   );
@@ -273,6 +275,7 @@ function NavRow({
   description,
   active,
   badge,
+  beta,
   dot,
 }: {
   href?: string;
@@ -283,6 +286,8 @@ function NavRow({
   description?: string;
   active: boolean;
   badge?: number;
+  /** Still new: a small "Beta" tag after the label. */
+  beta?: boolean;
   /** Something new to see there (Memory, since the last visit). */
   dot?: boolean;
 }) {
@@ -298,7 +303,10 @@ function NavRow({
       className={`w-full text-left px-3 h-11 rounded-xl flex items-center gap-3 text-[15px] transition-colors cursor-pointer ${tone}`}
     >
       <Icon name={icon} size="w-5 h-5" />
-      <span className="flex-1 truncate">{label}</span>
+      <span className="flex-1 min-w-0 flex items-center gap-2">
+        <span className="truncate">{label}</span>
+        {beta && <BetaTag />}
+      </span>
       {badge != null && badge > 0 && <Badge count={badge} />}
       {dot && (
         <span className="h-2 w-2 rounded-full bg-emerald-400" role="status" aria-label="New since your last visit" />

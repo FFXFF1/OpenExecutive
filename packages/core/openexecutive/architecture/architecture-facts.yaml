@@ -12968,7 +12968,7 @@ delegation:
     forgets them. The Texts page (/texts, GET /delegation/texts/conversations,
     texts.threads) lists the person's own conversations with the turn's last
     line (note/note_at on the conversation), how the latest send went and
-    what was said; it and its menu entry under Talk show only while texts are
+    what was said; it and its menu entry under Conversations show only while texts are
     on for the install and that person. New incoming texts wake one unattended turn for that person
     with the texts as untrusted_content source text_message, as a sender off
     the team (Session.sender_off_team, every text: its number can be one the
