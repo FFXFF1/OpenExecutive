@@ -73,7 +73,7 @@ LINE_MAX = 160
 OWED_MAX = 5
 REPEATS_MAX = 3
 # How far ahead a promise's date may be to become an open loop.
-OWED_AHEAD = timedelta(days=90)
+OWED_AHEAD = timedelta(days=60)
 # A run that failed is tried again this much later, at most TRIES times.
 RETRY_AFTER = timedelta(hours=6)
 TRIES = 3
@@ -519,6 +519,15 @@ def _squash(text: str) -> str:
     return _SPACE_RE.sub(" ", text.replace("’", "'")).strip().lower()
 
 
+# A promise's quote is a real sentence of theirs that says when.
+QUOTE_MIN = 20
+_WHEN_RE = re.compile(
+    r"\b(mon|tues?|wed(nes)?|thu(rs)?|fri|sat(ur)?|sun)(day)?\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)"
+    r"[a-z]*\.?\s*\d|\b\d{1,2}(st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)|\d{1,2}/\d{1,2}|"
+    r"\btomorrow\b|\btonight\b|\bnext (week|month)\b|\bend of (the )?(day|week|month)\b|\beo[dw]\b",
+)
+
+
 @dataclass
 class Owed:
     what: str
@@ -539,7 +548,9 @@ def clean_owed(raw: Any, own_words: list[str], *, today: date) -> list[Owed]:
             due = date.fromisoformat(str(item.get("due_date") or "")[:10])
         except ValueError:
             continue
-        if not what or len(quote) < 8 or not any(quote in w for w in words):
+        if not what or len(quote) < QUOTE_MIN or len(quote.split()) < 4 or not _WHEN_RE.search(quote):
+            continue
+        if not any(quote in w for w in words):
             continue
         if due < today or due > today + OWED_AHEAD:
             continue
@@ -612,7 +623,8 @@ def _keep(person: Any, made: dict[str, Any], material: Material, today: date, re
 
         cap = get_settings().attunement_max_open_loops_per_person
         for item in owed:
-            due_at = datetime.combine(item.due, datetime.min.time(), tzinfo=UTC) + timedelta(hours=17)
+            # 17:00 on that day in the workspace's zone, like every other loop.
+            due_at = open_loops._resolve_due(item.due.isoformat(), today=today, default_days=0)
             what = item.what[:1].lower() + item.what[1:]
             try:
                 # The same per-person limit and wording every other way in uses,
@@ -652,6 +664,16 @@ def _keep(person: Any, made: dict[str, Any], material: Material, today: date, re
             logger.warning("first_look: couldn't keep the offers", exc_info=True)
 
 
+def _local_today(moment: datetime) -> date:
+    """Today in the workspace's zone, so "by Friday" means its Friday."""
+    try:
+        from openexecutive.memory.workspace_settings import get_user_timezone
+
+        return moment.astimezone(get_user_timezone()).date()
+    except Exception:
+        return moment.date()
+
+
 async def run_person(person: Any, *, gmail: Any = None, now: datetime | None = None) -> RunResult:
     """The first look for ``person``, when it is theirs to have and hasn't
     run. Never raises; the status says how it went."""
@@ -685,7 +707,8 @@ async def run_person(person: Any, *, gmail: Any = None, now: datetime | None = N
             if material.empty():
                 _finish(person.id, DONE, _now())
                 return RunResult("empty")
-            made = await _ask_model(material, moment.date())
+            today = _local_today(moment)
+            made = await _ask_model(material, today)
             if made is None:
                 _finish(person.id, FAILED, _now())
                 return RunResult("error")
@@ -694,7 +717,7 @@ async def run_person(person: Any, *, gmail: Any = None, now: datetime | None = N
             more = clean_lines(made.get("more"), MORE_LINES, besides=lines)
             result.lines = len(lines) + len(more)
             _finish(person.id, DONE, _now(), lines, more)
-            _keep(person, made, material, moment.date(), result)
+            _keep(person, made, material, today, result)
     except GmailError as exc:
         logger.warning("first_look: the mailbox failed (%s)", type(exc).__name__)
         _finish(person.id, FAILED, _now())

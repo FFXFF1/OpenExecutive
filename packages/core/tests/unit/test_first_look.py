@@ -128,7 +128,9 @@ def test_a_promise_is_kept_only_with_their_own_words_and_a_date_ahead() -> None:
     past = {**good, "due_date": "2026-10-01"}
     far = {**good, "due_date": "2027-06-01"}
     bad_date = {**good, "due_date": "soon"}
-    assert first_look.clean_owed([made_up, past, far, bad_date, "x"], words, today=today) == []
+    short = {**good, "quote": "the proposal"}
+    no_when = {**good, "quote": "I'll send the proposal"}
+    assert first_look.clean_owed([made_up, past, far, bad_date, short, no_when, "x"], words, today=today) == []
 
 
 # --- the run ------------------------------------------------------------------
