@@ -3242,7 +3242,8 @@ memory:
       quoted word for word from their sent words becomes a private open loop;
       repeated work becomes a take-on workflow offer. Home shows the caller's
       own card (GET /today first_look; POST /today/first-look/dismiss keeps the
-      lines, /forget drops them). The lines reach only the person's own
+      lines, /forget drops them; GET /today/first-look feeds Memory's From
+      your email). Order-like lines are dropped. The lines reach only the person's own
       conversation as a <first_look> user-turn block. Reading is not a step:
       nothing holds or asks. Once per person; not connected yet retries hourly,
       a failure after 6h, 3 tries at most.

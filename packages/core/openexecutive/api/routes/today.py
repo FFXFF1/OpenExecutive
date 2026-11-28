@@ -3798,6 +3798,20 @@ async def dismiss_right_now_row(body: DismissRowRequest, request: Request) -> di
     return {"dismissed": right_now_list.dismiss(body.key)}
 
 
+@router.get("/today/first-look", tags=["today"])
+async def get_first_look(request: Request) -> FirstLookCardModel | None:
+    """What First look kept for the caller, whether or not its Home card was
+    dismissed (Memory lists it with Forget this). Null when nothing is kept.
+    Only ever the caller's own."""
+    from dataclasses import asdict
+
+    from openexecutive.api.routes.chat import _resolve_caller_person_id
+    from openexecutive.briefing import first_look
+
+    kept = await asyncio.to_thread(first_look.learned_for, _resolve_caller_person_id(request))
+    return FirstLookCardModel.model_validate(asdict(kept)) if kept else None
+
+
 @router.post("/today/first-look/dismiss", tags=["today"])
 async def dismiss_first_look(request: Request) -> dict[str, bool]:
     """Got it on the caller's own First look card: it leaves Home, and what
