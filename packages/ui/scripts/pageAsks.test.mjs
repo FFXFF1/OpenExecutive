@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { askStage, keepAsk, KEEP_MS, loadAsks, MAX_ASKS, parseAsks, plainReply, STUCK_MS } from "../src/lib/pageAsks.ts";
+import { askStage, keepAsk, KEEP_MS, loadAsks, MAX_ASKS, OUTCOME_MS, parseAsks, plainReply, STUCK_MS } from "../src/lib/pageAsks.ts";
 
 const NOW = Date.parse("2026-11-28T20:00:00Z");
 const ask = (session, minsAgo, extra = {}) => ({
@@ -263,4 +263,15 @@ test("a later question typed in the same chat doesn't change the row", () => {
   assert.equal(stage.stage, "done");
   assert.equal(stage.pending, false);
   assert.deepEqual(stage.did, ["Texted Dana"]);
+});
+
+test("a text on its way that never says how it went is not sure, and stops waiting", () => {
+  const sent = [
+    { role: "user", content: "Text Dana" },
+    { role: "assistant", content: "It's on its way.", actions: [onWay("Dana", 8)] },
+  ];
+  assert.equal(askStage(sent, NOW - OUTCOME_MS + 1000, NOW, 0, ["send_text"]).pending, true);
+  const late = askStage(sent, NOW - OUTCOME_MS - 1, NOW, 0, ["send_text"]);
+  assert.equal(late.pending, false);
+  assert.equal(late.unsure, true);
 });

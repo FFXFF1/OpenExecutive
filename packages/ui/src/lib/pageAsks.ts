@@ -40,6 +40,11 @@ export const MAX_ASKS = 20;
 // chat_stream_timeout_s, 600 s by default, plus wrapping up and saving), and
 // the row keeps looking even then, so a late reply still shows.
 export const STUCK_MS = 20 * 60 * 1000;
+// A text on its way that hasn't said how it went in this long never will
+// (Texts turned off, or the send dropped at start): the row reads as not sure
+// and stops looking. Past the two hours a send can take (texts.SEND_WITHIN,
+// twice for one taken and never answered).
+export const OUTCOME_MS = 3 * 60 * 60 * 1000;
 
 function isAsk(v: unknown): v is PageAsk {
   if (!v || typeof v !== "object") return false;
@@ -186,7 +191,10 @@ export function askStage(
         }
       }
     });
-    if (told.size < new Set(ids).size) return { stage: "done", did, unsure: false, pending: true, failed: false, reply };
+    if (told.size < new Set(ids).size) {
+      const late = now - asked > OUTCOME_MS;
+      return { stage: "done", did, unsure: late, pending: !late, failed: false, reply };
+    }
     const outcome = [...new Set(ids)].map((id) => told.get(id)!);
     const went = outcome.filter((o) => !o.chip.failed).map((o) => o.chip);
     return {
