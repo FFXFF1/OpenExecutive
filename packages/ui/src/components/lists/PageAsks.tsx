@@ -149,6 +149,12 @@ function AskRow({ ask, doneWords, onSettled }: { ask: PageAsk; doneWords: string
     setSending(true);
     setError(null);
     try {
+      // How far the chat has got right now (it may have moved on in Open chat).
+      try {
+        count.current = (await getSessionMessages(ask.session)).length;
+      } catch {
+        /* keep the last look's count */
+      }
       const session = await startBackgroundChat(text, ask.session);
       if (session !== ask.session) {
         // Not the chat it was (gone, or no longer theirs): the row follows the new one.
