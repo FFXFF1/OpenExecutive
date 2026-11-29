@@ -95,6 +95,8 @@ def test_a_relation_told_before_relationship_existed_moves_out_of_the_role(
                 (name, role),
             )
     monkeypatch.setattr(people_store, "DB_PATH", path)
+    # Undo writes an audit row; keep it out of the default database.
+    monkeypatch.setattr("openexecutive.audit.log_event", lambda *a, **k: None)
     # JR: told, still says so. Dana: told, then typed over. Lee: read from mail.
     told_jr = contact_changes.record(
         action="update", field="role", reason="told", status="applied", person_id=1, new_value="Son", db_path=path,
