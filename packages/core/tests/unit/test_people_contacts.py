@@ -1161,6 +1161,23 @@ def test_people_api_shows_a_relationship_to_the_principal_only(roster: SimpleNam
     assert client.get(f"/people/{roster.teammate}", headers=_as(TEAM_EMAIL)).json()["relationship"] == ""
 
 
+def test_a_save_answers_with_the_person_as_the_caller_sees_them() -> None:
+    # No principal yet, so anyone signed in may save; the answer still hides
+    # what GET hides from them.
+    pid = people_store.upsert_person(full_name="Sam", relationship="Son")
+    from openexecutive.people.models import ContactDetail
+
+    people_store.set_person_details(pid, [ContactDetail(kind="mobile", value="+1 555 010 0100")])
+    client = _people_client()
+    saved = client.patch(f"/people/{pid}", json={"role": "Student"}, headers=_as("someone@else.example"))
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert body["role"] == "Student"
+    assert body["relationship"] == "" and body["details"] == []
+    kept = people_store.get_person(pid)
+    assert kept is not None and kept.relationship == "Son" and len(kept.details) == 1
+
+
 def test_people_api_viewer(roster: SimpleNamespace) -> None:
     client = _people_client()
     assert client.get("/people/me", headers=_as(OWNER_EMAIL)).json() == {

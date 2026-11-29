@@ -40,7 +40,7 @@ import {
 } from "@/lib/api";
 import { assignNoticeLine } from "@/lib/assignNotice";
 import { detailsToText, personLine, textToDetails } from "@/lib/contactChanges";
-import { isContact, shouldSwitchToTeam } from "@/lib/peopleKinds";
+import { hiddenFromViewer, isContact, shouldSwitchToTeam, withoutHidden } from "@/lib/peopleKinds";
 import { onLeaveLine, reachLine } from "@/lib/personReach";
 import { PageSpinner } from "@/components/ui/Spinner";
 
@@ -633,6 +633,8 @@ export default function PersonDetailPage() {
   // Contacts are outside the team: no approvals, no reply SLA, no
   // availability windows, no departments — and nothing to chase.
   const contact = person ? isContact(person) : false;
+  const hidden = hiddenFromViewer({ viewerIsPrincipal, viewerPersonId, personId });
+  const seesDetails = !hidden.details;
   const formContact = form.kind === "contact" && !person?.is_principal;
 
   // Slack, Discord and Telegram by name, while editing (the principal's alone;
@@ -711,7 +713,8 @@ export default function PersonDetailPage() {
     try {
       const slaNum = Number(form.response_sla_hours);
       const wasContact = person ? isContact(person) : false;
-      const updated = await updatePerson(personId, {
+      // A field the API hid from this viewer arrived as "" or [] and stays as it is.
+      const updated = await updatePerson(personId, withoutHidden({
         full_name: trimmedName,
         role: form.role.trim(),
         company: form.company.trim(),
@@ -734,7 +737,7 @@ export default function PersonDetailPage() {
         // come back if the contact is later moved onto the team.
         authority_scope: formContact ? [] : form.authority_scope,
         availability: form.availability,
-      });
+      }, hidden));
       setPerson(updated);
       setEditing(false);
       setSaved(true);
@@ -912,7 +915,7 @@ export default function PersonDetailPage() {
                           className={INPUT_CLS}
                         />
                       </label>
-                      {!person.is_principal && (
+                      {!person.is_principal && viewerIsPrincipal && (
                         <label className={LABEL_CLS}>
                           Relationship
                           <input
@@ -965,6 +968,7 @@ export default function PersonDetailPage() {
                       </span>
                     </label>
 
+                    {seesDetails && (
                     <label className={LABEL_CLS}>
                       Phone, website and more
                       <textarea
@@ -978,6 +982,7 @@ export default function PersonDetailPage() {
                         One per line: Phone, Mobile, Website, LinkedIn, Profile or Address.
                       </span>
                     </label>
+                    )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
@@ -1056,6 +1061,8 @@ export default function PersonDetailPage() {
                 <PersonCard
                   person={person}
                   canEdit={viewerIsPrincipal && !person.archived}
+                  showsRelationship={viewerIsPrincipal}
+                  showsDetails={seesDetails}
                   changes={person.is_principal ? [] : contactChanges}
                   reach={reachLine(person, { self: viewerPersonId === personId, contact })}
                   reachExtra={

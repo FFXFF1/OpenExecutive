@@ -4,7 +4,8 @@
 // role, company, email, phone and the rest), each changed where it is with
 // its pencil. What the Executive filled in shows under the line it changed,
 // with Undo. Who may change what is the page's to say (`canEdit`,
-// `reachLocked`); the API decides all the same.
+// `reachLocked`, `showsRelationship`, `showsDetails`); the API decides all
+// the same.
 
 import { type FormEvent, type ReactNode, useState } from "react";
 
@@ -62,6 +63,8 @@ export default function PersonCard({
   person,
   canEdit,
   reachLocked = false,
+  showsRelationship = false,
+  showsDetails = true,
   changes,
   reach,
   reachExtra,
@@ -74,6 +77,12 @@ export default function PersonCard({
   canEdit: boolean;
   // Their sign-in address and other addresses stay as they are here.
   reachLocked?: boolean;
+  // Who they are to the principal: the API shows it to the principal only,
+  // so anyone else sees "" and must not be offered to "Add" over it.
+  showsRelationship?: boolean;
+  // Whether the viewer sees their phone, website and the rest. When the API
+  // hides them, a detail saved here would replace the ones it hid.
+  showsDetails?: boolean;
   // What the Executive changed about them (empty when the viewer doesn't see it).
   changes: ContactChange[];
   // How messages reach them, in a sentence.
@@ -323,7 +332,7 @@ export default function PersonCard({
   return (
     <section className="rounded-2xl border border-line bg-surface-elevated px-5" aria-label="Details">
       <ul className="divide-y divide-line">
-        {!person.is_principal && textRow("relationship", "Relationship", "Wife, son, accountant…")}
+        {showsRelationship && !person.is_principal && textRow("relationship", "Relationship", "Wife, son, accountant…")}
         {textRow("role", "Role", contact ? "CFO" : "Head of Marketing")}
         {textRow("company", "Company", "Acme Corp")}
 
@@ -443,7 +452,7 @@ export default function PersonCard({
               pencil("Change how to reach them", () => open({ kind: "reach" }, person.preferred_channel || "any")),
             )}
 
-        {canEdit && missing.length > 0 && !editing && (
+        {canEdit && showsDetails && missing.length > 0 && !editing && (
           <li className="py-3 flex flex-col sm:flex-row gap-x-4">
             <span className="sm:w-28 shrink-0" />
             <div className="flex flex-wrap gap-1.5" aria-label="Add a detail">

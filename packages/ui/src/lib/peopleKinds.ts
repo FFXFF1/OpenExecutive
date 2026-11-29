@@ -58,3 +58,27 @@ export function effectiveKind(kind: PersonKind, isPrincipal: boolean): PersonKin
 export function shouldSwitchToTeam(mode: WorkspaceMode, kind: PersonKind, isPrincipal: boolean): boolean {
   return mode === "solo" && effectiveKind(kind, isPrincipal) === "team" && !isPrincipal;
 }
+
+/** What the API hides on a person from this viewer (`as_seen_by`): who they
+ * are to the principal goes to the principal only, and their phone, website
+ * and the rest to the principal and to them. A hidden field reaches the page
+ * as "" or [], so a save must not send it back over the real value. */
+export function hiddenFromViewer(viewer: {
+  viewerIsPrincipal: boolean;
+  viewerPersonId: number | null;
+  personId: number;
+}): { relationship: boolean; details: boolean } {
+  const self = viewer.viewerPersonId !== null && viewer.viewerPersonId === viewer.personId;
+  return { relationship: !viewer.viewerIsPrincipal, details: !viewer.viewerIsPrincipal && !self };
+}
+
+/** ``patch`` without the fields hidden from this viewer. */
+export function withoutHidden<T extends { relationship?: unknown; details?: unknown }>(
+  patch: T,
+  hidden: { relationship: boolean; details: boolean },
+): T {
+  const out = { ...patch };
+  if (hidden.relationship) delete out.relationship;
+  if (hidden.details) delete out.details;
+  return out;
+}

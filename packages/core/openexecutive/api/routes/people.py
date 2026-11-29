@@ -565,7 +565,8 @@ def patch_person(person_id: int, body: PersonPatch, request: Request) -> Person:
     person = people_store.get_person(person_id)
     if person is None:
         raise HTTPException(status_code=500, detail="Person vanished")
-    return person
+    # As GET shows them: what this caller may not see stays hidden here too.
+    return _shown([person], request)[0]
 
 
 @router.post("/people/{person_id}/archive", status_code=status.HTTP_204_NO_CONTENT)

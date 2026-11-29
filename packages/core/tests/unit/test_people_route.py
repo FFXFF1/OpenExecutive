@@ -105,6 +105,9 @@ def test_patch_updates_fields(client: TestClient) -> None:
 
 
 def test_company_and_relationship_are_their_own_fields(client: TestClient) -> None:
+    # A principal on the roster: with no header the caller is them, and sees
+    # the relationship.
+    client.post("/people", json={"full_name": "Olivia Owner", "is_principal": True})
     create = client.post(
         "/people", json={"full_name": "Dana Books", "role": "CPA", "company": " Books LLC ", "relationship": "Accountant"},
     )
