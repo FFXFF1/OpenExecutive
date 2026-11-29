@@ -307,6 +307,17 @@ def clean_preview(items: Any) -> list[tuple[str, str]]:
     return out
 
 
+_OFFER_OPENING = re.compile(r"^(?:I can|I could|I[’']ll|I will|Want me to)\s+", re.IGNORECASE)
+
+
+def chat_title(offer: Offer) -> str:
+    """What the chat Do it starts is called until its answer names it: the
+    step itself ("Write a one-page summary…"), not the go-ahead it is sent
+    with (``DO_PREFIX``)."""
+    words = _OFFER_OPENING.sub("", offer.title.strip()).rstrip("?.! ")
+    return (words[:1].upper() + words[1:]) or offer.title
+
+
 def about(title: str, preview: list[tuple[str, str]] | None = None) -> str:
     """What an offer is about, in words: its title and what it touches."""
     return " ".join([title, *(value for _, value in preview or [])])

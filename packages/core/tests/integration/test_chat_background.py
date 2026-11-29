@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from openexecutive.api.routes import chat as chat_route
@@ -444,3 +444,91 @@ def test_a_deferred_answer_refused_once_it_has_the_chat_ends_and_frees_its_slot(
     assert asyncio.run(go()) == "busy-chat"
     assert heard == [False]
     assert sum(chat_route._background_counts.values()) == 0
+
+
+def test_a_background_turn_is_named_by_its_title_and_says_it_is_answering(
+    temp_db: Path, patched_deps: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Until its answer names it, the chat is called by the title it was
+    started with, not by the start of the message written for the
+    Executive. While the turn runs the chat says it is answering; once it
+    has ended (or was lost, as in a restart) it doesn't."""
+    from openexecutive.api.routes import sessions as sessions_route
+
+    release = asyncio.Event()
+    _executive(monkeypatch, release)
+    app = FastAPI()
+    app.include_router(sessions_route.router)
+    started: dict[str, str] = {}
+
+    @app.post("/start")
+    async def _start(request: Request) -> dict[str, str]:
+        started["id"] = await chat_route.start_background_turn(
+            request,
+            message="I pressed Do it on my Home page, so this is my go-ahead: do it now.",
+            title="Write the beta features one-pager",
+        )
+        return started
+
+    @app.post("/release")
+    async def _release() -> None:
+        release.set()
+
+    with TestClient(app) as client:
+        resp = client.post("/start")
+        assert resp.status_code == 200, resp.text
+        session_id = resp.json()["id"]
+        meta = session_store.get_session_metadata(session_id, db_path=temp_db)
+        assert meta is not None and meta["title"] == "Write the beta features one-pager"
+        assert client.get(f"/sessions/{session_id}").json()["answering"] is True
+        client.post("/release")
+        _wait_for_answer(session_id, temp_db)
+        deadline = time.monotonic() + 5
+        while chat_route.turn_running(session_id) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert client.get(f"/sessions/{session_id}").json()["answering"] is False
+
+
+def test_a_placeholder_title_is_cut_at_a_word() -> None:
+    title = chat_route.placeholder_title(
+        "I pressed Do it on my Home page, so this is my go-ahead: do it now, without asking me"
+    )
+    assert title == "I pressed Do it on my Home page, so this is my go-ahead…"
+    assert chat_route.placeholder_title("Short\nand sweet") == "Short and sweet"
+
+
+def test_a_new_chat_sent_without_an_id_says_it_is_answering_while_it_runs(
+    temp_db: Path, patched_deps: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A web chat's first turn carries no id: the server makes one up, and
+    the turn still holds it, so another page reading the chat meanwhile
+    isn't told its turn was lost."""
+    from openexecutive.orchestrator import executive as exec_mod
+
+    running: list[dict[str, int]] = []
+
+    class _Exec:
+        _THINKING = exec_mod.Executive._THINKING
+
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        async def stream_chat(self, **_kwargs: Any) -> AsyncIterator[str]:
+            running.append(dict(chat_route._session_turn_users))
+            yield "Hello."
+
+        async def stream_chat_with_committee(self, **_kwargs: Any) -> AsyncIterator[str]:
+            yield "unused"
+
+    monkeypatch.setattr(exec_mod, "Executive", _Exec)
+    app = FastAPI()
+    app.include_router(chat_route.router)
+    with TestClient(app) as client:
+        resp = client.post("/chat", json={"message": "Hi there"})
+        assert resp.status_code == 200
+    import sqlite3
+
+    with sqlite3.connect(temp_db) as conn:
+        [(session_id,)] = conn.execute("SELECT session_id FROM sessions").fetchall()
+    assert running == [{session_id: 1}]
+    assert not chat_route.turn_running(session_id)

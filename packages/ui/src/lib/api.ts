@@ -1239,6 +1239,9 @@ export interface SessionSummary {
   shared_at?: string;
   /** The owner's topic this chat is filed under; absent when none. */
   topic_id?: number;
+  /** Read by id only: whether a turn is answering in it now. Nothing saved
+   *  and not answering means its turn was lost before it was saved. */
+  answering?: boolean;
 }
 
 /** One of the caller's chat topics (the Topic view on Chats). */

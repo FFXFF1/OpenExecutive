@@ -600,6 +600,24 @@ _session_turn_locks: dict[str, asyncio.Lock] = {}
 _session_turn_users: dict[str, int] = {}
 
 
+def turn_running(session_id: str) -> bool:
+    """Whether a turn holds or waits on this chat now, in this process. A
+    chat with nothing saved and no turn running lost its turn (a restart
+    while it ran): it is saved only when it ends."""
+    return _session_turn_users.get(session_id, 0) > 0
+
+
+def placeholder_title(text: str) -> str:
+    """A new chat's name until its first answer names it: the start of
+    ``text`` on one line, cut at a word."""
+    one_line = " ".join(text.split())
+    if len(one_line) <= _TITLE_MAX_LEN:
+        return one_line
+    cut = one_line[: _TITLE_MAX_LEN - 1]
+    space = cut.rfind(" ")
+    return (cut[:space] if space > _TITLE_MAX_LEN // 2 else cut).rstrip(" ,;:-") + "…"
+
+
 async def _acquire_session_turn(session_id: str, timeout_s: float) -> asyncio.Lock | None:
     """Wait for this conversation's turn lock; None if the wait timed out.
 
@@ -1172,6 +1190,7 @@ async def _run_chat_turn(
     background: bool = False,
     approve_card: int | None = None,
     approve_input: dict[str, Any] | None = None,
+    title: str | None = None,
 ) -> StreamingResponse:
     """Shared streaming-chat handler for both the JSON and multipart routes.
 
@@ -1185,7 +1204,10 @@ async def _run_chat_turn(
     `approve_card` is a card under a reply in this chat that the person
     tapped Approve on (`approve_input`: its changed fields): it is approved
     as its own button does (`decisions.approve_in_chat`), and this turn reads
-    what happened, so the Executive carries on with the ask.
+    what happened, so the Executive carries on with the ask. `title` is
+    what a new chat is called until its first answer names it, in place of
+    the start of `message` (a message written for the Executive, not for
+    the chat list).
     """
     from openexecutive.config import get_settings
     from openexecutive.knowledge.retriever import chat_builtin_results, retrieve
@@ -1321,6 +1343,17 @@ async def _run_chat_turn(
             if not (again == "allowed" or (again == "missing" and access == "missing")):
                 raise HTTPException(status_code=404, detail="Session not found")
         session = await _get_or_create_session(requested_id, request)
+        if lock_key is None:
+            # A fresh chat holds its own id's lock too, though nobody waits
+            # on it yet: a turn holding it is how ``turn_running`` tells a
+            # chat still answering from one whose turn was lost.
+            from openexecutive.config import get_settings as _lock_settings
+
+            _ls = _lock_settings()
+            lock_key = session.session_id
+            turn_lock = await _acquire_session_turn(
+                lock_key, _ls.chat_stream_timeout_s + _ls.committee_extra_timeout_s
+            )
         # A host origin's page writes only in a conversation it started or
         # already wrote in: one line from it holds the conversation read-only
         # for good, so it must not reach one of the person's own.
@@ -1457,7 +1490,7 @@ async def _run_chat_turn(
     # mid-turn failure never leaves a ghost in-memory session with no DB row.
     # `caller_person_id` is bound here on the first turn; INSERT OR IGNORE means
     # subsequent turns can't overwrite the owner.
-    title = message[:_TITLE_MAX_LEN].replace("\n", " ") if is_first_turn else session.session_id
+    title = placeholder_title(title or message) if is_first_turn else session.session_id
     try:
         create_session(
             session.session_id,
@@ -2343,6 +2376,7 @@ async def start_background_turn(
     memory_text: str | None = None,
     on_finished: Callable[[bool], None] | None = None,
     session_id: str | None = None,
+    title: str | None = None,
 ) -> str:
     """Start a new chat for the caller of ``request`` and answer it on the
     server, to the end, or carry on in ``session_id`` when it is a chat the
@@ -2353,7 +2387,8 @@ async def start_background_turn(
     chat with a turn still answering: this one then waits inside the task,
     and anything it is turned down for once it gets the chat is logged.
     ``on_finished`` is called once the turn has ended, with whether it
-    answered."""
+    answered. ``title`` names a new chat until its first answer does
+    (``_run_chat_turn``)."""
     caller_person_id = _resolve_caller_person_id(request)
     owner = _stop_owner_key(request, caller_person_id)
     # Claim the slot before the first await: the pre-stream work below takes
@@ -2383,6 +2418,7 @@ async def start_background_turn(
                 request=_StaysConnected(request.scope, request.receive),
                 memory_text=memory_text,
                 background=True,
+                title=title,
             )
 
         # A chat with a turn still answering: this one waits its turn inside

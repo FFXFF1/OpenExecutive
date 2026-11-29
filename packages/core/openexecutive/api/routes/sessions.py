@@ -306,6 +306,7 @@ def get_session(session_id: str, request: Request) -> SessionSummary:
     if meta is None:
         raise HTTPException(status_code=404, detail="Session not found")
     summary = SessionSummary(**meta)
+    summary.answering = chat_route.turn_running(session_id)
     if member:
         # Only the owner pins, so a member never sees the owner's pin.
         _, owner = get_session_owner(session_id)

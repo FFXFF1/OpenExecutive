@@ -648,6 +648,8 @@ def test_do_it_runs_one_turn_as_the_caller_and_reads_what_it_did(
     r = client.post(f"/take-on/{o.key}/do")
     assert r.status_code == 202 and r.json()["status"] == "working"
     assert "Do exactly this one step" in seen["message"] and "To: dana@client.example" in seen["message"]
+    # The chat is called by the step, not by the go-ahead it is sent with.
+    assert seen["title"] == "Send Dana the signed proposal"
     assert client.post(f"/take-on/{o.key}/do").status_code == 409
 
     monkeypatch.setattr(session_store, "load_messages", lambda _s: [
@@ -2012,3 +2014,12 @@ def test_a_done_link_is_one_of_the_apps_pages_or_https_only() -> None:
     assert got == [("Step 0", "/artifacts/abc"), ("Step 1", "https://docs.example/d/1"),
                    ("Step 2", ""), ("Step 3", "")]
     assert [take_on._link(u) for u in links[4:]] == ["", "", ""]
+
+
+def test_the_chat_do_it_starts_is_called_by_the_step() -> None:
+    assert take_on.chat_title(_offer("I can write a one-page summary of the beta features.")) == (
+        "Write a one-page summary of the beta features"
+    )
+    assert take_on.chat_title(_offer("Want me to chase Priya for the invoice?")) == "Chase Priya for the invoice"
+    assert take_on.chat_title(_offer("I’ll draft the board update.")) == "Draft the board update"
+    assert take_on.chat_title(_offer("Draft the board update")) == "Draft the board update"

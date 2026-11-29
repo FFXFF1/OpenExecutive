@@ -307,6 +307,10 @@ class SessionSummary(BaseModel):
     shared_with_you: bool | None = None
     shared_by: str | None = None
     shared_at: str | None = None
+    # Set when the chat is read by id (`GET /sessions/{id}`): whether a turn
+    # is answering in it now. A chat with nothing saved and no turn running
+    # lost its turn before it was saved (a restart), so it isn't still working.
+    answering: bool | None = None
 
 
 class TargetCustomerData(BaseModel):
