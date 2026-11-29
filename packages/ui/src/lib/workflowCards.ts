@@ -16,6 +16,19 @@ const DAYS: Record<string, string> = {
 
 const TIME = /^\d{1,2}:\d{2}$/;
 
+/** "Every hour" / "Every 15 minutes" for `every@Nh` / `every@Nm`, else null. */
+function everyWords(raw: string): string | null {
+  const m = /^every@(\d{1,5})([mh])$/.exec(raw.toLowerCase());
+  if (!m) return null;
+  const minutes = Number(m[1]) * (m[2] === "h" ? 60 : 1);
+  if (!minutes) return null;
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60;
+    return hours === 1 ? "Every hour" : `Every ${hours} hours`;
+  }
+  return minutes === 1 ? "Every minute" : `Every ${minutes} minutes`;
+}
+
 /**
  * A saved cadence (`daily@HH:MM`, `weekly@DOW@HH:MM`, `quarterly@DD-HH:MM`,
  * all UTC) in words. Anything else comes back as written, so a format this
@@ -24,6 +37,8 @@ const TIME = /^\d{1,2}:\d{2}$/;
 export function cadenceLabel(cadence: string | null | undefined): string {
   const raw = (cadence ?? "").trim();
   if (!raw) return "";
+  const every = everyWords(raw);
+  if (every) return every;
   const parts = raw.split("@");
   if (parts[0] === "daily" && parts.length === 2 && TIME.test(parts[1])) {
     return `Every day at ${parts[1]} UTC`;

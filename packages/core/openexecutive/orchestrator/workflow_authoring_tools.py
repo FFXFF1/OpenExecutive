@@ -106,7 +106,9 @@ DEFINITION_SCHEMA: dict[str, Any] = {
             "description": (
                 "Optional recurrence: 'daily@HH:MM' / 'weekly@DOW@HH:MM' / "
                 "'quarterly@DD-HH:MM', in the company's time zone as the person said "
-                "it ('9am Mondays' is 'weekly@mon@09:00', never UTC). Requires cadence_person_id and no "
+                "it ('9am Mondays' is 'weekly@mon@09:00', never UTC), or 'every@Nm' / "
+                "'every@Nh' for any interval ('hourly' is 'every@1h', 'every 15 minutes' "
+                "is 'every@15m'). Requires cadence_person_id and no "
                 "required input fields."
             ),
         },

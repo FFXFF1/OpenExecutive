@@ -13,10 +13,27 @@ const DAYS: Record<string, string> = {
   sun: "Sunday",
 };
 
+/** "Every hour", "Every 2 hours", "Every 15 minutes" for an `every@Nm` /
+ * `every@Nh` cadence, else null. */
+export function everyWords(cadence: string | null | undefined): string | null {
+  const m = /^every@(\d{1,5})([mh])$/.exec((cadence ?? "").trim().toLowerCase());
+  if (!m) return null;
+  const minutes = Number(m[1]) * (m[2] === "h" ? 60 : 1);
+  if (!minutes) return null;
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60;
+    return hours === 1 ? "Every hour" : `Every ${hours} hours`;
+  }
+  return minutes === 1 ? "Every minute" : `Every ${minutes} minutes`;
+}
+
 /** Plain-words rendering of the cadence DSL (daily@HH:MM, weekly@DOW@HH:MM,
- * quarterly@DD-HH:MM), in the company's time zone, as it was saved. */
+ * quarterly@DD-HH:MM, every@Nm / every@Nh), in the company's time zone, as it
+ * was saved. */
 export function describeCadence(cadence: string | null | undefined): string {
   if (!cadence) return "Only when you run it";
+  const every = everyWords(cadence);
+  if (every) return every;
   const parts = cadence.split("@");
   if (parts[0] === "daily" && parts[1]) return `Every day at ${clock(parts[1]) ?? parts[1]}`;
   if (parts[0] === "weekly" && parts[1] && parts[2]) {

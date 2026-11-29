@@ -531,7 +531,8 @@ SCHEDULE_FOLLOWUP_TOOL: dict[str, Any] = {
                 "description": (
                     "Only for one that repeats: 'daily@HH:MM' or 'weekly@DOW@HH:MM' "
                     "(mon..sun), in the company's time zone ('every Monday 9am' is "
-                    "'weekly@mon@09:00')."
+                    "'weekly@mon@09:00'), or 'every@Nm' / 'every@Nh' for any interval "
+                    "('hourly' is 'every@1h', 'every 15 minutes' is 'every@15m')."
                 ),
             },
             "department": {
@@ -918,7 +919,7 @@ async def handle_schedule_followup(tool_input: dict[str, Any]) -> str:
 
         if not is_valid_cadence_spec(repeat):
             return json.dumps({
-                "error": f"repeat {repeat!r} can't be read: use 'daily@HH:MM' or 'weekly@DOW@HH:MM'.",
+                "error": f"repeat {repeat!r} can't be read: use 'daily@HH:MM', 'weekly@DOW@HH:MM' or 'every@Nm' / 'every@Nh' (hourly is 'every@1h').",
             })
     parsed_utc = parsed.astimezone(UTC)
 

@@ -7,6 +7,9 @@ test("cadenceLabel says the known cadences in words", () => {
   assert.equal(cadenceLabel("weekly@mon@09:00"), "Every Monday at 09:00 UTC");
   assert.equal(cadenceLabel("weekly@FRI@17:00"), "Every Friday at 17:00 UTC");
   assert.equal(cadenceLabel("quarterly@05-10:00"), "Quarterly, day 5 at 10:00 UTC");
+  assert.equal(cadenceLabel("every@1h"), "Every hour");
+  assert.equal(cadenceLabel("every@2h"), "Every 2 hours");
+  assert.equal(cadenceLabel("every@15m"), "Every 15 minutes");
 });
 
 test("cadenceLabel keeps an unknown or empty cadence readable", () => {

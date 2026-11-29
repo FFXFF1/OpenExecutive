@@ -76,7 +76,13 @@ class ScheduleResponse(BaseModel):
 
 def _cadence_words(spec: str | None) -> str:
     """A cadence spec (``daily@09:00``, ``weekly@mon@09:00``,
-    ``quarterly@01-09:00``) as "every day", "every week", "every quarter"."""
+    ``quarterly@01-09:00``, ``every@1h``) as "every day", "every week",
+    "every quarter", "every hour"."""
+    from openexecutive.departments.cadence import every_minutes, every_words
+
+    step = every_minutes(spec or "")
+    if step is not None:
+        return every_words(step)
     head = (spec or "").split("@", 1)[0].strip().lower()
     return {"daily": "every day", "weekly": "every week", "quarterly": "every quarter"}.get(head, "")
 

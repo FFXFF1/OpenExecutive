@@ -4398,7 +4398,9 @@ departments:
   cadence: |
     openexecutive.departments.cadence — supports `daily@HH:MM`,
     `weekly@DOW@HH:MM` or `weekly@DOW-HH:MM` (DOW is a 3-letter day,
-    e.g. `weekly@thu@09:00`), and `quarterly@DD-HH:MM`. Times are UTC.
+    e.g. `weekly@thu@09:00`), `quarterly@DD-HH:MM`, and `every@Nm` /
+    `every@Nh` for any interval (`every@1h` is hourly, on the hour). Times
+    are UTC.
     `PATCH /departments/{slug}` rejects a spec that does not parse (bad
     format, unknown DOW, out-of-range time) with a 422 naming the valid
     formats (`is_valid_cadence_spec`); an empty spec means no cadence

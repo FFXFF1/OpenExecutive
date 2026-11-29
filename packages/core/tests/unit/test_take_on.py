@@ -318,6 +318,8 @@ def test_cadence_in_words() -> None:
     assert take_on.cadence_words("nonsense") == "on a schedule"
     assert take_on.cadence_words("weekly@mon@13:00").startswith("every ")
     assert take_on.cadence_words("daily@09:30").startswith("every day at ")
+    assert take_on.cadence_words("every@1h") == "every hour"
+    assert take_on.cadence_words("every@15m") == "every 15 minutes"
 
 
 # --------------------------------------------------------------------------- #

@@ -458,7 +458,13 @@ _DAYS = {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday
 
 def cadence_words(cadence: str) -> str:
     """"every Monday at 8 AM" for ``weekly@mon@13:00`` (UTC), in the
-    company's time; "on a schedule" when unreadable."""
+    company's time; "every hour" for ``every@1h``; "on a schedule" when
+    unreadable."""
+    from openexecutive.departments.cadence import every_minutes, every_words
+
+    step = every_minutes(cadence)
+    if step is not None:
+        return every_words(step)
     parts = cadence.split("@")
     m = re.fullmatch(r"(\d{1,2}):(\d{2})", parts[-1] if parts else "")
     if not m or parts[0] not in ("daily", "weekly") or (parts[0] == "weekly" and len(parts) != 3):
