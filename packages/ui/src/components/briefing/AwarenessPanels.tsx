@@ -84,7 +84,13 @@ function MonitoringRow({
         )}
       </div>
       {canSteer && steering && !reply && (
-        <TellMe alertId={proposal.alert_id} autoFocus onSaid={(r) => setReply(r.reply)} />
+        <TellMe
+          alertId={proposal.alert_id}
+          autoFocus
+          onSaid={(r) =>
+            setReply(r.talking ? "I'm looking into it. My answer will be on this card on Home." : r.reply)
+          }
+        />
       )}
       {reply && <p className="mt-2 text-sm leading-snug text-fg" aria-live="polite">{reply}</p>}
     </div>

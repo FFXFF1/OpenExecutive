@@ -112,6 +112,9 @@ def initialize_db(db_path: Path | None = None) -> None:
                 ON external_signals(captured_at DESC);
             CREATE INDEX IF NOT EXISTS idx_signals_watchlist
                 ON external_signals(watchlist_id, captured_at DESC);
+            -- A card's finds (alerts/card_talk.py), read on every /today.
+            CREATE INDEX IF NOT EXISTS idx_signals_promoted
+                ON external_signals(promoted_alert_id, id DESC);
 
             -- Per-watchlist-row state for the stateful page_watch adapter:
             -- the last-seen normalized content hash + a snapshot used to

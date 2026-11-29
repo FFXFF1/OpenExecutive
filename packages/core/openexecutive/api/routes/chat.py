@@ -2369,6 +2369,15 @@ async def _drain_background_turn(
                 logger.exception("chat.background_on_finished_failed session_id=%s", session_id)
 
 
+def may_carry_on(request: Request, session_id: str) -> bool:
+    """Whether ``start_background_turn`` would carry on in ``session_id`` for
+    this caller, rather than start a new chat (the same check it makes)."""
+    requested = _clean_session_id(session_id)
+    if requested is None:
+        return False
+    return _turn_access(request, requested, _resolve_caller_person_id(request))[0] == "allowed"
+
+
 async def start_background_turn(
     request: Request,
     *,

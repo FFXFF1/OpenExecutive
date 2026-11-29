@@ -113,6 +113,19 @@ class CardLine(BaseModel):
 
     who: Literal["you", "me"]
     text: str
+    # "working" while the Executive is still answering this line (the text
+    # is empty until it has); "failed" when it ended without an answer.
+    state: Literal["", "working", "failed"] = ""
+    # The reader's own chat the answer was worked out in ("See what I did").
+    session_id: str | None = None
+
+
+class CardFind(BaseModel):
+    """One thing a watch found that the card was made from, and its link
+    (a plain web address, or "" when it has none)."""
+
+    title: str
+    url: str = ""
 
 
 class CardReview(BaseModel):
@@ -155,6 +168,8 @@ class CardView(BaseModel):
     tell_me: bool = False
     # What was said on the card, in order.
     turns: list[CardLine] = Field(default_factory=list)
+    # What a watch found for the card, each with its link.
+    finds: list[CardFind] = Field(default_factory=list)
     waiting_because: str = ""
     # Opened card.
     radar: str = ""
@@ -328,6 +343,17 @@ def _lifecycle(item: Any, now: datetime | None) -> tuple[CardReview | None, list
     return review, chips, reviewed
 
 
+def _lines(talk: Any) -> list[CardLine]:
+    """The reader's conversation on the card, as it shows."""
+    return [
+        CardLine(
+            who=t.who, text=t.text, state=getattr(t, "state", "") or "",
+            session_id=getattr(t, "session_id", None),
+        )
+        for t in (getattr(talk, "turns", None) or [])
+    ]
+
+
 def card_view(
     item: Any,
     *,
@@ -355,7 +381,7 @@ def card_view(
     # A held step's card (Take the lead, a teammate's held send) carries out
     # one exact step: its panel shows the step, its options and "Or tell
     # me…" (POST /decisions/{id}/say), and what was said on it.
-    said = [CardLine(who=t.who, text=t.text) for t in (getattr(talk, "turns", None) or [])]
+    said = _lines(talk)
     lead = decision and (LEAD_TRAINING_TAG in tags or LEAD_ACTION_TAG in tags)
     if lead or (decision and HELD_ACTION_TAG in tags):
         from openexecutive.orchestrator.card_details import held_top
@@ -518,9 +544,10 @@ def card_view(
     question = (getattr(item, "question", "") or "").strip() if asks else ""
     review, chips, reviewed = _lifecycle(item, now)
     description = _description(item, artifact, monitoring)
-    turns = [
-        CardLine(who=t.who, text=t.text)
-        for t in (getattr(talk, "turns", None) or [])
+    turns = _lines(talk)
+    finds = [
+        CardFind(title=f.title, url=f.url)
+        for f in (getattr(talk, "finds", None) or [])
     ]
     return CardView(
         kind=kind,
@@ -542,6 +569,7 @@ def card_view(
         options=options,
         tell_me=tell_me,
         turns=turns,
+        finds=finds,
         waiting_because=item.waiting_because if approve is not None else "",
         radar=item.body if monitoring and item.body and item.body != item.headline else "",
         review=review,
