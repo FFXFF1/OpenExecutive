@@ -332,7 +332,15 @@ def get_session_messages(session_id: str, request: Request) -> list[dict]:
     names = {pid: name for pid, name, _ in people}
     owner_id = next((pid for pid, _, is_owner in people if is_owner), None)
     messages = load_messages(session_id, with_senders=bool(names))
+    # A reply's steps that name the reader say "you" to them; they are saved
+    # with names, so each person in a shared chat reads their own wording.
+    from openexecutive.orchestrator.turn_timeline import for_reader
+    from openexecutive.people.you import names_for
+
+    reader = names_for(caller)
     for msg in messages:
+        if reader and isinstance(msg.get("steps"), dict):
+            msg["steps"] = for_reader(msg["steps"], reader)
         sender = msg.get("sender_person_id")
         if sender is None and msg.get("role") == "user" and owner_id is not None:
             # Written before anyone recorded who sent it: the owner's.

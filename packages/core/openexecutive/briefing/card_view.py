@@ -593,3 +593,27 @@ def attach_views(
             now=now,
             viewer_id=viewer_id,
         )
+
+
+def for_reader(items: list[Any], reader: tuple[str, ...]) -> None:
+    """Cards as one person reads them: a card that names them says "you"
+    (``people.you``): its title, line, description and need. Done last, on
+    what goes to that reader only: the Home header is worked out from the
+    cards as written. Plans and options are left alone, since Approve sends
+    them back."""
+    if not reader:
+        return
+    from openexecutive.people.you import title_to_reader, to_reader
+
+    for item in items:
+        # What a title quotes after ": " (a meeting's or email's subject)
+        # stays word for word. A title that is also the card's body (a
+        # one-line signal) stays as the body is: the body is what Approve
+        # with edits starts from, so it is never changed.
+        if item.headline != getattr(item, "body", None):
+            item.headline = title_to_reader(item.headline, reader)
+        view = getattr(item, "view", None)
+        if view is not None:
+            view.description = to_reader(view.description, reader)
+            view.happened = to_reader(view.happened, reader)
+            view.need = to_reader(view.need, reader)

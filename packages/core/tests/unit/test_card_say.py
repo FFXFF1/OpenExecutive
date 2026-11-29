@@ -1104,3 +1104,11 @@ def test_a_rewrite_cut_off_by_its_length_is_not_used(monkeypatch: pytest.MonkeyP
     with pytest.raises(replan.ReplanError) as err:
         asyncio.run(replan._call_tool("s", {"name": "t"}, "turn", actor="card_fields"))
     assert err.value.code == "too_long"
+
+
+def test_a_cards_line_names_people() -> None:
+    # Turned into "you" per reader when shown (people.you), so the line the
+    # model writes names people and never says "you" about one of them.
+    assert "never as \"you\"" in card_talk.SYSTEM
+    assert "only what the card says" in " ".join(card_talk.SYSTEM.split())
+    assert "keep its \"you\"" in card_talk.SYSTEM

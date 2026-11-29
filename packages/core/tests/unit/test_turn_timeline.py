@@ -562,3 +562,17 @@ def test_looks_in_a_row_across_a_page_move_are_two_steps() -> None:
         ("Looked at a.com", "a.com"),
         ("Looked at login.b-idp.com", "login.b-idp.com"),
     ]
+
+
+def test_a_step_that_names_the_reader_says_you() -> None:
+    from openexecutive.orchestrator.turn_timeline import for_reader
+
+    tl = TurnTimeline(Clock())
+    evt = tl.observe({"type": "activity", "label": "Calling Rufus", "tool": "call_for_me"})
+    assert evt is not None
+    # Saved with the name; each reader gets their own wording.
+    assert evt["steps"][0]["label"] == "Calling Rufus"
+    assert for_reader(evt, ("Rufus",))["steps"][0]["label"] == "Calling you"
+    assert for_reader(evt, ("Dana",))["steps"][0]["label"] == "Calling Rufus"
+    assert evt["steps"][0]["label"] == "Calling Rufus"
+    assert for_reader(evt, ()) is evt

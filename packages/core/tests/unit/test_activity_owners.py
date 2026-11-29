@@ -180,6 +180,30 @@ def test_the_activity_screen_serves_each_reader_their_own(team: tuple[Path, int,
     assert "Waiting on you: sign in to the pharmacy" not in seen("stranger@example.com")
 
 
+def test_activity_says_you_to_the_person_a_row_names(team: tuple[Path, int, int]) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    db, _owner, _mate = team
+    alert_store.insert_alert(
+        source="system", external_id="you1", severity="medium",
+        headline="Called Sam Lee about the lease", body="b", db_path=db,
+    )
+    app = FastAPI()
+    app.include_router(today_route.router)
+    client = TestClient(app)
+
+    def seen(email: str) -> set[str]:
+        body = client.get("/today/activity", headers={"x-caller-email": email}).json()
+        return {i["summary"] for i in body["items"]}
+
+    # Stored with the name; the person it names reads "you", anyone else
+    # the name.
+    assert "Called you about the lease" in seen("sam@example.com")
+    assert "Called Sam Lee about the lease" in seen("jordan@example.com")
+    assert alert_store.list_alerts(db_path=db)[0].headline == "Called Sam Lee about the lease"
+
+
 @pytest.mark.asyncio
 async def test_list_my_activity_reads_the_askers_feed(team: tuple[Path, int, int]) -> None:
     import json

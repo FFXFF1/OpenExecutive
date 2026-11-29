@@ -33,7 +33,7 @@ from openexecutive.orchestrator.action_chips import drop_replaced
 from openexecutive.orchestrator.answer_sources import TurnSources
 from openexecutive.orchestrator.debug_events import DebugCollector
 from openexecutive.orchestrator.turn_inbox import TurnInbox
-from openexecutive.orchestrator.turn_timeline import TurnTimeline
+from openexecutive.orchestrator.turn_timeline import TurnTimeline, for_reader
 from openexecutive.workflows import turn_files
 from openexecutive.workflows.turn_files import bind as bind_turn_files
 
@@ -1693,7 +1693,12 @@ async def _run_chat_turn(
         # What the turn did, step by step: sent as it changes and saved with
         # the reply for its "What I did" timeline. Timed from the turn's start,
         # an approved card's step included.
+        from openexecutive.people.you import names_for
+
         timeline = TurnTimeline()
+        # The steps this stream shows the asker name them "you"
+        # (``turn_timeline.for_reader``); they are saved with names.
+        reader = await asyncio.to_thread(names_for, caller_person_id)
         timed_out = False
         client_disconnected = False
         stopped = False
@@ -1748,7 +1753,7 @@ async def _run_chat_turn(
                     # time): it may yet work, and its card will say.
                     dropped_evt = timeline.drop_last()
                     if dropped_evt is not None:
-                        yield f"data: {json.dumps({**dropped_evt, 'session_id': session.session_id})}\n\n"
+                        yield f"data: {json.dumps({**for_reader(dropped_evt, reader), 'session_id': session.session_id})}\n\n"
                 if approved_done:
                     # Only a step that went through reads as done; a refused
                     # or failed one stays as tried ("didn't go through").
@@ -1756,7 +1761,7 @@ async def _run_chat_turn(
                         {"type": "action_taken", "tool": "answer_card", "summary": "Did what you approved"}
                     )
                     if did_evt is not None:
-                        yield f"data: {json.dumps({**did_evt, 'session_id': session.session_id})}\n\n"
+                        yield f"data: {json.dumps({**for_reader(did_evt, reader), 'session_id': session.session_id})}\n\n"
                 if approved is not None:
                     turn_page_block = "\n\n".join(
                         part for part in (page_context_block, f"THE CARD THEY JUST APPROVED:\n{approved}") if part
@@ -2023,7 +2028,7 @@ async def _run_chat_turn(
                                 yield f"data: {json.dumps(item)}\n\n"
                             timeline_evt = timeline.observe(item)
                             if timeline_evt is not None:
-                                yield f"data: {json.dumps({**timeline_evt, 'session_id': session.session_id})}\n\n"
+                                yield f"data: {json.dumps({**for_reader(timeline_evt, reader), 'session_id': session.session_id})}\n\n"
 
                         if stop_event is not None and stop_event.is_set():
                             stopped = True
@@ -2145,7 +2150,7 @@ async def _run_chat_turn(
                 yield f"data: {json.dumps(sources_evt)}\n\n"
 
             if saved_steps is not None and (full_response or action_chips):
-                steps_evt = {"type": "timeline", "session_id": session.session_id, **saved_steps}
+                steps_evt = {"type": "timeline", "session_id": session.session_id, **for_reader(saved_steps, reader)}
                 yield f"data: {json.dumps(steps_evt)}\n\n"
             if held_steps:
                 held_evt = {"type": "held_steps", "session_id": session.session_id, "steps": list(held_steps)}

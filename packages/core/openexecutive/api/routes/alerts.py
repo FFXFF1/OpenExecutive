@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import unicodedata
@@ -1060,23 +1061,23 @@ async def say_on_card(alert_id: int, body: SayBody, request: Request) -> SayResp
     person = _caller_person_id(request)
     viewer = _caller_viewer(request)
 
-    def _card() -> ProposalItem | None:
+    async def _card() -> ProposalItem | None:
         # The card as it reads now; None once it is answered or closed.
         fresh = store.get_alert(alert_id)
         if fresh is None or fresh.status not in ("unread", "read"):
             return None
-        return one_card(fresh, viewer)
+        return await asyncio.to_thread(one_card, fresh, viewer)
 
     if kind == "ask":
         answered = await _answer(alert_id, line, request)
         card_talk.add_turn(alert_id, "you", line, person_id=person)
         reply = "Got it. I'm on it."
         card_talk.add_turn(alert_id, "me", reply, person_id=person)
-        return SayResponse(reply=reply, card=_card(), approval=answered)
+        return SayResponse(reply=reply, card=await _card(), approval=answered)
 
     # The plan they saw, as the card draws it: one only for them to know, or
     # a signal from outside, shows none.
-    drawn = one_card(existing, viewer)
+    drawn = await asyncio.to_thread(one_card, existing, viewer)
     hidden = not (drawn is not None and drawn.view is not None and drawn.view.plan_title)
     seen = "" if hidden else body.seen_plan.strip()
 
@@ -1109,12 +1110,12 @@ async def say_on_card(alert_id: int, body: SayBody, request: Request) -> SayResp
             card_talk.add_turn(alert_id, "you", line, person_id=person)
             reply, approval = await _start(shown, "On it.")
             card_talk.add_turn(alert_id, "me", reply, person_id=person)
-            return SayResponse(reply=reply, card=_card(), approval=approval)
+            return SayResponse(reply=reply, card=await _card(), approval=approval)
         steered = await _steer(alert_id, line, request)
         card_talk.add_turn(alert_id, "you", line, person_id=person)
         card_talk.add_turn(alert_id, "me", steered.reply, person_id=person)
         return SayResponse(
-            reply=steered.reply, card=_card(),
+            reply=steered.reply, card=await _card(),
             closed_alert_ids=[i for i in steered.closed_alert_ids if i != alert_id],
             stopped=steered.stopped,
         )
@@ -1174,7 +1175,7 @@ async def say_on_card(alert_id: int, body: SayBody, request: Request) -> SayResp
     if go:
         reply, approval = await _start(plan, reply)
     card_talk.add_turn(alert_id, "me", reply, person_id=person)
-    return SayResponse(reply=reply, card=_card(), approval=approval)
+    return SayResponse(reply=reply, card=await _card(), approval=approval)
 
 
 class ReviewResponse(BaseModel):

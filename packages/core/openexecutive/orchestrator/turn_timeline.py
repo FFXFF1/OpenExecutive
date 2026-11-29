@@ -596,6 +596,27 @@ class TurnTimeline:
         return {"type": "timeline", **self.payload()}
 
 
+def for_reader(timeline: dict[str, Any], reader: tuple[str, ...]) -> dict[str, Any]:
+    """A timeline (event or saved) as one person reads it: a step that names
+    them says "you" ("Calling you", not "Calling Rufus" to Rufus;
+    ``people.you``). Saved with names, so each reader of a shared chat gets
+    their own wording. A copy; the same one when there is no reader."""
+    if not reader:
+        return timeline
+    from openexecutive.people.you import to_reader
+
+    out = dict(timeline)
+    if isinstance(out.get("task"), str):
+        out["task"] = to_reader(out["task"], reader)
+    if isinstance(out.get("steps"), list):
+        out["steps"] = [
+            {**step, "label": to_reader(step["label"], reader)}
+            if isinstance(step, dict) and isinstance(step.get("label"), str) else step
+            for step in out["steps"]
+        ]
+    return out
+
+
 _STEP_KEYS = {"label", "kind", "at", "state", "detail", "found", "card_id", "icon", "site"}
 _KINDS = {LOOK, WORK, DO}
 _STATES = {"done", "current", "waits", "tried", "stopped"}

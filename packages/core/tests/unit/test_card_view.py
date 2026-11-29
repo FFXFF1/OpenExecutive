@@ -361,3 +361,46 @@ def test_a_card_without_approve_has_no_plan_box() -> None:
     # A card that asks shows its question there instead.
     v = view(needs="answer", question="Which one?")
     assert (v.plan_title, v.plan) == ("What I need to know", "Which one?")
+
+
+def test_a_card_that_names_its_reader_says_you() -> None:
+    from openexecutive.alerts.card_talk import CardTalk
+    from openexecutive.briefing.card_view import attach_views, for_reader
+
+    def one() -> ProposalItem:
+        return item(
+            headline="Call to Rufus", body="My call to Rufus ended, but I didn't hear how it went.",
+            routed_to_person_id=1, suggested_action="", category="action",
+        )
+
+    talk = {7: CardTalk(happened="The call to Rufus ended.", written=True)}
+    mine = one()
+    attach_views([mine], {1: "Rufus", 2: "Dana Lee"}, talk=talk, now=NOW, viewer_id=1)
+    assert mine.headline == "Call to Rufus"
+    for_reader([mine], ("Rufus",))
+    assert mine.headline == "Call to you"
+    assert mine.view is not None and mine.view.happened == "The call to you ended."
+    # Anyone else reading the same card still sees the name.
+    theirs = one()
+    attach_views([theirs], {1: "Rufus", 2: "Dana Lee"}, talk=talk, now=NOW, viewer_id=2)
+    for_reader([theirs], ("Dana Lee", "Dana"))
+    assert theirs.headline == "Call to Rufus"
+    assert theirs.view is not None and theirs.view.happened == "The call to Rufus ended."
+
+
+def test_a_cards_quoted_subject_stays_as_sent() -> None:
+    from openexecutive.briefing.card_view import for_reader
+
+    card = item(headline="Approve meeting: Lunch with Rufus")
+    for_reader([card], ("Rufus",))
+    assert card.headline == "Approve meeting: Lunch with Rufus"
+
+
+def test_a_one_line_signal_keeps_its_title_as_its_body() -> None:
+    from openexecutive.briefing.card_view import for_reader
+
+    # The body is never changed (Approve with edits starts from it), so a
+    # title that is also the body stays as the body is.
+    card = item(headline="Dana Lee pushed to main", body="Dana Lee pushed to main")
+    for_reader([card], ("Dana Lee", "Dana"))
+    assert card.headline == card.body == "Dana Lee pushed to main"
