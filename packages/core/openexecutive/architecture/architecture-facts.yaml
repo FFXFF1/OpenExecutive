@@ -2810,7 +2810,7 @@ memory:
         (their own mailbox, sign-off, how they work) private to them
         (`private_to_person_id` = the verified speaker), read only on their own
         turns and Memory page, and on every email written as them
-        (`render_facts_for_draft(reader=)`, matching or not). A teammate retire guards ownership in
+        (`render_facts_for_draft(reader=)`, matching or not; never one a background pass wrote, facts.BACKGROUND_SOURCES). A teammate retire guards ownership in
         the UPDATE (`retire_fact(teammate_id=)`: role teammate, their id, not
         approved). `approve_fact` / `decline_fact` remain only for decisions
         copied in from mail or a chat app (`_copy_old_decisions`), which wait
@@ -3173,6 +3173,11 @@ memory:
       chat.start_background_turn): Do it (take_on) and Approve (alerts) pass
       "", so nothing of the app's message or the Executive's offer is noted;
       an answered card passes the answer alone, never the card's question.
+      The question goes as Session.notes_context (card talk: the headline),
+      shown to the pass in an <answering> block so a short answer ("the
+      8th") means something; it may lend the summary plain words but is
+      never quoted and gives no number, name or date (_unsaid on their words
+      alone); such a note is kept at medium trust.
       A /chat or /chat/background request with memory_text (a briefing
       hand-off seeds the Executive's own card) passes "" too (chat._app_seeded).
       It only narrows: when the caller passed "" (host page, mailbox turn,

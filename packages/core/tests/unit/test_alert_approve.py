@@ -65,10 +65,11 @@ class _Turns:
 
     async def __call__(self, request: Any, *, message: str, memory_text: str | None = None,
                        on_finished: Callable[[bool], None] | None = None, title: str | None = None,
-                       notes_text: str | None = None) -> str:
+                       notes_text: str | None = None, notes_context: str = "") -> str:
         if self.refuse is not None:
             raise self.refuse
-        self.calls.append({"message": message, "memory_text": memory_text, "title": title, "notes_text": notes_text})
+        self.calls.append({"message": message, "memory_text": memory_text, "title": title, "notes_text": notes_text,
+                           "notes_context": notes_context})
         self.finish = on_finished
         return f"session-{len(self.calls)}"
 

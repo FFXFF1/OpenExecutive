@@ -281,6 +281,9 @@ class Session:
     # it, Approve) sets "": its message is the app's, never something they
     # said. An answered card sets their answer alone. None: their message.
     notes_text: str | None = None
+    # What they were answering (a card's question), which chat notes read to
+    # make sense of a short answer but never quote or note: not their words.
+    notes_context: str = ""
 
     def add_user_message(self, content: str) -> None:
         self.conversation_history.append({"role": "user", "content": content})

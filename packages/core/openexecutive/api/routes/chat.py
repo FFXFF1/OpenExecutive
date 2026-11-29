@@ -1192,6 +1192,7 @@ async def _run_chat_turn(
     approve_input: dict[str, Any] | None = None,
     title: str | None = None,
     notes_text: str | None = None,
+    notes_context: str = "",
 ) -> StreamingResponse:
     """Shared streaming-chat handler for both the JSON and multipart routes.
 
@@ -1209,7 +1210,8 @@ async def _run_chat_turn(
     what a new chat is called until its first answer names it, in place of
     the start of `message` (a message written for the Executive, not for
     the chat list). `notes_text` is what chat notes read as the person's own
-    words in place of theirs (`Session.notes_text`).
+    words in place of theirs (`Session.notes_text`), and `notes_context`
+    what they were answering, never their words (`Session.notes_context`).
     """
     from openexecutive.config import get_settings
     from openexecutive.knowledge.retriever import chat_builtin_results, retrieve
@@ -1390,6 +1392,7 @@ async def _run_chat_turn(
     session.web_caller_signed_in = api_caller.signed_in(request)
     # Per turn: a button's turn says what of it, if anything, is their words.
     session.notes_text = notes_text
+    session.notes_context = notes_context
     # Per turn too: a host origin's page sent it, or wrote earlier in this
     # conversation (Session.from_host). Then it only reads and advises,
     # whichever page asks now: the host's lines stay in what the model reads.
@@ -2400,6 +2403,7 @@ async def start_background_turn(
     session_id: str | None = None,
     title: str | None = None,
     notes_text: str | None = None,
+    notes_context: str = "",
 ) -> str:
     """Start a new chat for the caller of ``request`` and answer it on the
     server, to the end, or carry on in ``session_id`` when it is a chat the
@@ -2412,7 +2416,8 @@ async def start_background_turn(
     ``on_finished`` is called once the turn has ended, with whether it
     answered. ``title`` names a new chat until its first answer does
     (``_run_chat_turn``). ``notes_text`` is what chat notes read as the
-    person's words: "" when a button speaks for them (``Session.notes_text``)."""
+    person's words: "" when a button speaks for them (``Session.notes_text``),
+    and ``notes_context`` what they were answering (``Session.notes_context``)."""
     caller_person_id = _resolve_caller_person_id(request)
     owner = _stop_owner_key(request, caller_person_id)
     # Claim the slot before the first await: the pre-stream work below takes
@@ -2444,6 +2449,7 @@ async def start_background_turn(
                 background=True,
                 title=title,
                 notes_text=notes_text,
+                notes_context=notes_context,
             )
 
         # A chat with a turn still answering: this one waits its turn inside
