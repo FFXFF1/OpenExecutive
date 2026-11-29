@@ -123,13 +123,29 @@ def _me(request: Request) -> Me:
     return Me(email, person_id, principal)
 
 
-def _out(o: take_on.Offer) -> OfferOut:
+def _names(me: Me) -> tuple[str, ...]:
+    """The reader's own names, so an offer says "you" where it named them."""
+    from openexecutive.people import you
+
+    try:
+        return you.names_for(me.person_id)
+    except Exception:
+        logger.warning("take_on: couldn't read the reader's names", exc_info=True)
+        return ()
+
+
+def _out(o: take_on.Offer, names: tuple[str, ...] = ()) -> OfferOut:
+    """One offer as its reader reads it: their own name in its title, how it
+    went and what was done reads "you" ("I called Quentin for you")."""
+    from openexecutive.people import you
+
     return OfferOut(
-        key=o.key, kind=o.kind, kind_label=take_on.KIND_LABEL.get(o.kind, ""), title=o.title,
+        key=o.key, kind=o.kind, kind_label=take_on.KIND_LABEL.get(o.kind, ""),
+        title=you.title_to_reader(o.title, names),
         source=o.source, source_detail=o.source_detail,
         preview=[PreviewLine(label=a, value=b) for a, b in o.preview],
-        status=o.status, outcome=o.outcome,
-        done=[DoneLine(text=t, link=u) for t, u in o.done],
+        status=o.status, outcome=you.to_reader(o.outcome, names),
+        done=[DoneLine(text=you.title_to_reader(t, names), link=u) for t, u in o.done],
         session_id=o.session_id, decision_id=o.decision_id, changed=o.changed, said=o.said,
     )
 
@@ -316,8 +332,9 @@ async def get_offers(request: Request) -> OffersOut:
     started = take_on_maker.schedule(
         me.email, me.person_id, principal=me.principal, short=short, may_be_due=may_be_due,
     )
+    names = await asyncio.to_thread(_names, me)
     return OffersOut(
-        offers=[_out(o) for o in offers], making=started or take_on_maker.making(me.email), on_its_own=own,
+        offers=[_out(o, names) for o in offers], making=started or take_on_maker.making(me.email), on_its_own=own,
     )
 
 
@@ -520,7 +537,7 @@ async def do_it(key: str, request: Request) -> OfferOut:
     run["session_id"] = session_id
     await asyncio.to_thread(take_on.set_session, me.email, key, session_id)
     offer.status, offer.session_id = "working", session_id
-    return _out(offer)
+    return _out(offer, await asyncio.to_thread(_names, me))
 
 
 SAY_SYSTEM = (
@@ -586,7 +603,7 @@ async def say(key: str, body: SayIn, request: Request) -> OfferOut:
             raise HTTPException(status_code=422, detail="I couldn't turn that into one step. Try saying it another way.")
         new = checked[0]
         if await asyncio.to_thread(take_on.change, me.email, offer, new.title, new.preview, said, kind=new.kind):
-            return _out(await asyncio.to_thread(_find, me, key))
+            return _out(await asyncio.to_thread(_find, me, key), await asyncio.to_thread(_names, me))
     # Started already, here or on another screen while it was being
     # rewritten: the step runs as it was.
     raise HTTPException(status_code=409, detail="I've already started on this one.")
@@ -597,7 +614,7 @@ def undo(key: str, request: Request) -> OfferOut:
     me = _me(request)
     offer = _find(me, key)
     take_on.undo_change(me.email, offer.key)
-    return _out(_find(me, key))
+    return _out(_find(me, key), _names(me))
 
 
 @router.post("/take-on/{key}/hide", status_code=204)

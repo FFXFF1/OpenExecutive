@@ -845,6 +845,22 @@ def test_a_step_that_asked_back_or_failed_can_be_hidden(client: TestClient) -> N
     assert all(x["key"] != f.key for x in client.get("/take-on").json()["offers"])
 
 
+def test_a_step_reads_you_where_it_named_its_reader(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openexecutive.people import you
+
+    monkeypatch.setattr(you, "names_for", lambda pid: ("Rufus", "Rufus Smith") if pid == 1 else ())
+    o = _offer()
+    take_on.put_made(ME, [o])
+    take_on.start(ME, o)
+    take_on.finish(ME, o.key, "asked", outcome="I called Quentin for Rufus about Christmas.",
+                   done=[("Called Rufus", "")])
+    (got,) = [x for x in client.get("/take-on").json()["offers"] if x["key"] == o.key]
+    assert got["outcome"] == "I called Quentin for you about Christmas."
+    assert got["done"][0]["text"] == "Called you"
+
+
 def test_a_doc_written_in_the_chat_is_done() -> None:
     assert route_asked([{"role": "assistant", "content": "Here is your 30-day plan.\n\n1. Week one..."}]) == ""
     assert route_asked([{"role": "assistant", "content": "Want me to send it to **Dana?**"}]) == "Want me to send it to Dana?"
