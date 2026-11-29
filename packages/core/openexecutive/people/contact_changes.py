@@ -471,7 +471,7 @@ def counts_by_day(days: int = 7, db_path: Path | None = None) -> list[tuple[str,
 # --------------------------------------------------------------------------- #
 
 
-def _blocked_value(change: ContactChange) -> str:
+def _kept_out_value(change: ContactChange) -> str:
     """What Undo or Not now blocks of an update: its value, or, for a number
     keyed by that number, nothing more than the key, so the same number
     written another way ("+1 407 555 0112") is blocked too. A role or other
@@ -508,7 +508,7 @@ def undo(change_id: int, db_path: Path | None = None) -> ContactChange:
                 people_store.add_person_detail(
                     change.person_id, change.field, change.old_value, source="contact_keeper",
                 )
-        block(change.email, change.field, _blocked_value(change), db_path=db_path)
+        block(change.email, change.field, _kept_out_value(change), db_path=db_path)
     people_registry.invalidate()
     _decide(change_id, "undone", db_path)
     _audit("contact_change_undone", f"contact change {change_id} undone", change)
@@ -520,7 +520,7 @@ def dismiss(change_id: int, db_path: Path | None = None) -> ContactChange:
     change = get_change(change_id, db_path)
     if change is None or change.status != "suggested":
         raise UndoRefused("no open suggestion")
-    block(change.email, change.field, "" if change.field == "contact" else _blocked_value(change), db_path=db_path)
+    block(change.email, change.field, "" if change.field == "contact" else _kept_out_value(change), db_path=db_path)
     # Someone told with an address and a number: the number is not them again either.
     if change.action == "add" and change.reason == "told" and not change.email.startswith(TEL) and phone_key(
         change.new_value,
