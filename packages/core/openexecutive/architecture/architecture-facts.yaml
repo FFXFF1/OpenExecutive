@@ -4866,7 +4866,25 @@ people:
     archives an add or restores the old value if unchanged since; undo and
     dismiss block (email, field, value) in contact_keeper_blocks so it is
     never proposed again. A chat add (people_tools.handle_upsert_person) is
-    recorded with reason asked so it has an Undo. Routes /contacts/* answer
+    recorded with reason asked so it has an Undo. A call the principal had
+    the Executive make (note_call, for a phone integration to call once the
+    call connects) keeps the number: a new contact (reason called) under the
+    name they called them by (clean_call_name drops "(Olivia's son)" and
+    ", Fabrikam"), with that number as its mobile, or the mobile of the one
+    contact who already goes by that name and has no phone (a suggestion
+    whatever the switch when only the first name matched; a teammate's
+    name changes no one: their record is theirs). Why the number
+    is the key: such a contact has no address, so the change row keeps
+    "tel:" and the number's last ten digits where an address goes, and
+    Undo and Not now block that number. A number anyone on People has
+    (archived too), an archived person of that name, two people of that
+    name, and a teammate's call add nothing.
+    note_told keeps what the principal told the Executive in their own words
+    (reason told; the caller checks the words): a number as a call, an
+    address only for someone new (an address is how mail finds a person, so
+    it is never put on someone already there), and a relation ("son") as the
+    empty or keeper-set role of the one contact of that name.
+    Routes /contacts/* answer
     caller_is_principal only (404 otherwise). /today/activity gives the
     principal one contacts_kept row per day with changes.
     people.contact_notes keeps what the Executive remembers about each

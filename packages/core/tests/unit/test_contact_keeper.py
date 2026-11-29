@@ -392,6 +392,28 @@ def test_a_role_from_an_authenticated_signature_and_its_undo(owner: int, monkeyp
     assert changes.is_blocked("leo@contoso.example", "role", "VP Finance, Contoso")
 
 
+def test_a_role_they_told_me_holds_against_a_signature(owner: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    pid = people_store.upsert_person(full_name="Dana Books", email="dana@books.example", kind="contact")
+    keeper.note_told(owner, "Dana Books", relation="accountant")
+    assert people_store.get_person(pid).role == "Accountant"
+
+    async def role(message: Any, *, model: str | None = None) -> keeper.Signature:
+        return keeper.Signature(role="Partner, Smith CPA")
+
+    monkeypatch.setattr(keeper, "read_signature", role)
+    box = FakeMailbox()
+    box.latest = {
+        "dana@books.example": MailMessage(
+            id="in1", thread_id="t", from_addr="dana@books.example", from_name="Dana Books",
+            text="Thanks\nDana Books\nPartner, Smith CPA", sender_authenticated=True,
+        ),
+    }
+    _run(box)
+    assert people_store.get_person(pid).role == "Accountant"
+    keeper.note_told(owner, "Dana Books", relation="business partner")
+    assert people_store.get_person(pid).role == "Business partner"
+
+
 def test_an_unauthenticated_sender_changes_nothing(owner: int, monkeypatch: pytest.MonkeyPatch) -> None:
     pid = people_store.upsert_person(full_name="Leo", email="leo@contoso.example", kind="contact")
 

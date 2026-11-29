@@ -29,6 +29,10 @@ export function changeReason(change: ContactChange): string {
       return `They emailed you ${times(change.evidence)} lately.`;
     case "asked":
       return "You asked in chat.";
+    case "called":
+      return "You had me call them.";
+    case "told":
+      return change.field === "role" ? "You told me who they are." : "You told me how to reach them.";
     case "from_line":
       return "From their own emails.";
     case "signature":
@@ -48,7 +52,9 @@ export function fieldLabel(field: ContactChange["field"]): string {
 export function changeLine(change: ContactChange): ChangeLine {
   const tag = change.status === "suggested" ? "Suggested" : change.action === "add" ? "Added" : "Updated";
   if (change.action === "add") {
-    return { tag, title: change.full_name, detail: `${change.email}. ${changeReason(change)}` };
+    // Someone known by a number (a call) has no address: the number says who.
+    const how = change.email.startsWith("tel:") ? change.new_value : change.email;
+    return { tag, title: change.full_name, detail: `${how}. ${changeReason(change)}` };
   }
   const what =
     change.field === "role"
