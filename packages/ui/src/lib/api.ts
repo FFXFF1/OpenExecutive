@@ -7186,14 +7186,17 @@ export async function approveDecision(
   return res.json();
 }
 
+/** `keepalive` lets the request finish while the page is closing. */
 export async function rejectDecision(
   id: number,
   reason = "",
+  opts: { keepalive?: boolean } = {},
 ): Promise<DecisionInstance> {
   const res = await fetch(`${API_BASE}/decisions/${id}/reject`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ reason }),
+    keepalive: opts.keepalive,
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
