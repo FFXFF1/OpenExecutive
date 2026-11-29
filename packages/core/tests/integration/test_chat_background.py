@@ -530,5 +530,7 @@ def test_a_new_chat_sent_without_an_id_says_it_is_answering_while_it_runs(
 
     with sqlite3.connect(temp_db) as conn:
         [(session_id,)] = conn.execute("SELECT session_id FROM sessions").fetchall()
-    assert running == [{session_id: 1}]
+    # Only this chat's count: another test's background turn may still be
+    # winding down in the same process.
+    assert [r.get(session_id) for r in running] == [1]
     assert not chat_route.turn_running(session_id)
