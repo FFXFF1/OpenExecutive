@@ -87,6 +87,87 @@ def _check_kind(kind: str, is_principal: bool) -> None:
 # Schema
 # --------------------------------------------------------------------------- #
 
+def _move_told_roles(conn: sqlite3.Connection) -> None:
+    """Once, as the relationship column is added: a relation the principal
+    told before it existed ("JR is my son") was kept as the role. Where the
+    role still says what was told, it moves to the relationship and the role
+    goes back to what it was before the first told relation (cleared when it
+    was empty), and those changes are relabelled so Undo and history follow.
+    Told relations still suggested, and the ones turned down, follow too."""
+    has_changes = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contact_changes'"
+    ).fetchone()
+    if not has_changes:
+        return
+    people_ids = [
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT person_id FROM contact_changes"
+            " WHERE field = 'role' AND reason = 'told' AND status = 'applied' AND person_id IS NOT NULL"
+        )
+    ]
+    for person_id in people_ids:
+        found = conn.execute("SELECT role FROM people WHERE id = ?", (person_id,)).fetchone()
+        if found is None or not found[0]:
+            continue
+        # The told relations that led to today's role, newest first ("Son",
+        # then "Business partner"): back to the first value nobody told.
+        chain: list[tuple[int, str]] = []
+        expect = found[0]
+        for change_id, new_value, old_value, reason in conn.execute(
+            "SELECT id, new_value, old_value, reason FROM contact_changes"
+            " WHERE person_id = ? AND field = 'role' AND status = 'applied' ORDER BY id DESC",
+            (person_id,),
+        ):
+            if reason != "told" or new_value != expect:
+                break
+            chain.append((change_id, old_value or ""))
+            expect = old_value or ""
+        if not chain:
+            continue
+        # The role a told relation replaced (one read from mail) comes back;
+        # the relationship was empty before the first, so its Undo clears it.
+        base = chain[-1][1]
+        if base and conn.execute(
+            "SELECT 1 FROM contact_changes WHERE person_id = ? AND field = 'role' AND new_value = ?"
+            " AND status IN ('undone', 'dismissed')",
+            (person_id, base),
+        ).fetchone():
+            base = ""  # the principal took that role back
+        conn.execute("UPDATE people SET relationship = role, role = ? WHERE id = ?", (base, person_id))
+        conn.executemany(
+            "UPDATE contact_changes SET field = 'relationship' WHERE id = ?", [(cid,) for cid, _ in chain]
+        )
+        conn.execute("UPDATE contact_changes SET old_value = '' WHERE id = ?", (chain[-1][0],))
+    # A told relation still waiting as a suggestion is one, so accepting it
+    # sets the relationship; and one the principal undid or dismissed stays
+    # turned down as a relationship.
+    conn.execute(
+        "UPDATE contact_changes SET field = 'relationship', old_value = ''"
+        " WHERE field = 'role' AND reason = 'told' AND status = 'suggested'"
+    )
+    has_blocks = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contact_keeper_blocks'"
+    ).fetchone()
+    if has_blocks:
+        # Folded as contact_changes.block folds them (casefold, not ASCII).
+        told = {
+            (email, (value or "").strip().casefold())
+            for email, value in conn.execute(
+                "SELECT email, new_value FROM contact_changes"
+                " WHERE reason = 'told' AND field IN ('role', 'relationship')"
+            )
+        }
+        blocks = conn.execute(
+            "SELECT email, value, created_at FROM contact_keeper_blocks WHERE field = 'role'"
+        ).fetchall()
+        conn.executemany(
+            "INSERT OR IGNORE INTO contact_keeper_blocks (email, field, value, created_at)"
+            " VALUES (?, 'relationship', ?, ?)",
+            [(email, value, at) for email, value, at in blocks if (email, value) in told],
+        )
+
+
 def initialize_db(db_path: Path | None = None) -> None:
     """Create People tables idempotently. Call before departments init."""
     with _get_conn(db_path) as conn:
@@ -184,6 +265,17 @@ def initialize_db(db_path: Path | None = None) -> None:
             except sqlite3.OperationalError as exc:
                 if "duplicate column" not in str(exc).lower():
                     raise
+        # Additive migration: company and relationship, apart from the role.
+        for column in ("company", "relationship"):
+            if column not in cols:
+                try:
+                    conn.execute(f"ALTER TABLE people ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column" not in str(exc).lower():
+                        raise
+                else:
+                    if column == "relationship":
+                        _move_told_roles(conn)
         # Additive migration: the chat app each person last talked in.
         for column in ("last_channel", "last_channel_at"):
             if column not in cols:
@@ -300,6 +392,8 @@ def _row_to_person(row: sqlite3.Row, conn: sqlite3.Connection) -> Person:
         id=person_id,
         full_name=row["full_name"],
         role=row["role"],
+        company=_optional(row, "company") or "",
+        relationship=_optional(row, "relationship") or "",
         is_principal=is_principal,
         kind=kind,
         department_slugs=dept_slugs,
@@ -343,6 +437,8 @@ def upsert_person(
     reports_to_person_id: int | None = None,
     kind: PersonKind | None = None,
     person_id: int | None = None,
+    company: str = "",
+    relationship: str = "",
     db_path: Path | None = None,
 ) -> int:
     """Insert or update a Person row. Returns the person_id.
@@ -352,6 +448,9 @@ def upsert_person(
     does not mention kind must never turn a contact into a team member (that
     grants sign-in and inbound access) or the reverse. Raises
     ``PrincipalContactError`` for a principal contact.
+
+    ``company`` and ``relationship`` are written for a new row only: an
+    update leaves them as they are (``update_person`` changes them).
     """
     now = _now()
     dept_json = json.dumps(department_slugs or [])
@@ -399,14 +498,16 @@ def upsert_person(
                      email, slack_user_id, telegram_chat_id, discord_user_id,
                      preferred_channel, kind,
                      response_sla_hours, on_leave_until, reports_to_person_id,
+                     company, relationship,
                      created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     full_name, role, int(is_principal), dept_json,
                     email, slack_user_id, telegram_chat_id, discord_user_id,
                     preferred_channel, new_kind,
                     response_sla_hours, leave_str, reports_to_person_id,
+                    company, relationship,
                     now, now,
                 ),
             )
@@ -1028,6 +1129,8 @@ def update_person(
     *,
     full_name: str | None = None,
     role: str | None = None,
+    company: str | None = None,
+    relationship: str | None = None,
     email: str | None = None,
     slack_user_id: str | None = None,
     telegram_chat_id: str | None = None,
@@ -1058,6 +1161,10 @@ def update_person(
         fields.append(("full_name", full_name))
     if role is not None:
         fields.append(("role", role))
+    if company is not None:
+        fields.append(("company", company))
+    if relationship is not None:
+        fields.append(("relationship", relationship))
     if email is not None:
         fields.append(("email", email))
     if slack_user_id is not None:

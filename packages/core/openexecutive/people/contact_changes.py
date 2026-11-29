@@ -38,7 +38,7 @@ MODES: tuple[str, ...] = ("on", "ask", "off")
 Action = Literal["add", "update"]
 # What a change touched: the whole contact (an add), or one field of it.
 Field = Literal[
-    "contact", "full_name", "role", "email_alias",
+    "contact", "full_name", "role", "relationship", "email_alias",
     # Contact details (``Person.details``), one kind each.
     "phone", "mobile", "website", "linkedin", "social", "address",
 ]
@@ -494,7 +494,9 @@ def undo(change_id: int, db_path: Path | None = None) -> ContactChange:
         if person is not None and person.kind == "contact" and not person.archived:
             people_store.archive_person(change.person_id)
         block(change.email, "contact", db_path=db_path)
-    elif person is not None and (person.kind == "contact" or change.field == "role" or change.field in DETAIL_FIELDS):
+    elif person is not None and (
+        person.kind == "contact" or change.field in ("role", "relationship") or change.field in DETAIL_FIELDS
+    ):
         # A team member's name and addresses are never the keeper's to change.
         if change.field == "email_alias":
             kept = [a for a in person.email_aliases if norm(a) != change.new_value]
@@ -503,6 +505,8 @@ def undo(change_id: int, db_path: Path | None = None) -> ContactChange:
             people_store.update_person(change.person_id, full_name=change.old_value or person.full_name)
         elif change.field == "role" and person.role == change.new_value:
             people_store.update_person(change.person_id, role=change.old_value)
+        elif change.field == "relationship" and person.relationship == change.new_value:
+            people_store.update_person(change.person_id, relationship=change.old_value)
         elif change.field in DETAIL_FIELDS:
             if people_store.remove_person_detail(change.person_id, change.field, change.new_value) and change.old_value:
                 people_store.add_person_detail(

@@ -130,6 +130,21 @@ def test_upsert_updates_existing_person() -> None:
     assert person.role == "VP Marketing"
 
 
+def test_upsert_sets_company_and_relationship_apart_from_the_role() -> None:
+    created = _call(handle_upsert_person, {
+        "full_name": "Dana Books", "role": "CPA", "company": "Books  LLC", "relationship": "Accountant",
+    })
+    pid = created["person_id"]
+    person = people_store.get_person(pid)
+    assert person is not None
+    assert (person.role, person.company, person.relationship) == ("CPA", "Books LLC", "Accountant")
+    # An update that leaves them out keeps them.
+    _call(handle_upsert_person, {"person_id": pid, "full_name": "Dana Books", "role": "Partner"})
+    person = people_store.get_person(pid)
+    assert person is not None
+    assert (person.role, person.company, person.relationship) == ("Partner", "Books LLC", "Accountant")
+
+
 def test_upsert_update_keeps_what_it_leaves_out() -> None:
     """Adding a phone number sends only the name and the phone: the email the
     person signs in with, their role and chat ids stay as they were."""

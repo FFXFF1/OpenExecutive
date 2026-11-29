@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from datetime import date
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -102,6 +102,12 @@ class Person(BaseModel):
     id: int | None = None
     full_name: str
     role: str = ""
+    # Where they work ("Recall.ai"), apart from their role.
+    company: str = ""
+    # Who they are to the principal ("Wife", "Son", "Accountant"), apart
+    # from their role. Told in the principal's own words
+    # (``people.contact_keeper.note_told``) or typed on their card.
+    relationship: str = ""
     is_principal: bool = False
     kind: PersonKind = "team"
     department_slugs: list[str] = Field(default_factory=list)
@@ -132,3 +138,22 @@ class Person(BaseModel):
     archived: bool = False
     created_at: str = ""
     updated_at: str = ""
+
+
+def as_seen_by(people: list[Any], *, viewer_id: int | None, viewer_is_principal: bool) -> list[Any]:
+    """``people`` as one viewer may see them, for every read that hands the
+    roster out (``GET /people``, the MCP roster): a person's phone, website
+    and other details go only to the principal and to that person; who
+    someone is to the principal (``relationship``, their own words) goes to
+    the principal only."""
+    if viewer_is_principal:
+        return list(people)
+    shown: list[Any] = []
+    for p in people:
+        hide: dict[str, Any] = {}
+        if getattr(p, "details", None) and not (viewer_id is not None and p.id == viewer_id):
+            hide["details"] = []
+        if getattr(p, "relationship", ""):
+            hide["relationship"] = ""
+        shown.append(p.model_copy(update=hide) if hide else p)
+    return shown

@@ -571,3 +571,19 @@ def test_a_caller_who_is_no_one_sees_no_names_in_the_departments(roster: dict[st
 
     [dept] = json.loads(asyncio.run(_go()))
     assert dept["lead"] is None and dept["people"] == []
+
+
+@pytest.mark.asyncio
+async def test_people_roster_shows_a_relationship_to_the_principal_only(roster: dict[str, int]) -> None:
+    people_store.update_person(roster["teammate"], relationship="Son")
+    people_registry.invalidate()
+
+    async def ben_as(person_id: int, is_principal: bool) -> dict[str, Any]:
+        with patch.object(
+            mcp_server, "_require_person", AsyncMock(return_value=mcp_server.McpCaller(person_id, is_principal))
+        ):
+            out = json.loads(await mcp_server.people_roster())
+        return next(p for p in out if p["id"] == roster["teammate"])
+
+    assert (await ben_as(roster["principal"], True))["relationship"] == "Son"
+    assert (await ben_as(roster["teammate"], False))["relationship"] == ""

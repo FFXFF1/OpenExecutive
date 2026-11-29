@@ -4,7 +4,9 @@ import {
   addedByLine,
   changeLine,
   contactActivityLines,
+  fieldChange,
   keeperBlocked,
+  personLine,
 } from "../src/lib/contactChanges.ts";
 
 const change = (extra = {}) => ({
@@ -57,8 +59,8 @@ test("someone added from a call reads by their number", () => {
   assert.equal(changeLine(mobile).detail, "Mobile added: +14075550112. You had me call them.");
   const told = change({ email: "q@home.example", full_name: "Quinton", reason: "told" });
   assert.equal(changeLine(told).detail, "q@home.example. You told me how to reach them.");
-  const son = change({ action: "update", field: "role", email: "tel:4075550115", new_value: "Son", reason: "told" });
-  assert.equal(changeLine(son).detail, "Role is now Son. You told me who they are.");
+  const son = change({ action: "update", field: "relationship", email: "tel:4075550115", new_value: "Son", reason: "told" });
+  assert.equal(changeLine(son).detail, "They are your son. You told me who they are.");
 });
 
 test("the switch says what it waits on", () => {
@@ -115,4 +117,22 @@ test("activity lines say only what is known, next meeting first", () => {
   assert.deepEqual(contactActivityLines(note({ last_emailed_at: "2026-10-14", emailed_count: 1 }), day), [
     "You last emailed them 2026-10-14",
   ]);
+});
+
+test("the line under a name puts who they are first, then role and company", () => {
+  assert.equal(personLine({ role: "Head of Marketing", company: "ForeAct Labs" }), "Head of Marketing · ForeAct Labs");
+  assert.equal(personLine({ role: "", relationship: "Wife" }), "Wife");
+  assert.equal(personLine({ role: "CPA", company: "", relationship: "Accountant" }), "Accountant · CPA");
+  assert.equal(personLine({ role: " " }), "");
+});
+
+test("a field's own change is its newest, with how many there were", () => {
+  const first = change({ id: 1, action: "update", field: "role", new_value: "Co-founder", created_at: "2026-11-01T00:00:00Z" });
+  const second = change({ id: 2, action: "update", field: "role", new_value: "Head of Marketing", created_at: "2026-11-22T00:00:00Z" });
+  const undone = change({ id: 3, action: "update", field: "role", new_value: "CEO", status: "undone", created_at: "2026-11-23T00:00:00Z" });
+  const got = fieldChange([first, second, undone], "role");
+  assert.equal(got.latest.id, 2);
+  assert.equal(got.count, 2);
+  assert.equal(fieldChange([first], "relationship"), null);
+  assert.equal(fieldChange([first, second], "role", "Co-founder").latest.id, 1);
 });

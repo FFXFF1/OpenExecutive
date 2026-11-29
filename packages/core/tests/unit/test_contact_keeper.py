@@ -392,10 +392,12 @@ def test_a_role_from_an_authenticated_signature_and_its_undo(owner: int, monkeyp
     assert changes.is_blocked("leo@contoso.example", "role", "VP Finance, Contoso")
 
 
-def test_a_role_they_told_me_holds_against_a_signature(owner: int, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_told_relationship_and_a_signature_role_sit_side_by_side(
+    owner: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     pid = people_store.upsert_person(full_name="Dana Books", email="dana@books.example", kind="contact")
     keeper.note_told(owner, "Dana Books", relation="accountant")
-    assert people_store.get_person(pid).role == "Accountant"
+    assert people_store.get_person(pid).relationship == "Accountant"
 
     async def role(message: Any, *, model: str | None = None) -> keeper.Signature:
         return keeper.Signature(role="Partner, Smith CPA")
@@ -409,9 +411,11 @@ def test_a_role_they_told_me_holds_against_a_signature(owner: int, monkeypatch: 
         ),
     }
     _run(box)
-    assert people_store.get_person(pid).role == "Accountant"
+    person = people_store.get_person(pid)
+    assert (person.role, person.relationship) == ("Partner, Smith CPA", "Accountant")
     keeper.note_told(owner, "Dana Books", relation="business partner")
-    assert people_store.get_person(pid).role == "Business partner"
+    person = people_store.get_person(pid)
+    assert (person.role, person.relationship) == ("Partner, Smith CPA", "Business partner")
 
 
 def test_an_unauthenticated_sender_changes_nothing(owner: int, monkeypatch: pytest.MonkeyPatch) -> None:

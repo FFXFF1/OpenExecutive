@@ -166,7 +166,7 @@ def test_every_matching_email_since_the_watch_was_set_is_its_own_signal(
     before = (set_at - timedelta(hours=2)).isoformat()
     box = _Mailbox([
         gm.MailMessage(id="m1", thread_id="t1", from_addr="noreply@app.example", from_name="App",
-                       subject="New sign up: Dana", received_at=later, text="Dana's phone is 555"),
+                       subject="New sign up: Dana", received_at=later, text="Dana's phone is PHONE-QX7"),
         gm.MailMessage(id="m2", thread_id="t2", from_addr="noreply@app.example", from_name="App",
                        subject="Someone signed up", received_at=later),
         gm.MailMessage(id="m3", thread_id="t3", from_addr="ar@vendor.example", from_name="AR",
@@ -184,7 +184,7 @@ def test_every_matching_email_since_the_watch_was_set_is_its_own_signal(
     assert first.severity_hint == AlertSeverity.HIGH
     assert first.normalized_summary == "App: New sign up: Dana"
     # The email's text never leaves the mailbox.
-    assert first.raw_payload == {} and "555" not in json.dumps(first.model_dump(mode="json"))
+    assert first.raw_payload == {} and "PHONE-QX7" not in json.dumps(first.model_dump(mode="json"))
     # Read from when it was set, the first time.
     assert box.asked == [set_at]
 

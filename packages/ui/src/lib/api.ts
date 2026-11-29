@@ -5296,6 +5296,10 @@ export interface Person {
   id: number;
   full_name: string;
   role: string;
+  // Where they work, apart from the role.
+  company?: string;
+  // Who they are to the owner ("Wife", "Accountant"), apart from the role.
+  relationship?: string;
   is_principal: boolean;
   kind: PersonKind;
   department_slugs: string[];
@@ -5351,7 +5355,7 @@ export interface ContactChange {
   id: number;
   person_id: number | null;
   action: "add" | "update";
-  field: "contact" | "full_name" | "role" | "email_alias" | DetailKind;
+  field: "contact" | "full_name" | "role" | "relationship" | "email_alias" | DetailKind;
   email: string;
   full_name: string;
   old_value: string;
@@ -5530,6 +5534,8 @@ export async function createPerson(body: PersonCreate): Promise<Person> {
 export interface PersonPatch {
   full_name?: string;
   role?: string;
+  company?: string;
+  relationship?: string;
   kind?: PersonKind;
   email?: string | null;
   // The full list; replaces the current one.

@@ -509,6 +509,10 @@ def apply_change(change: changes.ContactChange) -> int | None:
                 if not _set_here(person, "role", told=change.reason == "told"):
                     return None
                 people_store.update_person(person_id, role=change.new_value)
+            elif change.field == "relationship":
+                if not _set_here(person, "relationship", told=True):
+                    return None
+                people_store.update_person(person_id, relationship=change.new_value)
             elif change.field in changes.DETAIL_FIELDS:
                 # A called number (``note_call``), when it is accepted later:
                 # still nobody's, and they still have no phone.
@@ -608,8 +612,8 @@ def note_told(
     (reason ``told``). A number as :func:`_keep_number` keeps it; an address
     only adds a contact under that name when nobody on People has it (it is
     never put on someone already there: their address is how mail finds
-    them). ``relation`` ("son", "wife", "accountant") becomes the role of
-    the one contact of that name while nobody typed one. The caller checks
+    them). ``relation`` ("son", "wife", "accountant") becomes the
+    relationship of the one contact of that name while nobody typed one. The caller checks
     the words are the principal's own. Never raises."""
     try:
         if not _is_principal(asker_id):
@@ -695,8 +699,9 @@ _RELATION = re.compile(r"^[^\W\d_][\w'’\-]*(?: [^\W\d_][\w'’\-]*){0,2}$", re
 
 
 def clean_relation(raw: str | None) -> str:
-    """Who someone is to the principal, as a role ("Son", "Business
-    partner"): one to three words of letters; "" when it is not one."""
+    """Who someone is to the principal, as a relationship ("Son",
+    "Business partner"): one to three words of letters; "" when it is not
+    one."""
     text = " ".join((raw or "").split()).strip(" .,;:")
     text = re.sub(r"(?i)^(?:my|our|the|a|an)\s+", "", text)
     if not text or len(text) > 40 or not _RELATION.match(text) or _ROLE_BANNED.search(text):
@@ -716,30 +721,30 @@ def _reach_key(person: Any) -> str:
 
 
 def _keep_relation(who: str, relation: str) -> None:
-    """``relation`` as the role of the one contact named ``who``, while the
-    role is empty or last set here. Only a suggestion when just the first
-    name matched."""
+    """``relation`` as the relationship of the one contact named ``who``,
+    while it is empty or last set here. Only a suggestion when just the
+    first name matched."""
     from openexecutive.people import store as people_store
 
     mode = changes.get_mode()
     name = clean_call_name(who)
-    role = clean_relation(relation)
-    if mode == "off" or not name or not role:
+    told = clean_relation(relation)
+    if mode == "off" or not name or not told:
         return
     named = _named(name, people_store.list_people(include_contacts=True))
     if len(named) != 1 or named[0].kind != "contact" or named[0].is_principal:
         return
     person = named[0]
     key = _reach_key(person)
-    if not key or (person.role or "") == role or not _set_here(person, "role", told=True):
+    if not key or (person.relationship or "") == told or not _set_here(person, "relationship", told=True):
         return
-    if changes.is_blocked(key, "role", role):
+    if changes.is_blocked(key, "relationship", told):
         return
     if (person.full_name or "").strip().casefold() != name.casefold():
         mode = "ask"
     _propose(
-        mode, RunResult(status="ok"), action="update", field_name="role", reason="told", email=key,
-        full_name=person.full_name, person_id=int(person.id or 0), old=person.role or "", new=role,
+        mode, RunResult(status="ok"), action="update", field_name="relationship", reason="told", email=key,
+        full_name=person.full_name, person_id=int(person.id or 0), old=person.relationship or "", new=told,
     )
 
 

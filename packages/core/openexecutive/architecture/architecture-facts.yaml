@@ -4902,7 +4902,9 @@ people:
     (reason told; the caller checks the words): a number as a call, an
     address only for someone new (an address is how mail finds a person, so
     it is never put on someone already there), and a relation ("son") as the
-    empty or keeper-set role of the one contact of that name.
+    empty or keeper-set relationship (people.relationship, beside role and
+    company) of the one contact of that name; a signature's role never
+    replaces it.
     Routes /contacts/* answer
     caller_is_principal only (404 otherwise). /today/activity gives the
     principal one contacts_kept row per day with changes.
