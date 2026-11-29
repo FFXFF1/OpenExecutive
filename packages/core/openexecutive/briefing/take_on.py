@@ -724,6 +724,7 @@ def _apply(offer: Offer, state: sqlite3.Row | None, now: datetime) -> Offer | No
     offer.done = _done_list(state["done"])
     offer.session_id = state["session_id"]
     offer.decision_id = state["decision_id"]
+    offer.finished_at = state["finished_at"] or ""
     if not status and offer.origin == "made" and seen and now - seen > timedelta(days=KEEP_DAYS):
         return None
     return offer
@@ -927,6 +928,8 @@ def finish(
     decision_id: int | None = None,
     from_card: int | None = None,
     from_run: str | None = None,
+    from_asked: str | None = None,
+    at: str | None = None,
     db_path: Path | None = None,
 ) -> bool:
     """What came of Do it: done (with what it did), on a card for them
@@ -935,7 +938,11 @@ def finish(
     card, so two readers settling the same card write it once. With
     ``from_run`` (the run's ``started_at``), only while that run is still the
     one working, so a run that ran late and was started again can't write
-    over the new one. Returns whether a row changed. Never raises."""
+    over the new one. With ``from_asked`` (the asked run's ``finished_at``),
+    only while that run is still waiting on what it asked back, so what the
+    chat said next settles it once. ``at`` is the finish time to record,
+    else now.
+    Returns whether a row changed. Never raises."""
     where = "WHERE person = ? AND key = ?"
     args: list[Any] = [who(email), key]
     if from_card is not None:
@@ -944,13 +951,16 @@ def finish(
     if from_run is not None:
         where += " AND status = 'working' AND started_at = ?"
         args.append(from_run)
+    if from_asked is not None:
+        where += " AND status = 'asked' AND finished_at = ?"
+        args.append(from_asked)
     try:
         with _connect(db_path) as conn:
             cur = conn.execute(
                 f"UPDATE {STATE_TABLE} SET status = ?, outcome = ?, done = ?, decision_id = ?, finished_at = ? "  # noqa: S608
                 + where,
                 (status, line(outcome, 300), json.dumps([[line(t, 160), _link(u)] for t, u in (done or [])][:4]),
-                 decision_id, _now().isoformat(), *args),
+                 decision_id, at or _now().isoformat(), *args),
             )
             return cur.rowcount > 0
     except (sqlite3.Error, OSError):

@@ -701,6 +701,148 @@ def test_a_run_that_only_asks_back_keeps_the_offer_with_the_question(
     assert client.post(f"/take-on/{o.key}/do").status_code == 202
 
 
+def test_an_asked_back_step_settles_once_its_chat_says_how_it_went(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run that said it started something that reports later (a call
+    placed) reads as asked back. Once its chat says how it went, the step is
+    done and leaves the list, so it never offers to do it again; a new
+    question there keeps it waiting."""
+    from openexecutive.api.routes import chat as chat_route
+    from openexecutive.api.routes import take_on as route
+    from openexecutive.memory import decision_ledger, session_store
+
+    o = _offer("I can call Quentin to get the Christmas arrival times", "followup")
+    take_on.put_made(ME, [o])
+    seen: dict[str, Any] = {}
+    taken: list[str] = []
+
+    async def fake_turn(_request: object, **kw: Any) -> str:
+        seen.update(kw)
+        return "sess-call"
+
+    monkeypatch.setattr(chat_route, "start_background_turn", fake_turn)
+    monkeypatch.setattr(route, "_taken_up", lambda _me, offer: taken.append(offer.key))
+    client.post(f"/take-on/{o.key}/do")
+    monkeypatch.setattr(session_store, "load_messages", lambda _s: [
+        {"role": "assistant", "content": "Calling Quentin now. I'll post what he says here when the call ends."},
+    ])
+    monkeypatch.setattr(decision_ledger, "cards_for_session", lambda _s: {})
+    seen["on_finished"](True)
+    later: list[dict[str, Any]] = []
+    asked_since: list[tuple[str, str]] = []
+
+    def replies(session_id: str, since: str, _db: Any) -> list[dict[str, Any]]:
+        asked_since.append((session_id, since))
+        return [r for r in later if not r.get("at") or r["at"] > since]
+
+    monkeypatch.setattr(session_store, "replies_after", replies)
+    (got,) = client.get("/take-on").json()["offers"]
+    assert got["status"] == "asked"
+    assert asked_since and asked_since[0][0] == "sess-call" and asked_since[0][1]
+    # A new question in the chat keeps it waiting on them.
+    later[:] = [{"content": "He picked up. Should I ask about gifts too?", "actions": []}]
+    (got,) = client.get("/take-on").json()["offers"]
+    assert (got["status"], got["outcome"]) == ("asked", "Should I ask about gifts too?")
+    # In words only, which can't tell "it went" from "it didn't": still
+    # offered, now showing what the chat said, and nothing learned from it.
+    later[:] = [{"content": "Quentin didn't pick up, so I left a voicemail.", "actions": []}]
+    (got,) = client.get("/take-on").json()["offers"]
+    assert (got["status"], got["outcome"]) == ("asked", "Quentin didn't pick up, so I left a voicemail.")
+    assert take_on.finished(ME, datetime.now(UTC) - timedelta(hours=1)) == [] and taken == []
+    assert take_on.recent_titles(ME)["already_done"] == []
+    # Nor is a text still on its way.
+    later[:] = [{"content": "Texting Quentin now.",
+                 "actions": [{"summary": "Text to Quentin on its way", "pending": True}]}]
+    (got,) = client.get("/take-on").json()["offers"]
+    assert (got["status"], got["outcome"]) == ("asked", "Texting Quentin now.") and taken == []
+    # A text it can't say went is not done either.
+    later[:] = [{"content": "I'm not sure the text to Quentin went.",
+                 "actions": [{"summary": "Not sure the text to Quentin went", "unsure": True}]}]
+    (got,) = client.get("/take-on").json()["offers"]
+    assert (got["status"], got["outcome"]) == ("asked", "I'm not sure the text to Quentin went.") and taken == []
+    at = (datetime.now(UTC) + timedelta(seconds=1)).isoformat()
+    later[:] = [{"content": "Quentin didn't pick up, so I left a voicemail.", "actions": [], "at": at}]
+    client.get("/take-on")
+    # The next read starts from that reply, not the clock.
+    asked_since.clear()
+    client.get("/take-on")
+    assert asked_since[-1] == ("sess-call", at)
+    # Read once: the same reply doesn't settle it again.
+    assert client.get("/take-on").json()["offers"][0]["outcome"] == "Quentin didn't pick up, so I left a voicemail."
+    # And it can be hidden from there.
+    assert client.post(f"/take-on/{o.key}/hide", json={"reason": "not_useful"}).status_code == 204
+    later[:] = []
+    # With something done in that chat: done, in Done for you.
+    o2 = take_on.Offer(key=take_on.made_key("I can book the venue tour with Priya"), origin="made", kind="meeting",
+                       title="I can book the venue tour with Priya", source="Your inbox",
+                       preview=[("With", "priya@venue.example"), ("When", "Tuesday 3pm")])
+    take_on.put_made(ME, [o2])
+    assert client.post(f"/take-on/{o2.key}/do").status_code == 202
+    # A run that ends on a text still on its way isn't done yet: it reads as
+    # asked back, and its chat settles it.
+    monkeypatch.setattr(session_store, "load_messages", lambda _s: [
+        {"role": "assistant", "content": "Texting Priya now.",
+         "actions": [{"summary": "Noted the tour"}, {"summary": "Text to Priya on its way", "pending": True}]},
+    ])
+    # Even from a turn cut off after it: never Try again, which would send
+    # it twice.
+    mid: list[str] = []
+
+    def cards_mid_read(_s: str) -> dict[str, str]:
+        # The text confirms while the run's record is being read.
+        mid.append(datetime.now(UTC).isoformat())
+        return {}
+
+    monkeypatch.setattr(decision_ledger, "cards_for_session", cards_mid_read)
+    seen["on_finished"](False)
+    asked_since.clear()
+    assert client.get("/take-on").json()["offers"][0]["status"] == "asked"
+    # Its chat is read on from before that, so the confirmation isn't missed.
+    assert asked_since[-1][0] == "sess-call" and asked_since[-1][1] < mid[0]
+    # Chips before a new question are kept for when it is done.
+    later[:] = [
+        {"content": "I booked it.", "actions": [{"summary": "Booked the tour"}]},
+        {"content": "Want me to tell Priya?", "actions": []},
+    ]
+    assert client.get("/take-on").json()["offers"][0]["outcome"] == "Want me to tell Priya?"
+    # A text on its way, or one that didn't go, isn't done, even after
+    # something was.
+    later[:] = [{"content": "Texting Priya now.", "actions": [{"summary": "Text to Priya on its way", "pending": True}]},
+                {"content": "I'll let you know how it goes.", "actions": []}]
+    assert client.get("/take-on").json()["offers"][0]["status"] == "asked"
+    later[:] = [{"content": "The text to Priya didn't go.", "actions": [{"summary": "Text to Priya", "failed": True}]}]
+    assert client.get("/take-on").json()["offers"][0]["outcome"] == "The text to Priya didn't go."
+    # Words alone don't close it: they can't say nothing is still on its way.
+    later[:] = [{"content": "OK, I won't tell her. The tour stays booked.", "actions": []}]
+    assert client.get("/take-on").json()["offers"][0]["outcome"] == "OK, I won't tell her."
+    # The text going does.
+    later[:] = [{"content": "I texted Priya after all.", "actions": [{"summary": "Texted Priya"}]}]
+    assert client.get("/take-on").json()["offers"] == []
+    [done] = take_on.finished(ME, datetime.now(UTC) - timedelta(hours=1))
+    assert done.key == o2.key
+    assert done.outcome == "I texted Priya after all."
+    assert done.done == [("Noted the tour", ""), ("Booked the tour", ""), ("Texted Priya", "")]
+    # A chip in that chat says something was done, not that it was this
+    # offer's step: its source isn't told.
+    assert taken == []
+
+
+def test_a_step_that_asked_back_or_failed_can_be_hidden(client: TestClient) -> None:
+    o = _offer()
+    take_on.put_made(ME, [o])
+    take_on.start(ME, o)
+    take_on.finish(ME, o.key, "asked", outcome="Which Dana?")
+    assert client.post(f"/take-on/{o.key}/hide", json={"reason": "already_done"}).status_code == 204
+    assert client.get("/take-on").json()["offers"] == []
+    f = _apart(1)
+    take_on.put_made(ME, [f])
+    take_on.start(ME, f)
+    take_on.finish(ME, f.key, "failed", outcome="It stopped.")
+    assert client.post(f"/take-on/{f.key}/hide", json={"reason": "not_useful"}).status_code == 204
+    assert all(x["key"] != f.key for x in client.get("/take-on").json()["offers"])
+
+
 def test_a_doc_written_in_the_chat_is_done() -> None:
     assert route_asked([{"role": "assistant", "content": "Here is your 30-day plan.\n\n1. Week one..."}]) == ""
     assert route_asked([{"role": "assistant", "content": "Want me to send it to **Dana?**"}]) == "Want me to send it to Dana?"

@@ -5,8 +5,8 @@
 // take next, with where it came from and exactly what it touches. Do it runs
 // the step as you right here: Working, then it leaves the list for Done for
 // you, or the same card turns into Approve / Skip when your Approvals say it
-// waits. Or tell me changes the offer in your words first. Hide asks why, and
-// the list learns from it.
+// waits. Or tell me changes the offer in your words first. Hide (also on a
+// step that asked back or failed) asks why, and the list learns from it.
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -111,6 +111,36 @@ export function OfferCard({
       onGone(offer.key);
     });
 
+  // Hide, on every card that isn't under way or waiting on a card of its
+  // own (that one has Skip): a step that asked back or failed can go too.
+  const hideButton = (
+    <button
+      type="button"
+      disabled={busy !== null}
+      onClick={() => setHiding((v) => !v)}
+      aria-expanded={hiding}
+      className="ml-auto text-sm text-fg-muted hover:text-fg"
+    >
+      Hide
+    </button>
+  );
+  const hideReasons = hiding && (
+    <div className="flex flex-wrap items-center gap-2 text-sm" role="group" aria-label="Why hide it?">
+      <span className="text-fg-muted">Why?</span>
+      {HIDE_REASONS.map((r) => (
+        <button
+          key={r.reason}
+          type="button"
+          disabled={busy !== null}
+          onClick={() => void hide(r.reason)}
+          className={buttonClass("secondary", "sm")}
+        >
+          {r.label}
+        </button>
+      ))}
+    </div>
+  );
+
   const seeHow =
     offer.session_id && onOpenChat ? (
       <button type="button" onClick={() => onOpenChat(offer.session_id as string)} className={buttonClass("ghost", "sm")}>
@@ -165,7 +195,7 @@ export function OfferCard({
       {offer.status === "asked" && (
         <div className="mt-2 space-y-2" role="status">
           <p className="text-sm text-fg">{offer.outcome || "I have a question before I start."}</p>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {offer.session_id && onOpenChat && (
               <button type="button" onClick={() => onOpenChat(offer.session_id as string)} className={buttonClass("primary", "sm")}>
                 Answer in chat
@@ -174,19 +204,23 @@ export function OfferCard({
             <button type="button" disabled={busy !== null} onClick={() => void doIt()} className={buttonClass("secondary", "sm")}>
               {busy === "do" ? "Starting…" : "Start again"}
             </button>
+            {hideButton}
           </div>
+          {hideReasons}
         </div>
       )}
 
       {offer.status === "failed" && (
         <div className="mt-2 space-y-2" role="status">
           <p className="text-sm text-rose-700 dark:text-rose-300">{offer.outcome || "It didn't finish."}</p>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button type="button" disabled={busy !== null} onClick={() => void doIt()} className={buttonClass("primary", "sm")}>
               {busy === "do" ? "Starting…" : "Try again"}
             </button>
             {seeHow}
+            {hideButton}
           </div>
+          {hideReasons}
         </div>
       )}
 
@@ -201,32 +235,9 @@ export function OfferCard({
                 Undo change
               </button>
             )}
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() => setHiding((v) => !v)}
-              aria-expanded={hiding}
-              className="ml-auto text-sm text-fg-muted hover:text-fg"
-            >
-              Hide
-            </button>
+            {hideButton}
           </div>
-          {hiding && (
-            <div className="flex flex-wrap items-center gap-2 text-sm" role="group" aria-label="Why hide it?">
-              <span className="text-fg-muted">Why?</span>
-              {HIDE_REASONS.map((r) => (
-                <button
-                  key={r.reason}
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={() => void hide(r.reason)}
-                  className={buttonClass("secondary", "sm")}
-                >
-                  {r.label}
-                </button>
-              ))}
-            </div>
-          )}
+          {hideReasons}
           <SayBox id={`take-on-${offer.key}`} disabled={busy !== null} say={say} />
         </>
       )}
