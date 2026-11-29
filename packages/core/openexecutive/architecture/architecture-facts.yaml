@@ -3150,7 +3150,10 @@ memory:
       (delegation.settings.private_conversation), so Act as me and
       recall_history may be offered there. Never another person's words, never the reply,
       never a turn that touched the speaker's mailbox.
-    - Paced: messages under MIN_CHARS (40) are skipped and each person gets at
+    - Paced: messages under MIN_CHARS (12) are skipped, so are questions under
+      SHORT_CHARS (40) and so are short thanks or yes replies with no figure and
+      the browser card's own go-ahead (history_chat.worth_a_pass, APP_SAYS,
+      checked against the UI constant by a test), and each person gets at
       most MAX_PASSES_PER_DAY (40) passes a day, counted in the company DB
       (history_chat_passes, history.take_pass) so the cap holds across
       workers and restarts. CHAT_PROMPT says requests to the assistant, questions and
@@ -3163,6 +3166,17 @@ memory:
       summary naming the assistant, an asked note whose quote opens with a
       request verb or "can you", a summary with he/him or she/her both,
       which reads two ways). Rufus saw such a note, garbled, on 2026-11-28.
+      A fact stated while asking is still a note ("his number is ..., his
+      name is Sam" is shared): CHAT_PROMPT says so.
+    - A button that starts a turn for the person speaks for them, so it says
+      what of it is their words (Session.notes_text, passed through
+      chat.start_background_turn): Do it (take_on) and Approve (alerts) pass
+      "", so nothing of the app's message or the Executive's offer is noted;
+      an answered card passes the answer alone, never the card's question.
+      A /chat or /chat/background request with memory_text (a briefing
+      hand-off seeds the Executive's own card) passes "" too (chat._app_seeded).
+      It only narrows: when the caller passed "" (host page, mailbox turn,
+      replay) nothing is noted, whatever notes_text says.
     - What came back is kept instead: memory.history_heard.note_heard writes
       one note, kind heard, from what the other side said (the words of a
       text that answers one a chat asked for, until one answer is kept (history.heard_since), texts.errand_sent and
@@ -5863,9 +5877,11 @@ chat:
     excluded) or the reply, and the lesson deny patterns and non-Latin check
     refuse links, handles, markup, instruction and approval talk. Withheld
     from unattended, private-to-principal and MCP-client turns; private
-    dispatch row. The tool description asks for only lasting numbers about
-    the business (its own prices, plans, targets, terms, a customer's or deal's
-    numbers, ids it was issued); shopping and web-search lookups and live
+    dispatch row. The tool description asks for only lasting numbers they
+    will need again: about the business (its own prices, plans, targets, terms,
+    a customer's or deal's numbers, ids it was issued) or, with life personal,
+    their own life (their own plan, account, loan or statement); one-off
+    shopping and web-search lookups and live
     counts it would look up again (sign-ups, a waitlist, open issues, stars)
     are left out, since they filled the list with noise. Same subject (stem
     key) replaces, and so does the same value under another name for it
@@ -5879,6 +5895,13 @@ chat:
     or from_host. A mail turn's figures are marked private and stay theirs.
     GET / DELETE /memories/worked-out (api/routes/worked_out.py), the
     caller's own only.
+    Work and Personal: each figure has a life column (work, the default, or
+    personal), added in place on an older table. keep_figure takes life, and
+    a lasting number from the person's own life (their own plan, household,
+    health, family or travel) is kept as personal rather than dropped; one-off
+    lookups still keep nothing. The Memories page shows the two as sections
+    (lib/figureSections.ts) and PATCH takes life to move one. Rufus asked on
+    2026-11-29 that personal figures get their own section, not be deleted.
     Never the app's own status: what the Executive tracks itself (follow-ups
     people owe, reminders, watchlist, goals, roster) changes hourly and is
     always read live, so a count of it is no figure about the person. Tools

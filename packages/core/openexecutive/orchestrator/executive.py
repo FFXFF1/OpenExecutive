@@ -1794,7 +1794,10 @@ class Executive:
             # A turn that touched their mailbox notes their own words too:
             # notes are theirs alone (memory.history), and own_text is what
             # they typed, never the mail or the draft.
-            schedule_chat_notes(speaker_text or mail_words, session=session, person_id=person_id)
+            schedule_chat_notes(
+                speaker_text or mail_words, session=session, person_id=person_id,
+                added=inbox.taken_texts() if inbox is not None else (),
+            )
 
             # Kept for the conversation review once the chat goes quiet
             # (memory.chat_review): a verified speaker's own words, the reply
@@ -2391,7 +2394,10 @@ class Executive:
             # Always in the loop — see stream_chat.
             from openexecutive.memory.history_chat import schedule_chat_notes
 
-            schedule_chat_notes(speaker_text or mail_words, session=session, person_id=person_id)
+            schedule_chat_notes(
+                speaker_text or mail_words, session=session, person_id=person_id,
+                added=inbox.taken_texts() if inbox is not None else (),
+            )
 
             # Conversation review — see stream_chat.
             from openexecutive.memory.chat_review import record_turn

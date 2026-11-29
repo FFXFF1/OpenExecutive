@@ -7990,6 +7990,8 @@ export interface WorkedOutFigure {
   as_of: string | null;
   private: boolean;
   created_at: string;
+  /** Which part of their life it is from: a section on the Memories page. */
+  life?: "work" | "personal";
 }
 
 /** The caller's figures, newest first; null for someone with none to keep
@@ -8003,7 +8005,7 @@ export async function listWorkedOut(): Promise<WorkedOutFigure[] | null> {
 
 export async function editWorkedOut(
   id: number,
-  patch: { subject?: string; figure?: string; source?: string },
+  patch: { subject?: string; figure?: string; source?: string; life?: "work" | "personal" },
 ): Promise<WorkedOutFigure> {
   const res = await fetch(`${API_BASE}/memories/worked-out/${id}`, {
     method: "PATCH",

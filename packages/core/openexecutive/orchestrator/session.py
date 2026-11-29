@@ -276,6 +276,11 @@ class Session:
     # are skipped: nothing a replay does reaches anyone or is kept.
     replay: bool = False
     replay_calls: list[dict[str, Any]] = field(default_factory=list)
+    # What chat notes (``memory.history_chat``) read as the person's own words
+    # this turn, in place of their message. A button the app speaks for (Do
+    # it, Approve) sets "": its message is the app's, never something they
+    # said. An answered card sets their answer alone. None: their message.
+    notes_text: str | None = None
 
     def add_user_message(self, content: str) -> None:
         self.conversation_history.append({"role": "user", "content": content})

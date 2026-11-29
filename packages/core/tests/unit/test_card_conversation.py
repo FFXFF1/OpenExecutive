@@ -68,11 +68,12 @@ class _Turns:
     async def __call__(
         self, request: Any, *, message: str, memory_text: str | None = None,
         on_finished: Callable[[bool], None] | None = None, session_id: str | None = None,
-        title: str | None = None,
+        title: str | None = None, notes_text: str | None = None,
     ) -> str:
         sid = session_id or f"session-{len(self.calls) + 1}"
         self.chats.add(sid)
-        self.calls.append({"message": message, "session_id": session_id, "sid": sid, "done": on_finished, "title": title})
+        self.calls.append({"message": message, "session_id": session_id, "sid": sid, "done": on_finished, "title": title,
+                           "notes_text": notes_text})
         return sid
 
     def answer(self, db: Path, text: str, index: int = -1) -> None:
@@ -242,6 +243,8 @@ def test_talk_carries_on_in_the_cards_own_chat(
     # The card goes in once, with the chat's name; a later line is just the line.
     assert "<card>" in turns.calls[0]["message"] and turns.calls[0]["title"]
     assert "<card>" not in turns.calls[1]["message"] and "is 16GB bad?" in turns.calls[1]["message"]
+    # Their notes read the line they typed, never the card's headline.
+    assert [c["notes_text"] for c in turns.calls] == ["send me the link", "is 16GB bad?"]
 
 
 def test_a_question_on_a_plan_card_leaves_its_plan(

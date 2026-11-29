@@ -542,6 +542,8 @@ async def _approve(
                 _MEMORY_APPROVE_WITH_EDITS if body.edited_body is not None else _MEMORY_APPROVE,
                 alert.headline,
             ),
+            # A tap on Approve: the card is the Executive's words, not theirs.
+            notes_text="",
             on_finished=_turn_finished,
         )
     except HTTPException as exc:
@@ -659,6 +661,8 @@ async def _answer(alert_id: int, answer_text: str, request: Request) -> approval
             request,
             message=_answered_turn_message(alert, answer),
             memory_text=_memory_line(_MEMORY_ANSWERED, f"{alert.question or alert.headline} {answer}"),
+            # Only their answer is their words; the card's question isn't.
+            notes_text=answer,
             on_finished=_turn_finished,
         )
     except HTTPException as exc:
@@ -1151,6 +1155,8 @@ async def _talk(alert: Alert, line: str, request: Request, person: int | None, *
             request, message=message, session_id=session,
             title=card_talk.talk_title(alert) if session is None else None,
             memory_text=_memory_line("I asked about your card", alert.headline),
+            # Their notes read the line they typed, never the card's headline.
+            notes_text=line,
             on_finished=_finished,
         )
     except HTTPException:

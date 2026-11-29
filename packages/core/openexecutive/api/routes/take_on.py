@@ -498,6 +498,8 @@ async def do_it(key: str, request: Request) -> OfferOut:
     try:
         session_id = await start_background_turn(
             request, message=take_on.DO_PREFIX + take_on.ask_text(offer), memory_text=offer.title, on_finished=_finished,
+            # The offer is the Executive's words: nothing in it is noted as theirs.
+            notes_text="",
             title=take_on.chat_title(offer),
         )
     except HTTPException as exc:

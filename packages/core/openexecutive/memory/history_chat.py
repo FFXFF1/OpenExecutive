@@ -8,7 +8,10 @@ no quoted backstory an adapter added, nothing when an attachment came with
 it) and writes at most three short dated notes of what they committed to,
 decided, declined, answered or shared. An errand they hand the Executive
 ("call JR and ask if he's home for dinner") is not a note (``errand_note``):
-what comes back from it is (``memory.history_heard``). Never what the Executive said, never
+what comes back from it is (``memory.history_heard``). A fact they state
+while asking is ("his number is 407-555-0100, his name is Sam"). A
+button the app speaks for (Do it, Approve) is never their words
+(``Session.notes_text``). Never what the Executive said, never
 anyone else's message: every channel calls the Executive with the one
 speaker's message, and what other people say to each other is never read.
 
@@ -23,7 +26,8 @@ private to the person, and are read back only where nobody else can see them
 The pass uses the same checks as notes from email (``history_notes.check_note``):
 the quote is found word for word in what they typed, the summary adds no
 figure, name or date word they didn't, no link or address. It is paced: a
-message shorter than ``MIN_CHARS`` is skipped, and each person gets at most
+message shorter than ``MIN_CHARS`` is skipped, and so is a short question
+(under ``SHORT_CHARS``, ending in "?"), and each person gets at most
 ``MAX_PASSES_PER_DAY`` passes a day, counted in the company DB.
 
 ``schedule_chat_notes`` is the one entry point. It never raises and logs
@@ -34,7 +38,9 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import re
 import threading
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -42,8 +48,33 @@ from openexecutive.memory.history import SOURCE_CHAT_MESSAGE, NewNote
 
 logger = logging.getLogger(__name__)
 
-MIN_CHARS = 40
+# Short enough to keep "Our EIN is 43-2598724"; a short question is never a
+# note, so it takes no pass.
+MIN_CHARS = 12
+SHORT_CHARS = 40
 MAX_PASSES_PER_DAY = 40
+# How a short reply that holds nothing to keep starts: thanks, a yes or no,
+# a go-ahead. Without a figure in it, it takes no pass.
+_ACK_WORDS = frozenset({
+    "ok", "okay", "k", "thanks", "thank", "thx", "ty", "great", "yes", "yeah", "yep", "yup", "no", "nope",
+    "sure", "cool", "nice", "perfect", "sounds", "got", "good", "awesome", "lol", "haha", "hi", "hello", "hey",
+    "done", "please", "try", "go", "do", "omg", "wow", "right", "fine", "agreed", "love",
+    # Filler that comes with them: "thanks so much", "yes, do that".
+    "so", "much", "you", "that", "this", "it", "all", "very", "for", "now", "again", "then", "me", "a",
+    "lot", "too", "just", "well", "will", "works", "with", "ahead", "the", "one",
+})
+# A question that opens with a question word or an auxiliary only asks.
+_ASKS = re.compile(
+    r"(?:what|what's|whats|who|who's|whom|whose|when|where|where's|why|how|which|"
+    r"can|could|would|will|should|shall|is|are|was|were|do|does|did|have|has|had|"
+    r"may|might|am|any)\b"
+)
+_WORD = re.compile(r"[a-z']+")
+_DIGIT = re.compile(r"\d")
+# What the web chat's own buttons send in the person's place (the browser
+# card's go-ahead, ui BrowserExtensionCard.BROWSER_GO_AHEAD): the app's
+# words, never theirs.
+APP_SAYS = frozenset({"go ahead, my browser is connected now."})
 MAX_MESSAGE_CHARS = 4000
 
 CHAT_PROMPT = """You keep a person's record of what they said. \
@@ -54,11 +85,16 @@ declined, answered (a fact or answer they gave), asked someone else for \
 themselves, or shared, as they state it. Most messages need no note at all.
 
 Never a note:
-- anything they ask the assistant to do, even when it reaches someone else: \
-"call JR and ask if he's home for dinner", "text Casey it's a test", "email \
-Dana for the deck", "remind me…", "draft…", "look up…". That is an errand; \
-what came of it is kept elsewhere.
+- the errand itself: anything they ask the assistant to do, even when it \
+reaches someone else: "call JR and ask if he's home for dinner", "text Casey \
+it's a test", "email Dana for the deck", "remind me…", "draft…", "look \
+up…". What came of it is kept elsewhere.
 - questions, greetings, thanks or small talk.
+
+A fact they state while asking for an errand is still theirs, and is a \
+note: a number, an address, who someone is, a date, a preference. In "Call \
+him, his number is 407-555-0100 and his name is Sam", the call is not a \
+note, and "Said Sam's phone number is 407-555-0100." (shared) is.
 
 Each note:
 - kind: promised (they will do something), agreed (they agreed or decided \
@@ -207,6 +243,29 @@ def errand_note(note: NewNote) -> bool:
     return _two_ways([w for w in words if w])
 
 
+def worth_a_pass(words: str) -> bool:
+    """Whether a message may hold a note, so is worth one of the day's
+    passes: at least ``MIN_CHARS``, never text the app's own button sent
+    (``APP_SAYS``), and a short one (under ``SHORT_CHARS``) neither a
+    question without a figure ("what's the EIN?") nor, without a figure, only thanks, a yes
+    and filler ("Thanks so much!", "ok sounds good")."""
+    text = words.strip()
+    if len(text) < MIN_CHARS or " ".join(text.casefold().split()) in APP_SAYS:
+        return False
+    if len(text) >= SHORT_CHARS:
+        return True
+    if text.endswith("?") and not _DIGIT.search(text) and "," not in text and _ASKS.match(text.casefold()):
+        # "what's the EIN?" is skipped; "Our EIN is 43-2598724, right?" and
+        # a clause before the ask ("Will is my cofounder, can you add him?")
+        # are read.
+        return False
+    # Only when every word is thanks, a yes or filler: "No, we're dropping
+    # Acme." is a decision and is read.
+    said = _WORD.findall(text.casefold())
+    # No Latin word at all ("Наш ИНН сменился") is never thanks: it is read.
+    return bool(_DIGIT.search(text)) or not said or not all(w in _ACK_WORDS for w in said)
+
+
 async def _call_model(model: str, turn: str) -> dict[str, Any]:
     from openexecutive.memory.history_notes import record
 
@@ -285,11 +344,15 @@ async def note_chat_message(
     return ids
 
 
-def schedule_chat_notes(speaker_text: str, *, session: Any, person_id: int | None) -> None:
+def schedule_chat_notes(
+    speaker_text: str, *, session: Any, person_id: int | None, added: Sequence[str] = (),
+) -> None:
     """Fire-and-forget :func:`note_chat_message` for this turn's message,
     when its speaker is verified, may keep notes and the message is long
     enough. Who spoke and where are read now, while the turn's session still
-    says so; the switch and the cap inside the task. Never raises."""
+    says so; the switch and the cap inside the task. ``added`` is what they
+    typed while the turn ran (turn_inbox), already inside ``speaker_text``.
+    Never raises."""
     try:
         if person_id is None or session is None:
             return
@@ -298,8 +361,21 @@ def schedule_chat_notes(speaker_text: str, *, session: Any, person_id: int | Non
             return
         from openexecutive.delegation.settings import own_words
 
-        words = own_words(speaker_text or "")
-        if words is None or len(words.strip()) < MIN_CHARS:
+        # Nothing the turn says is theirs (a host page, a mailbox turn, a
+        # replay): a button's own words can't change that.
+        if not (speaker_text or "").strip():
+            return
+        # A button the app speaks for says what of its turn is their words
+        # (Session.notes_text): "" for Do it or Approve, an answer alone.
+        # It only narrows what is read, never widens it, and replaces only
+        # the opening message: what they typed while it ran is still theirs.
+        override = getattr(session, "notes_text", None)
+        if isinstance(override, str):
+            said = "\n\n".join(t for t in (override, *added) if t.strip())
+        else:
+            said = speaker_text or ""
+        words = own_words(said)
+        if words is None or not worth_a_pass(words):
             return
         channel = chat_channel(session)
         conversation_ref = str(getattr(session, "session_id", "") or "")

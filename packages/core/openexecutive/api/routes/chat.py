@@ -1191,6 +1191,7 @@ async def _run_chat_turn(
     approve_card: int | None = None,
     approve_input: dict[str, Any] | None = None,
     title: str | None = None,
+    notes_text: str | None = None,
 ) -> StreamingResponse:
     """Shared streaming-chat handler for both the JSON and multipart routes.
 
@@ -1207,7 +1208,8 @@ async def _run_chat_turn(
     what happened, so the Executive carries on with the ask. `title` is
     what a new chat is called until its first answer names it, in place of
     the start of `message` (a message written for the Executive, not for
-    the chat list).
+    the chat list). `notes_text` is what chat notes read as the person's own
+    words in place of theirs (`Session.notes_text`).
     """
     from openexecutive.config import get_settings
     from openexecutive.knowledge.retriever import chat_builtin_results, retrieve
@@ -1386,6 +1388,8 @@ async def _run_chat_turn(
     # proxy stamps x-caller-email from it). A header-less request resolves to
     # the principal but is no sign-in, so it never gets Act as me.
     session.web_caller_signed_in = api_caller.signed_in(request)
+    # Per turn: a button's turn says what of it, if anything, is their words.
+    session.notes_text = notes_text
     # Per turn too: a host origin's page sent it, or wrote earlier in this
     # conversation (Session.from_host). Then it only reads and advises,
     # whichever page asks now: the host's lines stay in what the model reads.
@@ -2296,7 +2300,16 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
         memory_text=body.memory_text,
         approve_card=body.approve_card,
         approve_input=body.approve_input,
+        notes_text=_app_seeded(body.memory_text),
     )
+
+
+def _app_seeded(memory_text: str | None) -> str | None:
+    """A request that carries ``memory_text`` sent a message the app wrote
+    (a briefing hand-off seeds it with the Executive's own card), and its
+    memory line quotes that card too: chat notes keep nothing of it
+    (``Session.notes_text``). None, the person's own message, otherwise."""
+    return "" if memory_text is not None else None
 
 
 # Background turns (POST /chat/background): how many each caller has running,
@@ -2386,6 +2399,7 @@ async def start_background_turn(
     on_finished: Callable[[bool], None] | None = None,
     session_id: str | None = None,
     title: str | None = None,
+    notes_text: str | None = None,
 ) -> str:
     """Start a new chat for the caller of ``request`` and answer it on the
     server, to the end, or carry on in ``session_id`` when it is a chat the
@@ -2397,7 +2411,8 @@ async def start_background_turn(
     and anything it is turned down for once it gets the chat is logged.
     ``on_finished`` is called once the turn has ended, with whether it
     answered. ``title`` names a new chat until its first answer does
-    (``_run_chat_turn``)."""
+    (``_run_chat_turn``). ``notes_text`` is what chat notes read as the
+    person's words: "" when a button speaks for them (``Session.notes_text``)."""
     caller_person_id = _resolve_caller_person_id(request)
     owner = _stop_owner_key(request, caller_person_id)
     # Claim the slot before the first await: the pre-stream work below takes
@@ -2428,6 +2443,7 @@ async def start_background_turn(
                 memory_text=memory_text,
                 background=True,
                 title=title,
+                notes_text=notes_text,
             )
 
         # A chat with a turn still answering: this one waits its turn inside
@@ -2485,6 +2501,7 @@ async def chat_background(body: BackgroundChatRequest, request: Request) -> Back
     """
     session_id = await start_background_turn(
         request, message=body.message, memory_text=body.memory_text, session_id=body.session_id,
+        notes_text=_app_seeded(body.memory_text),
     )
     return BackgroundChatResponse(session_id=session_id)
 

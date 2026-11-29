@@ -1,7 +1,8 @@
 """``keep_figure``: the Executive keeps a figure it worked out for the person.
 
 The Executive decides, during the turn, which of the numbers it worked out
-are lasting knowledge about the company, the way it decides everything else
+are lasting knowledge about the company (or, marked ``life`` personal, about
+the person's own life), the way it decides everything else
 in the turn: it knows what was asked, what the company does and what it read.
 The tool only notes the figure. Once the reply is written,
 ``memory.worked_out.keep_turn_figures`` checks each noted figure against the
@@ -28,12 +29,14 @@ KEEP_FIGURE_TOOL: dict[str, Any] = {
     "description": (
         "Keep a figure you worked out for this person from what you read this "
         "turn, so a later conversation can start from it. Only lasting knowledge "
-        "about their company that they will need again: its totals, balances and "
+        "they will need again. About their company: its totals, balances and "
         "rates, prices and plans, targets and budgets, deal or contract terms, a "
         "customer's, supplier's or project's numbers, a date it committed to, an "
-        "identifier it was issued. Judge by what they asked and what the company "
-        "does; most turns keep nothing. Never for a personal errand or one-off "
-        "lookup (their own shopping or orders, a price check, trivia), a live "
+        "identifier it was issued. About their own life, with life 'personal': "
+        "their own plan, account, loan or statement, a household, health, family "
+        "or travel figure. Judge by what they asked and what the company "
+        "does; most turns keep nothing. Never for a one-off errand or "
+        "lookup (a shopping order, a price check, trivia), a live "
         "count you would look up again (sign-ups, a waitlist, open issues, "
         "followers), the status of your own follow-ups, tasks or approvals, a "
         "number repeated from today's brief or from figures you worked out "
@@ -66,6 +69,11 @@ KEEP_FIGURE_TOOL: dict[str, Any] = {
                 "type": "string",
                 "description": "YYYY-MM-DD the source is dated, when it says.",
             },
+            "life": {
+                "type": "string",
+                "enum": ["work", "personal"],
+                "description": "personal when it is from their own life, not the company. Leave it out otherwise.",
+            },
         },
         "required": ["subject", "figure", "source"],
     },
@@ -89,7 +97,8 @@ def _keep_figure(tool_input: dict[str, Any]) -> str:
         )})
     return json.dumps({
         "status": "noted",
-        "figure": {"subject": fig.subject, "figure": fig.figure, "source": fig.source, "as_of": fig.as_of},
+        "figure": {"subject": fig.subject, "figure": fig.figure, "source": fig.source, "as_of": fig.as_of,
+                   "life": fig.life},
         "message": "Noted. It is kept once your reply states this figure.",
     })
 

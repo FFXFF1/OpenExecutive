@@ -96,6 +96,9 @@ def test_chat_forwards_memory_text(
     _ = resp.text
     assert captured[entry]["memory_text"] == LINE
     assert captured[entry]["user_message"] == SEED
+    # The seed and its memory line quote the Executive's own card: chat
+    # notes keep nothing of them (history_chat reads Session.notes_text).
+    assert captured[entry]["session"].notes_text == ""
 
 
 def test_chat_without_memory_text_forwards_none(
@@ -105,6 +108,7 @@ def test_chat_without_memory_text_forwards_none(
     assert resp.status_code == 200
     _ = resp.text
     assert captured["stream_chat"]["memory_text"] is None
+    assert captured["stream_chat"]["session"].notes_text is None
 
 
 @pytest.mark.parametrize("bad", ["", "x" * 2001])

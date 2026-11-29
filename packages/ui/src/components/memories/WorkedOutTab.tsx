@@ -4,13 +4,15 @@ import { useEffect, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import { editWorkedOut, forgetWorkedOut, listWorkedOut, type WorkedOutFigure } from "@/lib/api";
+import { figureSections, lifeOf, moveLabel } from "@/lib/figureSections";
 import { EmptyState, formatDate } from "./shared";
 import { PageSpinner } from "@/components/ui/Spinner";
 
 // Memory → What it worked out: the figures the Executive worked out for the
 // signed-in person (memory.worked_out), each with where it came from and
-// when. Theirs alone; each can be corrected or removed. Removing asks on the
-// row itself, not in a browser dialog.
+// when. Theirs alone; each can be corrected, moved between Work and
+// Personal, or removed. Removing asks on the row itself, not in a browser
+// dialog.
 
 const NOTHING_YET =
   "Nothing worked out yet. When it reads a document and answers with a figure, it keeps the figure here with where it came from.";
@@ -51,15 +53,26 @@ export default function WorkedOutTab() {
   }
   if (figures.length === 0) return <EmptyState message={NOTHING_YET} />;
 
+  const sections = figureSections(figures);
   return (
-    <div className="divide-y divide-line">
-      {figures.map((f) => (
-        <FigureRow
-          key={f.id}
-          figure={f}
-          onChanged={(next) => setFigures((rows) => (rows ?? []).map((r) => (r.id === next.id ? next : r)))}
-          onRemoved={() => setFigures((rows) => (rows ?? []).filter((r) => r.id !== f.id))}
-        />
+    <div className="space-y-6">
+      {sections.map((section) => (
+        <section key={section.life}>
+          {/* Headings only once there are two parts of life to tell apart. */}
+          {sections.length > 1 || section.life === "personal" ? (
+            <h3 className="text-sm font-semibold text-fg-muted uppercase tracking-wide">{section.title}</h3>
+          ) : null}
+          <div className="divide-y divide-line">
+            {section.figures.map((f) => (
+              <FigureRow
+                key={f.id}
+                figure={f}
+                onChanged={(next) => setFigures((rows) => (rows ?? []).map((r) => (r.id === next.id ? next : r)))}
+                onRemoved={() => setFigures((rows) => (rows ?? []).filter((r) => r.id !== f.id))}
+              />
+            ))}
+          </div>
+        </section>
       ))}
     </div>
   );
@@ -89,6 +102,18 @@ function FigureRow({
       setEditing(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't save that change.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const move = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      onChanged(await editWorkedOut(figure.id, { life: lifeOf(figure) === "personal" ? "work" : "personal" }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't move it.");
     } finally {
       setBusy(false);
     }
@@ -163,6 +188,14 @@ function FigureRow({
           {figure.subject}: {figure.figure}
         </div>
         <div className="text-sm text-fg-muted mt-0.5 break-words">{figureSourceLine(figure)}</div>
+        <button
+          type="button"
+          className="text-sm text-fg-muted underline underline-offset-2 mt-1 min-h-10 disabled:opacity-50"
+          disabled={busy}
+          onClick={() => void move()}
+        >
+          {moveLabel(figure)}
+        </button>
         {error && <p className="text-sm text-fg-muted mt-1">{error}</p>}
       </div>
       <div className="shrink-0 flex gap-2">

@@ -9,9 +9,9 @@ read back as a lead to check, not as truth.
 
 **What writes them.** The Executive itself, during the turn: it calls the
 ``keep_figure`` chat tool (``orchestrator.figure_tools``) for a lasting
-number about the company it worked out from what it read, judging by what
-the person asked and what the company does, as it judges everything else in
-the turn. A personal errand or one-off lookup keeps nothing, nor does a live
+number about the company, or the person's own life, it worked out from what
+it read, judging by what the person asked and what the company does, as it
+judges everything else in the turn. A one-off errand or lookup keeps nothing, nor does a live
 count it would look up again. The tool only notes the figure; once the reply
 is written, code checks each one before it is kept (``keep_turn_figures``):
 every number in it is in the reply, its source is named in what the turn
@@ -26,6 +26,12 @@ system block). Both writing and reading need a turn that is theirs alone: a
 verified speaker in a private conversation, the History notes' rule. A figure from a turn that touched their mailbox is marked
 ``private``; it stays with them the same way. They see and remove their own
 under Memories (``GET`` / ``DELETE /memories/worked-out``).
+
+**Work and Personal.** Each figure says which part of the person's life it
+is from (``life``: ``work``, the default, or ``personal``: their own plan,
+household, health, family or travel). The Memories page shows the two as
+sections, and the person can move one between them; nothing is removed for
+being personal.
 
 Per company (the episodic DB). Never raises on a read; logs codes, never
 figure text.
@@ -91,12 +97,30 @@ _STATUS_TOOLS = frozenset({
     "list_workflows", "reopen_open_loop", "update_open_loop",
 })
 
+LIFE_WORK = "work"
+LIFE_PERSONAL = "personal"
+LIVES = (LIFE_WORK, LIFE_PERSONAL)
+
+
+def _said_life(value: Any) -> str | None:
+    """``value`` as a part of life when it names one, else None."""
+    said = str(value or "").strip().casefold()
+    return said if said in LIVES else None
+
+
+def life_of(value: Any) -> str:
+    """``value`` as a part of life: ``personal`` only when it says so."""
+    return LIFE_PERSONAL if str(value or "").strip().casefold() == LIFE_PERSONAL else LIFE_WORK
+
+
 @dataclass(frozen=True)
 class Figure:
     subject: str
     figure: str
     source: str
     as_of: str | None = None
+    # None: the turn didn't say, so a figure it replaces keeps its section.
+    life: str | None = None
 
 
 def _now() -> datetime:
@@ -123,6 +147,20 @@ def _connect(db_path: Path | None) -> sqlite3.Connection:
         ")"
     )
     conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{TABLE}_person ON {TABLE}(person_id, created_at DESC)")
+    # Added in place: a table from before Work and Personal gains the column,
+    # its rows work until someone says otherwise.
+    # life_moved: the person (or tidying) chose the section, so a later
+    # keep of the same thing leaves it there.
+    cols = {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({TABLE})")}
+    for col, decl in (("life", f"TEXT NOT NULL DEFAULT '{LIFE_WORK}'"), ("life_moved", "INTEGER NOT NULL DEFAULT 0")):
+        if col in cols:
+            continue
+        try:
+            conn.execute(f"ALTER TABLE {TABLE} ADD COLUMN {col} {decl}")
+        except sqlite3.OperationalError as exc:
+            # Another connection added it first.
+            if "duplicate column" not in str(exc).lower():
+                raise
     conn.commit()
     return conn
 
@@ -245,7 +283,7 @@ def check_figure(raw: Any, *, reply: str | None, read: str | None, today: date) 
             when = None
         if when is not None and when <= today:
             as_of = when.isoformat()
-    return Figure(subject=subject, figure=figure, source=source, as_of=as_of)
+    return Figure(subject=subject, figure=figure, source=source, as_of=as_of, life=_said_life(raw.get("life")))
 
 
 # --------------------------------------------------------------------------- #
@@ -270,17 +308,24 @@ def add_figures(
             key = _key(fig.subject)
             # One row per thing: a later figure replaces any earlier one on the
             # same subject, however the subject was worded then.
-            stale = [int(r["id"]) for r in conn.execute(
-                f"SELECT id, subject_key, figure FROM {TABLE} WHERE person_id = ?", (person_id,))  # noqa: S608
+            replaced = [r for r in conn.execute(
+                f"SELECT id, subject_key, figure, life, life_moved FROM {TABLE} WHERE person_id = ?",  # noqa: S608
+                (person_id,))
                 if (same_subject(key, str(r["subject_key"]))
                     or same_figure(key, fig.figure, str(r["subject_key"]), str(r["figure"])))
                 and int(r["id"]) not in ids]
+            stale = [int(r["id"]) for r in replaced]
+            # A section the person (or tidying) moved it to stays, whichever
+            # way; otherwise the turn's life places it, or it keeps its own.
+            moved = next((life_of(r["life"]) for r in replaced if r["life_moved"]), None)
+            before = next((life_of(r["life"]) for r in replaced), None)
+            life = moved or fig.life or before or LIFE_WORK
             conn.executemany(f"DELETE FROM {TABLE} WHERE id = ?", [(i,) for i in stale])  # noqa: S608
             cur = conn.execute(
                 f"INSERT INTO {TABLE} (person_id, subject, subject_key, figure, source, as_of, "  # noqa: S608
-                "session_id, private, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "session_id, private, created_at, life, life_moved) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (person_id, fig.subject, key, fig.figure, fig.source, fig.as_of, session_id,
-                 1 if private else 0, now),
+                 1 if private else 0, now, life_of(life), 1 if moved else 0),
             )
             ids.append(int(cur.lastrowid or 0))
         conn.execute(
@@ -298,7 +343,7 @@ def _out(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": int(row["id"]), "person_id": int(row["person_id"]), "subject": row["subject"],
         "figure": row["figure"], "source": row["source"], "as_of": row["as_of"],
-        "private": bool(row["private"]), "created_at": row["created_at"],
+        "private": bool(row["private"]), "created_at": row["created_at"], "life": life_of(row["life"]),
     }
 
 
@@ -333,8 +378,10 @@ def forget_figure(figure_id: int, *, person_id: int, db_path: Path | None = None
 
 
 def edit_figure(figure_id: int, *, person_id: int, subject: str | None = None, figure: str | None = None,
-                source: str | None = None, db_path: Path | None = None) -> dict[str, Any] | None:
-    """Change one of ``person_id``'s own figures to their wording. None when
+                source: str | None = None, life: str | None = None,
+                db_path: Path | None = None) -> dict[str, Any] | None:
+    """Change one of ``person_id``'s own figures to their wording, or move it
+    between Work and Personal (``life``). None when
     it isn't theirs or doesn't exist; ``ValueError`` when the new wording is
     empty, too long or carries a link, handle, markup or instruction talk.
     Their edit needs no number from a reply: it is their own word."""
@@ -359,9 +406,11 @@ def edit_figure(figure_id: int, *, person_id: int, subject: str | None = None, f
         conn.execute(f"DELETE FROM {TABLE} WHERE person_id = ? AND subject_key = ? AND id != ?",  # noqa: S608
                      (int(person_id), _key(new["subject"]), int(figure_id)))
         conn.execute(
-            f"UPDATE {TABLE} SET subject = ?, subject_key = ?, figure = ?, source = ? "  # noqa: S608
-            "WHERE id = ? AND person_id = ?",
-            (new["subject"], _key(new["subject"]), new["figure"], new["source"], int(figure_id), int(person_id)),
+            f"UPDATE {TABLE} SET subject = ?, subject_key = ?, figure = ?, source = ?, life = ?, "  # noqa: S608
+            "life_moved = ? WHERE id = ? AND person_id = ?",
+            (new["subject"], _key(new["subject"]), new["figure"], new["source"],
+             life_of(life if life is not None else row["life"]),
+             1 if life is not None or row["life_moved"] else 0, int(figure_id), int(person_id)),
         )
         conn.commit()
         saved = conn.execute(f"SELECT * FROM {TABLE} WHERE id = ?", (int(figure_id),)).fetchone()  # noqa: S608

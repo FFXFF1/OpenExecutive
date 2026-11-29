@@ -244,9 +244,9 @@ def scheduled(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return calls
 
 
-def _schedule(text: str, session: Session, person_id: int | None) -> None:
+def _schedule(text: str, session: Session, person_id: int | None, added: tuple[str, ...] = ()) -> None:
     async def go() -> None:
-        hc.schedule_chat_notes(text, session=session, person_id=person_id)
+        hc.schedule_chat_notes(text, session=session, person_id=person_id, added=added)
         await asyncio.gather(*list(hc._TASKS))
 
     asyncio.run(go())
@@ -283,6 +283,95 @@ def test_nothing_is_scheduled_for(
     assert scheduled == [], label
 
 
+def test_a_short_fact_is_read_but_a_short_question_is_not(
+    roster: SimpleNamespace, scheduled: list[dict[str, Any]]
+) -> None:
+    _schedule("Our EIN is 43-2598724", _web(roster.teammate), roster.teammate)
+    _schedule("Casey is my wife", _web(roster.teammate), roster.teammate)
+    _schedule("No, we're dropping Acme.", _web(roster.teammate), roster.teammate)
+    _schedule("Наш ИНН сменился вчера", _web(roster.teammate), roster.teammate)
+    _schedule("what's the EIN for us?", _web(roster.teammate), roster.teammate)
+    _schedule("Our EIN is 43-2598724, right?", _web(roster.teammate), roster.teammate)
+    _schedule("Can you text Casey for me?", _web(roster.teammate), roster.teammate)
+    _schedule("Casey is my wife, can you text her?", _web(roster.teammate), roster.teammate)
+    _schedule("Will is my cofounder, can you add him?", _web(roster.teammate), roster.teammate)
+    assert [c["text"] for c in scheduled] == ["Our EIN is 43-2598724", "Casey is my wife", "No, we're dropping Acme.",
+                                                 "Наш ИНН сменился вчера", "Our EIN is 43-2598724, right?",
+                                                 "Casey is my wife, can you text her?",
+                                                 "Will is my cofounder, can you add him?"]
+
+
+@pytest.mark.parametrize("notes_text", ["", "Yes"])
+def test_a_button_turn_still_reads_what_they_typed_while_it_ran(
+    roster: SimpleNamespace, scheduled: list[dict[str, Any]], notes_text: str,
+) -> None:
+    """notes_text replaces only the opening message: a message they typed
+    while the turn ran (turn_inbox) is still their own words."""
+    added = "By the way, our EIN is 43-2598724"
+    session = _web(roster.teammate, notes_text=notes_text)
+    _schedule(f"I pressed Do it.\n\n{added}", session, roster.teammate, added=(added,))
+    assert [c["text"] for c in scheduled] == ["\n\n".join(t for t in (notes_text, added) if t)]
+
+
+@pytest.mark.parametrize(("notes_text", "expected"), [
+    ("", []),
+    ("Yes, and his number is 407-555-0164", ["Yes, and his number is 407-555-0164"]),
+])
+def test_a_button_turn_notes_only_what_it_says_is_theirs(
+    roster: SimpleNamespace, scheduled: list[dict[str, Any]], notes_text: str, expected: list[str],
+) -> None:
+    """Do it and Approve speak for them ("I pressed Do it…" plus the
+    Executive's own offer): nothing of it is noted. An answered card notes
+    their answer alone, never the card's question."""
+    session = _web(roster.teammate, notes_text=notes_text)
+    _schedule('I pressed Do it.\n"I can run a weekly check of the price list"', session, roster.teammate)
+    assert [c["text"] for c in scheduled] == expected
+
+
+def test_a_button_never_widens_what_a_turn_notes(
+    roster: SimpleNamespace, scheduled: list[dict[str, Any]]
+) -> None:
+    """A turn the caller noted nothing of (a host page, a mailbox turn)
+    stays that way, whatever answer a card carried."""
+    session = _web(roster.teammate, notes_text="Yes, and his number is 407-555-0164", from_host=True)
+    _schedule("", session, roster.teammate)
+    assert scheduled == []
+
+
+@pytest.mark.parametrize("text", [
+    "Thanks so much!", "ok sounds good", "Great, thank you", "yes, do that.",
+    "Go ahead, my browser is connected now.",  # the browser card's own button
+])
+def test_thanks_a_yes_or_the_apps_own_button_takes_no_pass(
+    roster: SimpleNamespace, scheduled: list[dict[str, Any]], text: str,
+) -> None:
+    _schedule(text, _web(roster.teammate), roster.teammate)
+    assert scheduled == [], text
+
+
+def test_the_apps_button_words_match_the_web_chat() -> None:
+    import re
+    from pathlib import Path
+
+    card = Path(__file__).parents[3] / "ui/src/components/browser/BrowserExtensionCard.tsx"
+    [said] = re.findall(r'BROWSER_GO_AHEAD = "([^"]+)"', card.read_text())
+    assert said.casefold() in hc.APP_SAYS
+
+
+def test_the_buttons_say_what_of_their_turn_is_theirs() -> None:
+    """Every button that starts a turn for the person says so."""
+    import inspect
+
+    from openexecutive.api.routes import alerts, take_on
+
+    src = inspect.getsource(take_on)
+    assert 'memory_text=offer.title, on_finished=_finished,\n            # The offer' in src
+    assert 'notes_text="",' in src
+    src = inspect.getsource(alerts)
+    assert src.count("notes_text=") == 3
+    assert 'notes_text="",' in src and "notes_text=answer," in src and "notes_text=line," in src
+
+
 def test_the_executive_notes_every_turn_from_what_they_typed() -> None:
     """A turn that touched their mailbox notes their own words too (notes
     are theirs alone): mail_words is empty unless it did."""
@@ -292,6 +381,6 @@ def test_the_executive_notes_every_turn_from_what_they_typed() -> None:
 
     for method in (executive.Executive.stream_chat, executive.Executive.stream_chat_with_committee):
         src = inspect.getsource(method)
-        assert "schedule_chat_notes(speaker_text or mail_words, session=session, person_id=person_id)" in src, \
-            method.__name__
+        assert "speaker_text or mail_words, session=session, person_id=person_id," in src, method.__name__
+        assert "added=inbox.taken_texts() if inbox is not None else ()" in src, method.__name__
         assert "if not touched_mail:\n                schedule_chat_notes" not in src, method.__name__
