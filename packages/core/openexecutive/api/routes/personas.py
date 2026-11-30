@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel
 
 from openexecutive.personas.loader import (
@@ -41,6 +41,14 @@ class PersonaCreateRequest(BaseModel):
     body: str
 
 
+def _require_company_admin(request: Request) -> None:
+    """The Executive's voices are part of the agents' settings: the same rule
+    as changing an agent (``agents._require_company_admin``)."""
+    from openexecutive.api.routes.agents import _require_company_admin as agents_admin
+
+    agents_admin(request)
+
+
 @router.get("/personas", response_model=list[PersonaMeta])
 def list_all_personas() -> list[PersonaMeta]:
     return list_personas()
@@ -55,7 +63,8 @@ def get_one_persona(slug: str) -> Persona:
 
 
 @router.put("/personas/{slug}", response_model=Persona)
-def upsert_one_persona(slug: str, req: PersonaUpsertRequest) -> Persona:
+def upsert_one_persona(slug: str, req: PersonaUpsertRequest, request: Request) -> Persona:
+    _require_company_admin(request)
     if not req.display_name.strip():
         raise HTTPException(status_code=400, detail="display_name must not be empty")
     if not req.body.strip():
@@ -64,7 +73,8 @@ def upsert_one_persona(slug: str, req: PersonaUpsertRequest) -> Persona:
 
 
 @router.post("/personas", response_model=Persona, status_code=status.HTTP_201_CREATED)
-def create_new_persona(req: PersonaCreateRequest) -> Persona:
+def create_new_persona(req: PersonaCreateRequest, request: Request) -> Persona:
+    _require_company_admin(request)
     if not req.display_name.strip():
         raise HTTPException(status_code=400, detail="display_name must not be empty")
     if not req.body.strip():
@@ -73,7 +83,8 @@ def create_new_persona(req: PersonaCreateRequest) -> Persona:
 
 
 @router.post("/personas/{slug}/reset", response_model=Persona)
-def reset_one_persona(slug: str) -> Persona:
+def reset_one_persona(slug: str, request: Request) -> Persona:
+    _require_company_admin(request)
     p = reset_persona(slug)
     if p is None:
         raise HTTPException(
@@ -84,7 +95,8 @@ def reset_one_persona(slug: str) -> Persona:
 
 
 @router.delete("/personas/{slug}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_one_persona(slug: str) -> Response:
+def delete_one_persona(slug: str, request: Request) -> Response:
+    _require_company_admin(request)
     if not persona_exists(slug):
         raise HTTPException(status_code=404, detail=f"Persona {slug!r} not found")
 

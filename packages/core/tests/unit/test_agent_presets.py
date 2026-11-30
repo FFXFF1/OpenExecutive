@@ -21,6 +21,7 @@ from openexecutive.agents.presets import (  # noqa: E402
     writes_for,
 )
 from openexecutive.api.routes import agents as agents_route  # noqa: E402
+from openexecutive.people import store as people_store  # noqa: E402
 
 FULL = ["claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5"]
 
@@ -110,6 +111,11 @@ def test_status_reports_custom_agents() -> None:
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     db = tmp_path / "agents.db"
     monkeypatch.setattr(ov_mod, "DB_PATH", db)
+    # An empty roster of its own: applying a preset is the principal's, or
+    # anyone's while no one is, so a stray ./episodic_memory.db can't decide.
+    people_db = tmp_path / "people.db"
+    monkeypatch.setattr(people_store, "DB_PATH", people_db)
+    people_store.initialize_db(people_db)
     ov_mod.invalidate_cache()
     app = FastAPI()
     app.include_router(agents_route.router)

@@ -195,7 +195,10 @@ def get_initiatives() -> list[Initiative]:
 
 
 @router.patch("/memories/initiatives/{initiative_id}", response_model=Initiative)
-def patch_initiative(initiative_id: int, body: InitiativeUpdate) -> Initiative:
+def patch_initiative(initiative_id: int, body: InitiativeUpdate, request: Request) -> Initiative:
+    # Initiatives are the company's memory, read on everyone's turns: changed
+    # as the team's decisions are (``patch_decision``).
+    _require_principal(request, "change an initiative")
     if not update_initiative(initiative_id, **body.model_dump(exclude_unset=True)):
         raise HTTPException(status_code=404, detail="Initiative not found")
     updated = get_initiative(initiative_id)
@@ -205,7 +208,8 @@ def patch_initiative(initiative_id: int, body: InitiativeUpdate) -> Initiative:
 
 
 @router.delete("/memories/initiatives/{initiative_id}", status_code=status.HTTP_204_NO_CONTENT)
-def remove_initiative(initiative_id: int) -> Response:
+def remove_initiative(initiative_id: int, request: Request) -> Response:
+    _require_principal(request, "remove an initiative")
     if not delete_initiative(initiative_id):
         raise HTTPException(status_code=404, detail="Initiative not found")
     return Response(status_code=status.HTTP_204_NO_CONTENT)

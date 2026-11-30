@@ -552,7 +552,7 @@ async def _edit_memory(request: Any, ref: str, value: str) -> str:
     if kind == "decision":
         await _call(episodic.patch_decision, mid, episodic.DecisionUpdate(summary=value), request)
     elif kind == "initiative":
-        await _call(episodic.patch_initiative, mid, episodic.InitiativeUpdate(summary=value))
+        await _call(episodic.patch_initiative, mid, episodic.InitiativeUpdate(summary=value), request)
     else:
         await _call(episodic.patch_advice, mid, episodic.AdviceUpdate(advice_summary=value), request)
     return f"Updated the {kind}"
@@ -567,7 +567,7 @@ async def _delete_memory(request: Any, ref: str, value: str) -> str:
     elif kind == "advice":
         await _call(episodic.remove_advice, mid, request)
     else:
-        await _call(episodic.remove_initiative, mid)
+        await _call(episodic.remove_initiative, mid, request)
     return f"Deleted the {kind} from memory"
 
 
