@@ -79,7 +79,7 @@ export { ProposalCard };
 // you can answer, then one quiet row each for whose OK the team's cards wait
 // on, what's overdue or at risk, and what changed on the watches. What I'm
 // doing: what it's following up on, what it did in the last day, and what
-// it already does on its own. I could also: steps it offers to take next.
+// it already does on its own. Ideas: steps it offers to take next.
 
 // "Needs you" shows this many cards before a "Show N more" toggle.
 const NEEDS_YOU_VISIBLE = 3;
@@ -499,7 +499,7 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
     0,
     teamOffTrack(departments, today?.people ?? []) || actOn.length > 0 || Boolean(watched),
   );
-  // "Already on my own", from I could also's list, shown under What I'm doing.
+  // "Already on my own", from Ideas' list, shown under What I'm doing.
   const [ownWork, setOwnWork] = useState<string[]>([]);
   const watchingItems = today?.watching ?? [];
   const showDoing = doneRows.length > 0 || watchingItems.length > 0 || ownWork.length > 0;
@@ -1005,7 +1005,7 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
                 </section>
               )}
 
-              {/* I could also: real steps it can take next (briefing/take_on.py). */}
+              {/* Ideas: real steps it can take next (briefing/take_on.py). */}
               <TakeOn
                 onOpenChat={onOpenChat ? (id) => onOpenChat(id) : undefined}
                 onFinished={refreshToday}

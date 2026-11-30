@@ -1,6 +1,6 @@
 "use client";
 
-// See all of Home's "I could also" (components/briefing/TakeOn.tsx).
+// See all of Home's Ideas (components/briefing/TakeOn.tsx).
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -16,7 +16,7 @@ export default function TakeOnPage() {
           <Link href="/" className="text-sm font-medium text-accent hover:underline">
             ← Home
           </Link>
-          <h1 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-fg">I could also</h1>
+          <h1 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-fg">Ideas</h1>
           <p className="mt-1 text-[15px] text-fg-muted">
             Real steps I can take for you now. Nothing runs until you press Do it.
           </p>
