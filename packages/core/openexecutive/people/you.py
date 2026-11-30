@@ -74,6 +74,10 @@ _OWNED = (
     "calendar", "schedule", "task", "tasks", "chat", "chats", "card", "cards", "contract", "team",
     "draft", "drafts", "file", "files", "doc", "docs", "document", "notes", "list", "account", "order",
     "trip", "flight", "booking", "lease", "budget", "review", "approval", "answer", "voicemail",
+    # Their family and the people around them ("Call Quinton, Rufus's son").
+    "son", "sons", "daughter", "daughters", "kid", "kids", "child", "children", "wife", "husband",
+    "partner", "mom", "mother", "dad", "father", "parents", "brother", "sister", "family", "boss",
+    "assistant",
 )
 _TITLES = ("Dr", "Mr", "Mrs", "Ms", "Mx", "Prof", "St", "Sir", "Dame", "Rev", "Hon")
 # Sentences end at . ! ? or a new line, but not at a title's "." ("Dr.").

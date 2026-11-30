@@ -31,6 +31,8 @@ DANA = names_of("Dana Lee")
         # A name kept anywhere (here in a command) keeps it everywhere.
         ("Reply to Rufus. Sam emailed Rufus.", RUFUS, "Reply to Rufus. Sam emailed Rufus."),
         ("Email to Rufus", RUFUS, "Email to you"),
+        # Someone of theirs, in a row's title.
+        ("Call to Quinton, Rufus's son", RUFUS, "Call to Quinton, your son"),
     ],
 )
 def test_the_reader_reads_you(text: str, reader: tuple[str, ...], want: str) -> None:

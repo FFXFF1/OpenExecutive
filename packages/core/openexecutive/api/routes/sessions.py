@@ -5,6 +5,7 @@ import contextlib
 import json
 import time
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
@@ -34,6 +35,7 @@ from openexecutive.memory.session_store import (
     get_session_metadata,
     get_session_owner,
     last_turn_sender,
+    last_turn_span,
     leave_share,
     list_sessions,
     list_shared_with_person,
@@ -658,11 +660,17 @@ async def rewind_session(session_id: str, body: RewindRequest, request: Request)
     if lock is None:
         raise HTTPException(status_code=409, detail="The Executive is still answering in this chat.")
     try:
+        since, until = last_turn_span(session_id, body.last_message_id)
         asked = rewind_last_turn(session_id, body.last_message_id)
     finally:
         _release_session_turn(session_id, lock)
     if asked is None:
         raise HTTPException(status_code=409, detail="This chat has moved on. Reload it and try again.")
+    # What the taken-back turn booked to go later and hasn't gone is taken
+    # back with it, so the edited message (or asking again) books it once.
+    from openexecutive.orchestrator import booked
+
+    took_back = await booked.take_back(owner, session_id, _since(since), _since(until))
     from openexecutive.audit import log_event
 
     with _owner_rows(session_id, owner):
@@ -671,11 +679,25 @@ async def rewind_session(session_id: str, body: RewindRequest, request: Request)
             f"Last turn taken back (reply {body.last_message_id})",
             session_id=session_id,
             actor="user",
-            details={"last_message_id": body.last_message_id, "messages": len(asked)},
+            details={
+                "last_message_id": body.last_message_id, "messages": len(asked),
+                **({"took_back": [b.booking for b in took_back]} if took_back else {}),
+            },
         )
     # Anyone else with the chat open reads it again without the turn.
     chat_live.publish(session_id, {"type": "turn_ended", "turn_key": "rewind"})
     return RewindResponse(message="\n\n".join(asked))
+
+
+def _since(iso: str | None) -> datetime | None:
+    """A stored message time as an aware datetime, or None."""
+    if not iso:
+        return None
+    try:
+        when = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo is not None else when.replace(tzinfo=UTC)
 
 
 @router.delete("/sessions/{session_id:session}", status_code=status.HTTP_204_NO_CONTENT)

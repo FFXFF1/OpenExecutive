@@ -1972,6 +1972,13 @@ def _target_text(name: str, tool_input: dict[str, Any]) -> str:
 
             loop = get_open_loop(int(tool_input.get("loop_id") or 0))
             return loop.description if loop is not None else ""
+        if name in ("cancel_followup", "move_followup") and str(tool_input.get("booking") or "").strip():
+            from openexecutive.orchestrator import booked
+            from openexecutive.orchestrator.speaker import speaker
+
+            person = speaker()
+            found = booked.find(getattr(person, "id", None), str(tool_input.get("booking")))
+            return f"{found.doing()} {found.says}" if found is not None else ""
         if name in ("cancel_followup", "move_followup"):
             from openexecutive.memory.episodic import get_scheduled_action
 

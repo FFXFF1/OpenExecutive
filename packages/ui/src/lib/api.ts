@@ -6254,11 +6254,12 @@ export interface PointSource {
 // viewer approved (`kind` "approval", one row per card, its status changing
 // in place) or something the Executive did on its own in the last day.
 // One line of Home's Following up (GET /today `watching`): a follow-up it
-// will send (`action:<id>`) or standing work (`job:<id>`), what it does
+// will send (`action:<id>`), a text or call the reader booked to go later
+// (`booked:<booking>`) or standing work (`job:<id>`), what it does
 // next and when. Stop ends that one thing (POST /today/watching/stop).
 export interface WatchingItem {
   key: string;
-  kind: "follow_up" | "standing_job";
+  kind: "follow_up" | "booked" | "standing_job";
   title: string;
   detail: string;
   at: string | null;

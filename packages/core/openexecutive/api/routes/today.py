@@ -944,14 +944,16 @@ class DoneRow(BaseModel):
 class WatchingItem(BaseModel):
     """One line of Home's Following up: something the Executive is keeping
     an eye on and when it acts on it next. ``key`` is ``action:<id>`` (a
-    follow-up or nudge it will send) or ``job:<id>`` (a standing job);
+    follow-up or nudge it will send), ``booked:<booking>`` (a text or call
+    the reader booked to go later, ``orchestrator.booked``) or ``job:<id>``
+    (a standing job);
     ``POST /today/watching/stop`` ends that one thing. ``detail`` says what
     it does next, to the reader ("I'll follow up with Priya Nair", "I'll
     tell you"), ``at`` when (ISO), which
     the page writes as "tomorrow at 9:00 AM"."""
 
     key: str
-    kind: Literal["follow_up", "standing_job"]
+    kind: Literal["follow_up", "booked", "standing_job"]
     title: str
     detail: str = ""
     at: str | None = None
@@ -3546,7 +3548,7 @@ def _watching(request: Request, caller: int | None, *, limit: int = _WATCHING_MA
             ))
     except Exception:
         logger.warning("today: reading follow-ups for Following up failed", exc_info=True)
-    items = items[:limit]
+    items = sorted(items + _booked_lines(caller), key=lambda i: i.at or "")[:limit]
     if principal:
         try:
             if take_the_lead.executive_on():
@@ -3562,6 +3564,30 @@ def _watching(request: Request, caller: int | None, *, limit: int = _WATCHING_MA
         except Exception:
             logger.warning("today: reading standing jobs for Following up failed", exc_info=True)
     return items[: limit + take_the_lead.JOBS_MAX]
+
+
+def _booked_lines(caller: int | None) -> list[WatchingItem]:
+    """The texts and calls the reader booked to go later, each with when it
+    goes (``orchestrator.booked``): theirs alone. Never raises."""
+    from openexecutive.orchestrator import booked
+    from openexecutive.people import you
+
+    if caller is None:
+        return []
+    try:
+        found = booked.mine(caller)
+        names = you.names_for(caller)
+    except Exception:
+        logger.warning("today: reading booked texts and calls failed", exc_info=True)
+        return []
+    return [
+        WatchingItem(
+            # "Call Quinton, your son" for the reader who booked it.
+            key=f"booked:{b.booking}", kind="booked", title=_cut_at_word(you.title_to_reader(b.doing(), names), 200),
+            detail="Booked for", at=b.at or None,
+        )
+        for b in found
+    ]
 
 
 def _cut_at_word(text: str, limit: int) -> str:
@@ -3760,11 +3786,21 @@ async def stop_watching(body: StopWatchingRequest, request: Request) -> dict[str
     from openexecutive.orchestrator import take_the_lead
 
     kind, _, raw = body.key.partition(":")
+    caller = _resolve_caller_person_id(request)
+    if kind == "booked":
+        # The reader's own booked text or call: it never goes.
+        from openexecutive.orchestrator import booked
+
+        cancelled = await booked.cancel(caller, raw) if caller is not None else None
+        if cancelled is None:
+            raise HTTPException(status_code=404, detail="That isn't there any more.")
+        audit_log("scheduled_action_cancelled", f"Stopped from Following up: {cancelled.booking}", actor="user",
+                  details={"booking": cancelled.booking, "via": "watching_next"})
+        return {"stopped": True}
     try:
         item_id = int(raw)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="That isn't there any more.") from exc
-    caller = _resolve_caller_person_id(request)
     owner = _caller_is_principal_or_unclaimed(request)
     if kind == "job":
         # The owner's alone, the same check as DELETE /take-the-lead/jobs.

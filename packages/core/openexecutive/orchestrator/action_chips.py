@@ -490,12 +490,14 @@ def summarize_action(
         item = " ".join(str(tool_input.get("item", "") or "").split())[:60]
         payload["summary"] = f"Left out of your brief: {item}" if item else "Left an item out of your brief"
     elif tool_name == "cancel_followup":
-        payload["summary"] = "Cancelled a follow-up"
+        # A booked text or call names what was cancelled ("Cancelled: Call Dana").
+        said = (parsed or {}).get("summary")
+        payload["summary"] = str(said)[:120] if isinstance(said, str) and said else "Cancelled a follow-up"
     elif tool_name == "move_followup":
         moved_to = (parsed or {}).get("run_at")
-        payload["summary"] = (
-            f"Moved a follow-up to {_humanize_iso(str(moved_to))}" if moved_to else "Moved a follow-up"
-        )
+        said = (parsed or {}).get("summary")
+        what = str(said)[:100] if isinstance(said, str) and said else "Moved a follow-up"
+        payload["summary"] = f"{what} to {_humanize_iso(str(moved_to))}" if moved_to else what
     elif tool_name == "mark_draft_sent":
         payload["summary"] = "Marked your draft sent"
     elif tool_name == "close_open_loop":
