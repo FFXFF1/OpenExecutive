@@ -3,15 +3,20 @@
 The conversation review (``memory.chat_review``) reads each turn after a chat
 goes quiet. While it grades a turn it also says whether the person asked
 something about the company (a policy, a number, who decides something) and
-whether the reply knew it. A question lands here when all three hold:
+whether the reply knew it. A question lands here when all four hold:
 
-1. The person asked about the company. Small talk and requests to do
-   something don't count (the grader leaves ``question`` empty).
+1. The person asked about the company. Small talk, requests to do
+   something, and live records it looks up rather than knows (mail, the
+   calendar, a figure in a connected app such as payments or a CRM) don't
+   count (the grader leaves ``question`` empty).
 2. Nothing the turn read covered it: the reply's recorded sources
    (``chat_messages.sources``) name no company document. Built-in playbooks
    and web pages don't count as one.
 3. The reply said it didn't know, guessed, or went to the web (the grader's
    ``answer`` is ``not_known``).
+4. The same chat didn't go on to answer it: a later turn asking it again
+   that the grader marks ``covered`` (say, once a connected app came back)
+   keeps it off, or takes it off when that turn is graded in a later pass.
 
 Only turns the review already reads are seen (verified speakers in chat and
 chat apps), and never a turn kept private to its person (one that read their
@@ -283,18 +288,27 @@ def note_unanswered(
         return None
 
 
-def note_answered(question: str, *, person_id: int, db_path: Path | None = None) -> int:
+def note_answered(
+    question: str, *, person_id: int, session_id: str | None = None, db_path: Path | None = None
+) -> int:
     """A later turn by the same person asked the same thing and its reply
-    drew on a company document: their open line for it leaves the list. Only
-    their own lines, so no one's turn closes (or learns of) anyone else's. Returns how many lines
-    closed. Never raises."""
+    drew on a company document: their open line for it leaves the list. With
+    ``session_id``, the reply answered it in the same chat it was asked in
+    (from an app or a tool, say), so only a line with an ask from that chat
+    closes. Only their own lines, so no one's turn closes (or learns of)
+    anyone else's. Returns how many lines closed. Never raises."""
     try:
         conn = _connect(db_path)
         try:
+            where = "l.status = 'open' AND l.person_id = ?"
+            params: list[Any] = [int(person_id)]
+            if session_id is not None:
+                where += " AND a.session_id = ?"
+                params.append(str(session_id))
             rows = conn.execute(
                 f"SELECT DISTINCT l.id, a.question FROM {TABLE} l JOIN {ASKS} a ON a.line_id = l.id "  # noqa: S608
-                "WHERE l.status = 'open' AND l.person_id = ?",
-                (int(person_id),),
+                f"WHERE {where}",
+                tuple(params),
             ).fetchall()
             ids = {int(r["id"]) for r in rows if same_question(str(r["question"]), question)}
             for line_id in ids:

@@ -5990,8 +5990,10 @@ chat:
     and whether the reply knew it (covered / not_known). Questions it could
     not answer (memory/knowledge_gaps.py): a not_known question backed by
     half its content words in their message, whose reply's saved sources name
-    no company document, from a turn not private to its person, goes on
-    knowledge_gaps; a matching question from the same person is kept as
+    no company document, from a turn not private to its person, and that no
+    later turn of the same chat answered (covered), goes on knowledge_gaps
+    (a figure in a connected app, e.g. payments or a CRM, is a live record,
+    not a question); a matching question from the same person is kept as
     another ask on their line (knowledge_gap_asks); a covered answer to that person that drew on a company document,
     a document added, a taught answer (a standing fact) or a dismiss closes
     it. The principal sees each open line built only from its asks in chats
