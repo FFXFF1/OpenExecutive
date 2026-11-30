@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from openexecutive.api.models import CompanyProfileResponse, CompanyProfileUpdateRequest
 from openexecutive.config import get_settings
@@ -21,7 +21,15 @@ async def get_company_profile() -> CompanyProfileResponse:
 
 
 @router.patch("/company-profile", response_model=CompanyProfileResponse)
-async def update_company_profile(body: CompanyProfileUpdateRequest) -> CompanyProfileResponse:
+async def update_company_profile(
+    body: CompanyProfileUpdateRequest, request: Request
+) -> CompanyProfileResponse:
+    # The company profile is administration, saved by the same rule as
+    # setup's saves, which write it too (``people.require_people_admin``).
+    from openexecutive.api.routes.people import require_people_admin
+
+    # Off the event loop, like the save: the check reads People from sqlite.
+    await asyncio.to_thread(require_people_admin, request)
     # A worker thread: the edit holds PROFILE_EDIT_LOCK (shared with the
     # update_company_profile chat tool) around blocking file I/O, which must
     # never wait on the event loop every SSE stream shares.

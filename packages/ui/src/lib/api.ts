@@ -5339,6 +5339,8 @@ export async function listPeople(opts: { includeContacts?: boolean } = {}): Prom
 export interface PeopleViewer {
   person_id: number | null;
   is_principal: boolean;
+  /** May change administration (People, the company profile). */
+  can_administer: boolean;
 }
 
 export async function getPeopleViewer(): Promise<PeopleViewer> {

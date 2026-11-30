@@ -186,6 +186,10 @@ def _shown(people: list[Person], request: Request) -> list[Person]:
 class PeopleViewer(BaseModel):
     person_id: int | None
     is_principal: bool
+    # May change the company's administration (People, the company profile):
+    # the same answer ``require_people_admin`` gives, so a page shows its
+    # editors only to someone whose save would go through.
+    can_administer: bool = False
 
 
 # --------------------------------------------------------------------------- #
@@ -206,12 +210,19 @@ def list_people(
 @router.get("/people/me", response_model=PeopleViewer)
 def people_viewer(request: Request) -> PeopleViewer:
     """Who the caller is on the roster, so the UI can offer contacts (the
-    principal's alone) only to the principal."""
+    principal's alone) only to the principal, and administration only to
+    whoever ``require_people_admin`` lets through."""
     from openexecutive.api.routes.chat import _resolve_caller_person_id
 
+    try:
+        require_people_admin(request)
+        can_administer = True
+    except HTTPException:
+        can_administer = False
     return PeopleViewer(
         person_id=_resolve_caller_person_id(request),
         is_principal=caller_is_principal(request),
+        can_administer=can_administer,
     )
 
 

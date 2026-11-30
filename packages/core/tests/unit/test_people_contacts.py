@@ -1181,15 +1181,15 @@ def test_a_save_answers_with_the_person_as_the_caller_sees_them() -> None:
 def test_people_api_viewer(roster: SimpleNamespace) -> None:
     client = _people_client()
     assert client.get("/people/me", headers=_as(OWNER_EMAIL)).json() == {
-        "person_id": roster.principal, "is_principal": True,
+        "person_id": roster.principal, "is_principal": True, "can_administer": True,
     }
     assert client.get("/people/me", headers=_as(TEAM_EMAIL)).json() == {
-        "person_id": roster.teammate, "is_principal": False,
+        "person_id": roster.teammate, "is_principal": False, "can_administer": False,
     }
     # No x-caller-email (the CLI, local login) is the principal.
     assert client.get("/people/me").json()["is_principal"] is True
     assert client.get("/people/me", headers=_as("nobody@elsewhere.example")).json() == {
-        "person_id": None, "is_principal": False,
+        "person_id": None, "is_principal": False, "can_administer": False,
     }
 
 

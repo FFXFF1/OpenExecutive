@@ -19,6 +19,7 @@ import OverflowMenu from "@/components/ui/OverflowMenu";
 import { useWorkspace } from "@/components/workspace/WorkspaceContext";
 import {
   getCompanyProfile,
+  getPeopleViewer,
   updateCompanyProfile,
   type CompanyProfile,
   type PageFormField,
@@ -37,7 +38,17 @@ export default function CompanyProfilePage() {
   const [notFound, setNotFound] = useState(false);
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<PendingValues | null>(null);
+  // The profile is administration: someone who may not change it reads it
+  // without Edit buttons. Until we know (or if asking fails) it stays
+  // editable, and the server still has the last word on a save.
+  const [readOnly, setReadOnly] = useState(false);
   const seqRef = useRef(0);
+
+  useEffect(() => {
+    getPeopleViewer()
+      .then((viewer) => setReadOnly(!viewer.can_administer))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     getCompanyProfile()
@@ -65,7 +76,9 @@ export default function CompanyProfilePage() {
   // SAVED profile values — unsaved per-section drafts stay local to each
   // section until the user hits Save.
   useAskOEFormContext(
-    profile
+    // Not offered to someone who can't save the profile: a filled-in field
+    // they could never save would read as done.
+    profile && !readOnly
       ? {
           formId: "company_profile",
           title: "Company profile",
@@ -140,9 +153,11 @@ export default function CompanyProfilePage() {
           {notFound && (
             <div className="max-w-3xl bg-accent/10 border border-accent/20 rounded-2xl px-5 py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <p className="text-[15px] text-fg">{copy.missing}</p>
-              <Link href="/onboard" className={buttonClass("primary", "md", "flex-shrink-0")}>
-                Complete setup
-              </Link>
+              {!readOnly && (
+                <Link href="/onboard" className={buttonClass("primary", "md", "flex-shrink-0")}>
+                  Complete setup
+                </Link>
+              )}
             </div>
           )}
 
@@ -153,10 +168,12 @@ export default function CompanyProfilePage() {
                   <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-fg">{profile.name}</h1>
                   <p className="text-[15px] text-fg-muted mt-1.5">{[profile.industry, profile.stage].filter(Boolean).join(" · ")}</p>
                 </div>
-                <OverflowMenu
-                  label="More profile actions"
-                  items={[{ label: "Re-run setup", href: "/onboard" }]}
-                />
+                {!readOnly && (
+                  <OverflowMenu
+                    label="More profile actions"
+                    items={[{ label: "Re-run setup", href: "/onboard" }]}
+                  />
+                )}
               </div>
 
               {copy.intro && (
@@ -182,6 +199,7 @@ export default function CompanyProfilePage() {
                 pending={pending}
                 wording={wording}
                 layout="columns"
+                readOnly={readOnly}
               />
             </>
           )}
