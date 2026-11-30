@@ -143,6 +143,31 @@ def test_upload_records_typed_text_and_filenames_not_document_text(
     assert "EXTRACTED DOCUMENT TEXT" in kwargs["user_message"]
 
 
+def test_upload_with_no_words_sends_the_image_as_the_message(
+    client: TestClient, captured: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A screenshot sent on its own is the message: the Executive gets the
+    image and a line naming it, never an empty turn or a refusal."""
+    block = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}}
+
+    async def _fake_output(filename, data, content_type, **_kw):
+        return "", [block]
+
+    monkeypatch.setattr(chat_route, "build_attachment_output", _fake_output)
+    for data in ({"message": ""}, {"message": "   "}, {}):
+        resp = client.post(
+            "/chat/upload",
+            data=data,
+            files=[("files", ("Screenshot 2026-11-30.png", b"\x89PNG", "image/png"))],
+        )
+        assert resp.status_code == 200
+        _ = resp.text
+        kwargs = captured["stream_chat"]
+        assert kwargs["user_message"] == "(Attached files: Screenshot 2026-11-30.png)"
+        assert kwargs["memory_text"] == "(Attached files: Screenshot 2026-11-30.png)"
+        assert kwargs["attachment_blocks"] == [block]
+
+
 def test_memory_text_is_kept_in_the_chat_turn_audit_row(
     client: TestClient, captured: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

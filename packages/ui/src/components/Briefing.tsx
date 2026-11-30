@@ -25,6 +25,7 @@ import {
   type RightNowRow,
   type Today,
 } from "@/lib/api";
+import { MAX_FILES_PER_TURN, dragHasFiles, filesFromTransfer, mergePickedFiles } from "@/lib/file-attachments";
 import { greeting, homeHeadline, teamOffTrack, waitingNote, waitingOnTeam, watchingRow } from "@/lib/briefingSummary";
 import { ForYouRows } from "./briefing/ForYouRows";
 import { ForYouStack, type StackRow } from "./briefing/ForYouStack";
@@ -101,6 +102,10 @@ interface BriefingProps {
   onContinue?: ContinueHandler;
   // Opens one of the reader's chats in place (Done for you's See / Watch).
   onOpenChat?: (sessionId: string, watch?: boolean) => void;
+  // A file dropped or pasted on the ask box: a new chat opens with the files
+  // added and the words typed so far, to send from there.
+  // `notes`: a line for each file left out, shown in the new chat.
+  onAttach?: (files: File[], text: string, notes: string[]) => void;
   // Set to true when this Briefing is the root landing surface — adds the
   // greeting header.
   showHeader?: boolean;
@@ -112,7 +117,7 @@ interface BriefingProps {
   banner?: React.ReactNode;
 }
 
-export default function Briefing({ onContinue, onOpenChat, showHeader = false, firstName, banner }: BriefingProps) {
+export default function Briefing({ onContinue, onOpenChat, onAttach, showHeader = false, firstName, banner }: BriefingProps) {
   // Solo (one person, just for themselves): no departments, roster or
   // cross-team lanes — see the `solo` branches below.
   const { mode } = useWorkspace();
@@ -142,6 +147,8 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
   const [askDictating, setAskDictating] = useState(false);
   const [askHeardPending, setAskHeardPending] = useState("");
   const [askMicError, setAskMicError] = useState<string | null>(null);
+  const [askFileError, setAskFileError] = useState<string | null>(null);
+  const [askDragging, setAskDragging] = useState(false);
   const askInputRef = useRef<HTMLInputElement | null>(null);
 
   // Re-pull /today after a server-side mutation (e.g. a decision approve/reject)
@@ -376,6 +383,23 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
   const weeklyReview = useWeeklyReview(solo);
 
   // Hand an Ask-box question to chat as the user's own words.
+  // Files dropped on or pasted into the ask box go on to a chat with them.
+  const attachToAsk = (files: File[], types: readonly string[] | DOMStringList, paste = false): boolean => {
+    const got = filesFromTransfer(files, types, { paste });
+    if (got.files.length === 0 && got.rejected.length === 0) return false;
+    const { files: kept, rejected, capped } = mergePickedFiles([], got.files);
+    const lines = [...got.rejected, ...rejected];
+    if (capped) {
+      lines.push(`Up to ${MAX_FILES_PER_TURN} files go with one message.`);
+    }
+    if (kept.length > 0 && onAttach) {
+      onAttach(kept, askText.trim(), lines);
+      return true;
+    }
+    setAskFileError(lines.join(" ") || null);
+    return true;
+  };
+
   const submitAsk = () => {
     const text = askText.trim();
     if (!text || !onContinue || askDictating) return;
@@ -789,13 +813,35 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
                 e.preventDefault();
                 submitAsk();
               }}
-              className="ask-box flex items-center gap-2 rounded-2xl p-2 pl-4 transition-shadow"
+              onDragOver={(e) => {
+                if (!onAttach || !dragHasFiles(e.dataTransfer?.types)) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "copy";
+                setAskDragging(true);
+              }}
+              onDragLeave={() => setAskDragging(false)}
+              onDrop={(e) => {
+                if (!onAttach || !dragHasFiles(e.dataTransfer?.types)) return;
+                e.preventDefault();
+                setAskDragging(false);
+                attachToAsk(Array.from(e.dataTransfer.files), e.dataTransfer.types);
+              }}
+              className={`ask-box flex items-center gap-2 rounded-2xl p-2 pl-4 transition-shadow${
+                askDragging ? " ring-2 ring-accent" : ""
+              }`}
             >
               <input
                 ref={askInputRef}
                 type="text"
                 value={askDictating ? joinDictation(askText, askHeardPending) : askText}
-                onChange={(e) => setAskText(e.target.value)}
+                onChange={(e) => {
+                  setAskText(e.target.value);
+                  setAskFileError(null);
+                }}
+                onPaste={(e) => {
+                  if (!onAttach) return;
+                  if (attachToAsk(Array.from(e.clipboardData.files), e.clipboardData.types, true)) e.preventDefault();
+                }}
                 readOnly={askDictating}
                 placeholder={askDictating ? "Listening… start talking" : "Ask your Executive anything…"}
                 aria-label="Ask your Executive"
@@ -833,6 +879,11 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
             {askMicError && (
               <p role="alert" className="mt-2 px-1 text-sm text-rose-700 dark:text-rose-300">
                 {askMicError}
+              </p>
+            )}
+            {askFileError && (
+              <p role="alert" className="mt-2 px-1 text-sm text-rose-700 dark:text-rose-300">
+                {askFileError}
               </p>
             )}
             </div>

@@ -2595,7 +2595,8 @@ async def chat_add(body: AddChatMessageRequest, request: Request) -> dict[str, s
 @router.post("/chat/upload")
 async def chat_upload(
     request: Request,
-    message: str = Form(..., min_length=1, max_length=32000),
+    # May be empty: a screenshot sent on its own is the whole message.
+    message: str = Form("", max_length=32000),
     session_id: str | None = Form(None),
     committee_review: bool = Form(False),
     # Size bound only — see the note on ChatRequest.client_turn_id for why the
@@ -2657,11 +2658,16 @@ async def chat_upload(
             text_parts.append(extra_text)
         image_blocks.extend(blocks)
 
+    files_note = f"(Attached files: {', '.join(filenames)})"
+    message = message.strip()
+    # Files sent with no words: the note naming them is the message, as
+    # Google Chat does, so the Executive reads what came and answers it.
+    words = f"{message}\n\n{files_note}" if message else files_note
     if text_parts:
         attachments_block = "\n\n".join(text_parts)
-        augmented_message = f"{message}\n\n{attachments_block}"
+        augmented_message = f"{message or files_note}\n\n{attachments_block}"
     else:
-        augmented_message = message
+        augmented_message = message or files_note
 
     return await _run_chat_turn(
         message=augmented_message,
@@ -2674,7 +2680,7 @@ async def chat_upload(
         # caller's: recorded in peer memory it becomes facts about the caller.
         # "(Attached files: …)", not the "[Attached: …]" label that marks
         # inlined document text — the open-loop pass skips turns carrying that.
-        memory_text=f"{message}\n\n(Attached files: {', '.join(filenames)})",
+        memory_text=words,
         turn_files=turn_files.collect(uploads),
     )
 

@@ -20,7 +20,10 @@ import OverflowMenu from "./ui/OverflowMenu";
 import { SharePanel } from "./sessions/ChatHistory";
 import { MemoryUpdatedChip } from "./memories/MemoryChanges";
 import {
+  ACCEPTED_FILE_TYPES,
   MAX_FILES_PER_TURN,
+  dragHasFiles,
+  filesFromTransfer,
   mergePickedFiles,
 } from "@/lib/file-attachments";
 import {
@@ -105,6 +108,11 @@ interface ChatProps {
   // memory records instead of the seed, which quotes the Executive's own
   // briefing card. Typed messages record exactly what was typed.
   initialMemoryText?: string;
+  // Files to start the composer with, to send with the first message (a
+  // screenshot dropped or pasted on Home's ask box). Read on mount only.
+  initialFiles?: File[];
+  // What was left out of `initialFiles` (not a kind it reads, over the cap).
+  initialFileNotes?: string[];
   onTurnComplete?: (sessionId: string) => void;
   onTurnStart?: () => void;
   // Words to find in the opened chat (it was opened from a search on the
@@ -149,7 +157,7 @@ function endsOnReply(messages: ChatMessage[] | undefined): boolean {
 const FALLBACK_SUBTITLE =
   "Pick up where we left off — decisions to revisit, drafts to push forward, people to pull in.";
 
-export default function Chat({ onDebugEvent, initialMessages, initialSessionId, initialInput, autoSubmitInitialInput, initialMemoryText, onTurnComplete, onTurnStart, initialFind, member, shareRequest, watch }: ChatProps) {
+export default function Chat({ onDebugEvent, initialMessages, initialSessionId, initialInput, autoSubmitInitialInput, initialMemoryText, initialFiles, initialFileNotes, onTurnComplete, onTurnStart, initialFind, member, shareRequest, watch }: ChatProps) {
   const { data: session } = useSession();
   const firstName = session?.user?.name?.trim().split(/\s+/)[0];
   const executiveName = useExecutiveName();
@@ -235,8 +243,11 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   const [suggested, setSuggested] = useState<string[]>([]);
   const [subtitle, setSubtitle] = useState<string>(FALLBACK_SUBTITLE);
   const [isLoadingPrompts, setIsLoadingPrompts] = useState(true);
-  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
-  const [fileError, setFileError] = useState<string | null>(null);
+  const [pendingFiles, setPendingFiles] = useState<File[]>(() => initialFiles ?? []);
+  // A file is being dragged over the chat: it shows where to let go.
+  const [dragging, setDragging] = useState(false);
+  const dragDepthRef = useRef(0);
+  const [fileError, setFileError] = useState<string | null>(() => initialFileNotes?.length ? initialFileNotes.join(" ") : null);
   // Suggested next message, shown as the composer's greyed placeholder and
   // accepted with Tab / → or the inline chip. Refreshed after every reply.
   const [followup, setFollowup] = useState<string | null>(null);
@@ -1200,9 +1211,63 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     // Reset the input so re-picking the same file re-fires onChange.
     e.target.value = "";
     if (picked.length === 0) return;
+    addFiles(picked);
+  }
+
+  // Picked, dropped or pasted: the same limits, and a line for what's left out.
+  function addFiles(picked: File[], notTaken: string[] = []) {
+    if (isLoading || editing) {
+      setFileError(
+        editing
+          ? "An edit changes the words only. Send it, then add the file."
+          : "Add the file once this answer is done.",
+      );
+      return;
+    }
     const result = mergePickedFiles(pendingFiles, picked);
+    const lines = [...notTaken, ...result.rejected];
+    if (result.capped) lines.push(`Up to ${MAX_FILES_PER_TURN} files go with one message.`);
     setPendingFiles(result.files);
-    setFileError(result.rejected.length > 0 ? result.rejected.join(" ") : null);
+    setFileError(lines.length > 0 ? lines.join(" ") : null);
+    textareaRef.current?.focus();
+  }
+
+  // A file dragged anywhere on the chat attaches to the message being
+  // written. The browser would otherwise open it in place of the chat.
+  function handleDragEnter(e: React.DragEvent) {
+    if (!dragHasFiles(e.dataTransfer?.types)) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setDragging(true);
+  }
+
+  function handleDragOver(e: React.DragEvent) {
+    if (!dragHasFiles(e.dataTransfer?.types)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  }
+
+  function handleDragLeave(e: React.DragEvent) {
+    if (!dragHasFiles(e.dataTransfer?.types)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragging(false);
+  }
+
+  function handleDrop(e: React.DragEvent) {
+    if (!dragHasFiles(e.dataTransfer?.types)) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setDragging(false);
+    const dropped = filesFromTransfer(Array.from(e.dataTransfer.files), e.dataTransfer.types);
+    if (dropped.files.length > 0 || dropped.rejected.length > 0) addFiles(dropped.files, dropped.rejected);
+  }
+
+  // A screenshot pasted into the box attaches, as it does in other chats.
+  function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const pasted = filesFromTransfer(Array.from(e.clipboardData.files), e.clipboardData.types, { paste: true });
+    if (pasted.files.length === 0 && pasted.rejected.length === 0) return;
+    e.preventDefault();
+    addFiles(pasted.files, pasted.rejected);
   }
 
   function removePendingFile(index: number) {
@@ -1236,8 +1301,26 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   // Someone else's turn is running: one turn at a time, so Send waits.
   const blockedBy = !isLoading && live.turn ? firstOf(live.turn.senderName) : null;
 
+  const canDrop = !closed;
   return (
-    <div className="flex flex-col h-full">
+    <div
+      className="relative flex flex-col h-full"
+      onDragEnter={canDrop ? handleDragEnter : undefined}
+      onDragOver={canDrop ? handleDragOver : undefined}
+      onDragLeave={canDrop ? handleDragLeave : undefined}
+      onDrop={canDrop ? handleDrop : undefined}
+    >
+      {dragging && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-surface/85 backdrop-blur-sm"
+        >
+          <span className="flex items-center gap-2 text-base font-medium text-fg">
+            <Icon name="paperclip" size="w-5 h-5" className="text-accent" />
+            Drop to add to your message
+          </span>
+        </div>
+      )}
       {/* Who is in a shared chat, with Share (its owner) or Leave (the others). */}
       {sessionId && (shared || sharing || member) && !closed && (
         <div className="border-b border-line bg-surface">
@@ -1687,7 +1770,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
               ref={fileInputRef}
               type="file"
               multiple
-              accept="image/png,image/jpeg,image/gif,image/webp,.pdf,.docx,.doc,.xlsx,.xlsm,.txt,.md,.csv"
+              accept={ACCEPTED_FILE_TYPES}
               onChange={handleFilesPicked}
               className="hidden"
               aria-hidden="true"
@@ -1743,6 +1826,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                 value={input}
                 onChange={handleTextareaChange}
                 onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
                 readOnly={dictating}
                 placeholder={
                   dictating
