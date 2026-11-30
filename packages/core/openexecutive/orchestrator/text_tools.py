@@ -4,7 +4,8 @@
   in their browser, ``delegation.texts``), or one conversation's latest texts.
 - ``send_text``: a text in one of those conversations, or to a phone number.
   Their browser sends it in Google Messages, so it goes from their own phone
-  and number.
+  and number. One to their own number reaches them as a message instead
+  (``message_person``): from their phone to themselves it would never alert.
 
 Whose: the texts are the person's own. On a turn someone is in, that is the
 verified speaker; on the turn that reads new texts for them
@@ -62,7 +63,8 @@ SEND_TEXT_TOOL: dict[str, Any] = {
         "phone number (to), for someone they haven't texted lately: look the number up on People first. Write "
         "it as they would text: short and plain, no greeting line or sign-off unless they use one. To send it "
         "later, give at: it is booked and goes from their phone then (Chrome open on their computer), and they "
-        "can move or cancel it on their Texts page under Coming up."
+        "can move or cancel it on their Texts page under Coming up. A text to the person themselves (their own number) "
+        "isn't sent from their phone, which would never alert them: it reaches them as a message from you."
     ),
     "input_schema": {
         "type": "object",
@@ -229,6 +231,11 @@ async def handle_send_text(tool_input: dict[str, Any]) -> str:
             return json.dumps({"error": "Nothing was booked: a text can be booked up to 30 days ahead."})
         if at <= now + timedelta(minutes=1):
             at = None
+    if await asyncio.to_thread(_own_number, actor, conv.number if conv is not None else to):
+        # A text from their phone to their own number only lands in their own
+        # thread as one they sent: it never alerts them. It reaches them the
+        # way a message to them does instead.
+        return await _to_themselves(actor, text, booked=at is not None)
     settings = await asyncio.to_thread(texts.get_settings, actor)
     if not settings.active:
         return json.dumps({"error": f"Nothing went. {_OFF_NOTE}"})
@@ -304,6 +311,57 @@ async def handle_send_text(tool_input: dict[str, Any]) -> str:
             "message": texts.outcome_words(settled, who) + " Say exactly that; never send it again on your own.",
         })
     return json.dumps({"error": f"Their browser couldn't send it: {settled.error or 'no reason given'}. Nothing went."})
+
+
+def _own_number(person_id: int, number: str) -> bool:
+    """Whether ``number`` is one of the person's own phone numbers on People."""
+    from openexecutive.delegation import texts
+    from openexecutive.people.contact_info import PHONE_KINDS
+    from openexecutive.people.store import get_person
+
+    wanted = texts.digits(number)
+    if len(wanted) < 7:
+        return False
+    person = get_person(person_id)
+    if person is None:
+        return False
+    return any(d.kind in PHONE_KINDS and texts.digits(d.value) == wanted for d in person.details)
+
+
+async def _to_themselves(person_id: int, text: str, *, booked: bool) -> str:
+    """A text the person asked to get themselves: sent to them as a message
+    (their chat app, else Needs you, which their phone notifies), never from
+    their own phone to their own number."""
+    if booked:
+        return json.dumps({
+            "status": "not_booked",
+            "message": (
+                "Nothing was booked: a text from their phone to their own number never alerts them. To reach them "
+                "later, book a follow-up for that time (schedule_followup), which messages them then."
+            ),
+        })
+    from openexecutive.orchestrator.schedule_tools import message_person
+
+    result = json.loads(await message_person({"person_id": person_id, "text": text}))
+    if "error" in result:
+        return json.dumps({"error": f"It didn't reach them: {result['error']}. Nothing was texted."})
+    if result.get("status") == "held":
+        return json.dumps({
+            "status": "held",
+            "message": (
+                "Not texted: a text from their own phone to their own number never alerts them, so it goes to "
+                f"them as a message from you. {result.get('reason') or 'It is saved and will be delivered later.'} "
+                "Say that: never that you texted them or that it reached them now."
+            ),
+        })
+    return json.dumps({
+        "status": "sent_to_them",
+        "message": (
+            "Not texted: a text from their own phone to their own number never alerts them. It reached them as a "
+            "message from you instead (their chat app, or Needs you, which notifies their phone). Say exactly "
+            "that: never that you texted them."
+        ),
+    })
 
 
 def _when(raw: str) -> datetime | None:

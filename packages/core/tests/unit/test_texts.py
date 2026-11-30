@@ -1922,3 +1922,54 @@ def test_a_booked_text_that_went_after_a_later_send_is_the_conversations_last(id
         conn.execute(f"UPDATE {tx.TEXT_SENDS_TABLE} SET status=?, send_at=? WHERE id=?", (tx.FAILED, went, booked.id))
     (row,) = tx.threads(owner)
     assert row.status == tx.FAILED and row.at >= went
+
+
+def test_a_text_to_their_own_number_reaches_them_as_a_message(
+    ids: dict[str, int], as_turn_for: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = ids["principal"]
+    people_store.add_person_detail(owner, "mobile", "+1 (407) 555-4111")
+    people_registry.invalidate()
+    _on(owner)
+    as_turn_for(owner)
+    sent: list[dict[str, Any]] = []
+
+    async def message_person(tool_input: dict[str, Any], **_: Any) -> str:
+        sent.append(tool_input)
+        return json.dumps({"status": "sent"})
+
+    from openexecutive.orchestrator import schedule_tools
+
+    monkeypatch.setattr(schedule_tools, "message_person", message_person)
+    out = json.loads(asyncio.run(text_tools.handle_send_text({"to": "407-555-4111", "text": "6,224 likes"})))
+    assert out["status"] == "sent_to_them" and "never that you texted" in out["message"]
+    assert sent == [{"person_id": owner, "text": "6,224 likes"}]
+    # Nothing was queued for their phone.
+    assert tx.take_send(owner) is None
+    # Booked for later: nothing goes from their phone, a follow-up is suggested.
+    soon = (datetime.now(UTC) + timedelta(days=2)).isoformat()
+    later = json.loads(asyncio.run(text_tools.handle_send_text({"to": "4075554111", "text": "later", "at": soon})))
+    assert later["status"] == "not_booked" and "schedule_followup" in later["message"]
+    assert tx.take_send(owner) is None
+    # Someone else's number still goes from their phone.
+    other = json.loads(asyncio.run(text_tools.handle_send_text({"to": "555 201 3344", "text": "Ok"})))
+    assert other["status"] == "on_its_way"
+
+
+def test_a_text_to_themselves_held_for_quiet_hours_says_so(
+    ids: dict[str, int], as_turn_for: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = ids["principal"]
+    people_store.add_person_detail(owner, "mobile", "+1 (407) 555-4111")
+    people_registry.invalidate()
+    as_turn_for(owner)
+
+    async def message_person(tool_input: dict[str, Any], **_: Any) -> str:
+        return json.dumps({"status": "held", "reason": "Not sent now: quiet hours until 07:00. It is saved."})
+
+    from openexecutive.orchestrator import schedule_tools
+
+    monkeypatch.setattr(schedule_tools, "message_person", message_person)
+    out = json.loads(asyncio.run(text_tools.handle_send_text({"to": "4075554111", "text": "stats"})))
+    assert out["status"] == "held" and "quiet hours" in out["message"]
+    assert "reached them now" in out["message"] and "It reached them" not in out["message"]
