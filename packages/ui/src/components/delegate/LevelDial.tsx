@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
-import { announceApprovals, LEVEL_ORDER } from "@/lib/approvalsLevel";
+import { announceApprovals, LEVEL_ORDER, radioKeyTarget } from "@/lib/approvalsLevel";
 import { setOutsideContent, type ApprovalsWeek, type OutsideContentMode, type OutsideContentSetting } from "@/lib/api";
 import { APPROVALS_SENDS } from "@/lib/reach";
 
@@ -53,6 +53,20 @@ export default function LevelDial({
     }
   };
 
+  // A radio group's keys: one Tab stop (the level it's on), and the arrow
+  // keys, Home and End pick the level next to it.
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const move = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!canChange) return;
+    const to = radioKeyTarget(event.key, at < 0 ? 0 : at, LEVEL_ORDER.length);
+    if (to < 0) return;
+    event.preventDefault();
+    // While a save runs the dial stays where it is, and keeps the focus.
+    if (busy) return;
+    refs.current[to]?.focus();
+    void pick(LEVEL_ORDER[to]);
+  };
+
   const counts = weekCounts(week);
 
   return (
@@ -81,17 +95,22 @@ export default function LevelDial({
             </>
           )}
         </div>
-        <div role="radiogroup" aria-labelledby="dial-label" className="grid grid-cols-3 gap-2 pt-5">
+        <div role="radiogroup" aria-labelledby="dial-label" aria-busy={busy} onKeyDown={move} className="grid grid-cols-3 gap-2 pt-5">
           {LEVEL_ORDER.map((level, i) => {
             const on = level === mode;
             const align = i === 0 ? "items-start text-left" : i === 1 ? "items-center text-center" : "items-end text-right";
             return (
               <button
                 key={level}
+                ref={(el) => {
+                  refs.current[i] = el;
+                }}
                 type="button"
                 role="radio"
                 aria-checked={on}
-                disabled={!canChange || busy}
+                tabIndex={on || (at < 0 && i === 0) ? 0 : -1}
+                disabled={!canChange}
+                aria-disabled={busy || undefined}
                 onClick={() => void pick(level)}
                 className={`flex min-w-0 flex-col gap-0.5 rounded-xl border px-2 py-2 sm:px-3 ${align} ${
                   on ? "border-accent/40 bg-surface" : "border-transparent"
