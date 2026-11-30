@@ -288,6 +288,111 @@ test("a side window closed unheard still puts their window back", async () => {
   assert.equal(wins.get(1).width, 1000);
 });
 
+function withTabs(fake) {
+  const { bg, wins } = fake;
+  const all = () => [...wins.values()].flatMap((w) => w.tabs);
+  bg.chrome.tabs.get = async (id) => {
+    const t = all().find((x) => x.id === id);
+    if (!t) throw new Error("No tab");
+    return { ...t };
+  };
+  bg.chrome.tabs.update = async (id, props) => {
+    const t = all().find((x) => x.id === id);
+    if (props.active) for (const o of wins.get(t.windowId).tabs) o.active = o.id === id;
+    return { ...t };
+  };
+  // Theirs (1, used last), another of theirs with the booking (2), and its own (3).
+  wins.get(1).tabs = [{ id: 11, active: true, windowId: 1, title: "TikTok", url: "https://www.tiktok.com/" }];
+  wins.set(2, { id: 2, state: "normal", focused: false, tabs: [{ id: 21, active: true, windowId: 2, title: "Payment", url: "https://www.royalcaribbean.com/checkout/payment" }] });
+  wins.set(3, { id: 3, state: "minimized", focused: false, tabs: [
+    { id: 31, active: false, pinned: true, windowId: 3, title: "Open Executive", url: "https://oe.example.com/" },
+    { id: 32, active: true, windowId: 3, title: "Pizza", url: "https://www.papajohns.com/" },
+  ] });
+  fake.store.ownWindowId = 3;
+  fake.store.openedTabs = [21];
+  return fake;
+}
+
+test("a chat lists the tabs in every window and marks the ones it opened", async () => {
+  const { bg } = withTabs(fakeBrowser());
+  const out = await bg.run({ action: "tabs", args: { window: "own", every_window: true } }, null);
+  assert.equal(out.ok, true);
+  const byId = Object.fromEntries(out.tabs.map((t) => [t.id, t]));
+  assert.deepEqual(Object.keys(byId).map(Number).sort(), [11, 21, 32]);
+  assert.equal(byId[21].window, "yours");
+  assert.equal(byId[21].opened_by_executive, true);
+  assert.equal(byId[32].window, "its own");
+  assert.equal(byId[32].working, true);
+  assert.equal(byId[11].opened_by_executive, false);
+  // A workflow keeps to its own window.
+  const own = await bg.run({ action: "tabs", args: { window: "own" } }, null);
+  assert.deepEqual(own.tabs.map((t) => t.id), [32]);
+});
+
+test("a tab picked in another window is where that chat's next steps go, never a workflow's", async () => {
+  const { bg, wins } = withTabs(fakeBrowser());
+  // A workflow can't reach their windows.
+  const refused = await bg.run({ action: "switch_tab", args: { window: "own", tab_id: 21 } }, null);
+  assert.equal(refused.ok, false);
+  const moved = await bg.run({ action: "switch_tab", args: { window: "own", every_window: true, chat: "c1", tab_id: 21 } }, null);
+  assert.equal(moved.ok, true);
+  assert.equal((await bg.targetTab(true, false, "c1")).id, 21);
+  // In front in its window, so a look can show it; their window keeps the focus.
+  assert.equal(wins.get(2).tabs[0].active, true);
+  assert.equal(wins.get(1).focused, true);
+  assert.equal(wins.get(2).focused, false);
+  // A workflow's steps (no chat) and another chat's keep to their own window.
+  assert.equal((await bg.targetTab(true)).id, 32);
+  assert.equal((await bg.targetTab(true, false, "c2")).id, 32);
+  // Only for steps in that same window.
+  assert.equal((await bg.targetTab(false, true, "c1")).id, 11);
+  // Another chat's pick never ends this one's.
+  await bg.pick({ id: 11 }, "side", "c2");
+  assert.equal((await bg.targetTab(true, false, "c1")).id, 21);
+  await bg.pick(null, "", "c2");
+  assert.equal((await bg.targetTab(true, false, "c1")).id, 21);
+  await bg.pick(null, "", "c1");
+  assert.equal((await bg.targetTab(true, false, "c1")).id, 32);
+  // The pinned Open Executive tab is never one to work on.
+  const pinned = await bg.run({ action: "switch_tab", args: { window: "own", every_window: true, chat: "c1", tab_id: 31 } }, null);
+  assert.equal(pinned.ok, false);
+});
+
+test("from the window beside the chat, a picked tab takes the next steps and the chat keeps the focus", async () => {
+  const { bg, wins, store } = withTabs(fakeBrowser());
+  wins.set(4, { id: 4, state: "normal", focused: false, tabs: [{ id: 41, active: true, windowId: 4, title: "Side", url: "https://example.com/" }] });
+  store.sideWindowId = 4;
+  assert.equal((await bg.targetTab(false, true, "c1")).id, 41);
+  const moved = await bg.run({ action: "switch_tab", args: { window: "side", every_window: true, chat: "c1", tab_id: 21 } }, null);
+  assert.equal(moved.ok, true);
+  assert.equal((await bg.targetTab(false, true, "c1")).id, 21);
+  assert.equal(wins.get(2).focused, false);
+  // Switching back to a tab of the side window ends the pick.
+  await bg.run({ action: "switch_tab", args: { window: "side", every_window: true, chat: "c1", tab_id: 41 } }, null);
+  assert.equal((await bg.targetTab(false, true, "c1")).id, 41);
+});
+
+test("opening a page ends the chat's pick and marks the page as opened by the Executive", async () => {
+  const { bg, wins } = withTabs(fakeBrowser());
+  let next = 90;
+  bg.chrome.tabs.create = async ({ url, windowId, active }) => {
+    const tab = { id: next++, url, windowId, active: !!active, status: "complete", title: "New" };
+    if (active) for (const t of wins.get(windowId).tabs) t.active = false;
+    wins.get(windowId).tabs.push(tab);
+    return { ...tab };
+  };
+  await bg.run({ action: "switch_tab", args: { window: "own", every_window: true, chat: "c1", tab_id: 21 } }, null);
+  assert.equal((await bg.targetTab(true, false, "c1")).id, 21);
+  const opened = await bg.run({ action: "open_tab", args: { window: "own", chat: "c1", url: "https://example.com/next" } }, null);
+  assert.equal(opened.ok, true);
+  assert.equal((await bg.targetTab(true, false, "c1")).id, 90);
+  const out = await bg.run({ action: "tabs", args: { window: "own", every_window: true, chat: "c1" } }, null);
+  const mine = out.tabs.find((t) => t.id === 90);
+  assert.equal(mine.opened_by_executive, true);
+  assert.equal(mine.working, true);
+  assert.equal(mine.window, "its own");
+});
+
 test("the site lists come from site-rules.js, so an operator can change them", () => {
   const box = { URL };
   box.globalThis = box;

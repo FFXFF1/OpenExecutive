@@ -123,7 +123,12 @@ TOOLS: dict[str, dict[str, Any]] = {
         },
     },
     "browser_tabs": {
-        "description": "List the tabs open in the person's browser window: id, title and address of each.",
+        "description": (
+            "List the tabs open in the person's browser, in every window: id, title, address, the window it "
+            "is in, whether you opened it (opened_by_executive) and which one your next step works on "
+            "(working). A page you opened earlier, or one they point you to, may be in another window: "
+            "find it here and browser_switch_tab to it before looking."
+        ),
         "input_schema": {"type": "object", "properties": {}},
     },
     "browser_click": {
@@ -262,7 +267,9 @@ TOOLS: dict[str, dict[str, Any]] = {
         },
     },
     "browser_switch_tab": {
-        "description": "Switch to another open tab, by its id from browser_tabs.",
+        "description": (
+            "Work on another open tab, in any window, by its id from browser_tabs: your next steps go there."
+        ),
         "input_schema": {
             "type": "object", "properties": {"tab_id": {"type": "integer"}}, "required": ["tab_id"],
         },
@@ -1043,6 +1050,7 @@ def _handler(name: str) -> Any:
 
     async def handle(tool_input: dict[str, Any]) -> str:
         from openexecutive.orchestrator import extensions, levels
+        from openexecutive.orchestrator.schedule_tools import current_session
 
         if not browser_relay.on():
             return json.dumps({"error": OFF})
@@ -1075,6 +1083,20 @@ def _handler(name: str) -> Any:
             # A step held in a chat and approved later runs in the side
             # window it was held in (``_side``, set below).
             args["window"] = SIDE_WINDOW
+        if name in ("browser_tabs", "browser_switch_tab"):
+            # Every window of theirs, not only the one the steps work in: a
+            # page it opened earlier is found after they moved to another
+            # (a workflow keeps to its own window).
+            args["every_window"] = True
+        chat = getattr(current_session.get(), "session_id", None)
+        if levels.is_approved() and isinstance(given.get("_chat"), str):
+            # Approved on a card later: the chat it was held in (``_chat``,
+            # set below, never the model's), so a picked tab is still found.
+            chat = given["_chat"]
+        if isinstance(chat, str) and chat:
+            # A tab picked in another window is for this chat's steps only,
+            # never a workflow's or another chat's.
+            args["chat"] = chat[:100]
         if name == "browser_hand_over":
             return await _hand_over(person_id, given, args.get("window"))
         if name in ACTS:
@@ -1107,6 +1129,8 @@ def _handler(name: str) -> Any:
                 held["_own"] = True
             elif args.get("window") == SIDE_WINDOW:
                 held["_side"] = True
+            if isinstance(args.get("chat"), str):
+                held["_chat"] = args["chat"]
             return levels.hold(name, held, mcp=False, reason=levels.SEND_SITE)
         if not result.get("ok"):
             return json.dumps({"error": str(result.get("error") or "That didn't work in the browser.")})
