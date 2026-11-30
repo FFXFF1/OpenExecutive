@@ -1407,6 +1407,136 @@ def test_a_message_step_is_never_a_note_to_the_person_themself(monkeypatch: pyte
     assert [o.title for o in maker.check([to_part, to_first], inputs, set())] == ["I can ping Sam"]
 
 
+def test_no_step_goes_to_the_person_it_is_offered_to() -> None:
+    # 11-30: Rufus was offered "I can ask Rufus whether the TikTok stats still
+    # need a next step" (a follow-up, To: Rufus) on his own list.
+    inputs = maker.Inputs("INBOUND\n- x\n\nPERSON: Rufus <rufus@co.example>", calendar=False, apps=[],
+                          team=[("Sam Lee", "sam@co.example")], me=[("Rufus", "rufus@co.example")])
+    items = [
+        {"kind": "followup", "title": "I can ask Rufus whether the stats still need a next step",
+         "preview": [{"label": "To", "value": "Rufus"}, {"label": "Says", "value": "Checking in"}]},
+        {"kind": "followup", "title": "I can check whether the stats still need a next step",
+         "preview": [{"label": "To", "value": "rufus@co.example"}]},
+        {"kind": "doc", "title": "I can remind Rufus about the TikTok numbers in a summary",
+         "preview": [{"label": "Doc", "value": "TikTok numbers"}]},
+        {"kind": "followup", "title": "I can chase Dana about the signed proposal",
+         "preview": [{"label": "To", "value": "Dana"}]},
+        {"kind": "message", "title": "I can ask Sam for the deck", "preview": [{"label": "To", "value": "Sam Lee"}]},
+    ]
+    dropped: dict[str, int] = {}
+    kept = maker.check(items, inputs, set(), dropped)
+    assert [o.title for o in kept] == ["I can chase Dana about the signed proposal", "I can ask Sam for the deck"]
+    assert dropped == {"to the person themself": 3}
+    # A first name a teammate shares is the teammate.
+    shared = maker.Inputs("INBOUND\n- x", calendar=False, apps=[], team=[("Sam Lee", "sam@co.example")],
+                          me=[("Sam Cole", "cole@co.example")])
+    to_sam = [{"kind": "message", "title": "I can ask Sam for the deck", "preview": [{"label": "To", "value": "Sam Lee"}]}]
+    assert [o.title for o in maker.check(to_sam, shared, set())] == ["I can ask Sam for the deck"]
+    # Someone else with the reader's first name (a customer) is someone else,
+    # by address or by whole name, and a step for the reader is kept.
+    dana = maker.Inputs("INBOUND\n- Dana Smith <dana@cust.example> asked about the invoice", calendar=False, apps=[],
+                        team=[], senders=[("Dana Smith", "dana@cust.example")], me=[("Dana Ross", "dana@co.example")])
+    namesakes = [
+        {"kind": "followup", "title": "I can remind Dana Smith about the unpaid invoice",
+         "preview": [{"label": "To", "value": "dana@cust.example"}]},
+        {"kind": "followup", "title": "I can chase the invoice", "preview": [{"label": "To", "value": "Dana Smith"}]},
+        {"kind": "doc", "title": "I can get Dana's travel booked", "preview": [{"label": "Doc", "value": "Trip plan"}]},
+        {"kind": "followup", "title": "I can ask Dana whether it's still on", "preview": [{"label": "To", "value": "Dana"}]},
+    ]
+    assert [o.title for o in maker.check(namesakes, dana, set())] == [
+        "I can remind Dana Smith about the unpaid invoice", "I can chase the invoice",
+        "I can get Dana's travel booked", "I can ask Dana whether it's still on",
+    ]
+    # A To with someone else's address goes to them, whatever the title says
+    # (Dana Smith only in a meeting the pass read).
+    met = maker.Inputs("MEETINGS THAT ENDED TODAY\n- Renewal call with Dana Smith <dana@cust.example>", calendar=False,
+                       apps=[], team=[], me=[("Dana Ross", "dana@co.example")])
+    renewal = [{"kind": "followup", "title": "I can ask Dana whether the renewal is signed",
+                "preview": [{"label": "To", "value": "dana@cust.example"}]}]
+    assert [o.title for o in maker.check(renewal, met, set())] == ["I can ask Dana whether the renewal is signed"]
+    renewal[0]["preview"] = [{"label": "To", "value": "Dana Smith"}]
+    assert [o.title for o in maker.check(renewal, met, set())] == ["I can ask Dana whether the renewal is signed"]
+    renewal[0]["preview"] = [{"label": "To", "value": "Dana"}]
+    assert [o.title for o in maker.check(renewal, met, set())] == ["I can ask Dana whether the renewal is signed"]
+    # Asked for in Or tell me ("email it to me instead"), it is kept.
+    to_me = [{"kind": "email", "title": "I can email you the signed proposal", "source": "x",
+              "preview": [{"label": "To", "value": "rufus@co.example"}, {"label": "Subject", "value": "Proposal"}]}]
+    assert maker.check(to_me, inputs, set()) == []
+    assert len(maker.check(to_me, inputs, set(), changing=_offer())) == 1
+    to_both = [{"kind": "email", "title": "I can send Sam the signed proposal", "source": "x",
+                "preview": [{"label": "To", "value": "sam@co.example, rufus@co.example"}]}]
+    both_inputs = maker.Inputs("INBOUND\n- Sam <sam@co.example> cc Rufus <rufus@co.example>", calendar=False, apps=[],
+                               team=[], me=[("Rufus", "rufus@co.example")])
+    assert len(maker.check(to_both, both_inputs, set())) == 1
+    to_named = [{"kind": "email", "title": "I can send Kim the deck", "source": "x",
+                 "preview": [{"label": "To", "value": "Kim, rufus@co.example"}]}]
+    assert len(maker.check(to_named, both_inputs, set())) == 1
+    guest = maker.Inputs("MEETINGS THAT ENDED TODAY\n- Renewal call Dana <dana@cust.example>", calendar=False,
+                         apps=[], team=[], me=[("Dana Ross", "dana@co.example")])
+    assert len(maker.check(renewal, guest, set())) == 1
+    chat = maker.Inputs("YOUR RECENT CHATS\n- Slack, Dana Smith at 10:00: can you send the deck?", calendar=False,
+                        apps=[], team=[], me=[("Dana Ross", "dana@co.example")])
+    assert len(maker.check(renewal, chat, set())) == 1
+    # The reader's own name before another capital is still them.
+    for text, who in (("INBOUND\n- Rufus Q3 numbers came in", ("Rufus", "rufus@co.example")),
+                      ("INBOUND\n- Rufus Smith's deck is late", ("Rufus Smith", "rufus@co.example")),
+                      ("INBOUND\n- Rufus J. Smith sent it", ("Rufus Smith", "rufus@co.example"))):
+        own_name = maker.Inputs(text, calendar=False, apps=[], team=[], me=[who])
+        assert maker.check([{"kind": "followup", "title": "I can ask Rufus whether the stats still need a next step",
+                             "preview": [{"label": "To", "value": "Rufus"}]}], own_name, set()) == []
+    rendered = maker.Inputs("INBOUND\n- [09:10] email from Dana (dana@cust.example): Renewal", calendar=False,
+                            apps=[], team=[], me=[("Dana Ross", "dana@co.example")])
+    assert len(maker.check(renewal, rendered, set())) == 1
+    lead = maker.Inputs("INBOUND\n- From Dana <dana@cust.example>: renewal", calendar=False, apps=[], team=[],
+                        me=[("Dana Ross", "dana@co.example")])
+    assert len(maker.check(renewal, lead, set())) == 1
+    cc = maker.Inputs("INBOUND\n- Cc: Dana <dana@cust.example>", calendar=False, apps=[], team=[],
+                      me=[("Dana Ross", "dana@co.example")])
+    assert len(maker.check(renewal, cc, set())) == 1
+    # The reader in their own inbox (a note to self) is not a namesake.
+    self_note = maker.Inputs("INBOUND\n- x", calendar=False, apps=[], team=[], me=[("Rufus Smith", "rufus@co.example")],
+                             senders=[("Rufus Smith", "rufus@co.example")])
+    ask_me = [{"kind": "followup", "title": "I can ask Rufus whether the stats still need a next step",
+               "preview": [{"label": "To", "value": "Rufus"}]}]
+    assert maker.check(ask_me, self_note, set()) == []
+    # Nor is the reader named on one line with someone else.
+    for line in ("- Cc: Rufus <rufus@co.example>, Kim <kim@x.example>", "- Rufus asked Kim <kim@x.example>"):
+        both = maker.Inputs(f"INBOUND\n{line}", calendar=False, apps=[], team=[], me=[("Rufus Smith", "rufus@co.example")])
+        assert maker.check(ask_me, both, set()) == []
+    alone = maker.Inputs("INBOUND\n- x", calendar=False, apps=[], team=[], me=[("Dana Ross", "dana@co.example")])
+    assistant = [{"kind": "doc", "title": "I can ask Dana Lee's assistant to book it",
+                  "preview": [{"label": "Doc", "value": "Booking note"}]}]
+    days = [{"kind": "doc", "title": t, "preview": [{"label": "Doc", "value": "Stats"}]}
+            for t in ("I can remind Dana Friday about the TikTok stats", "I can ask Dana ASAP whether it landed")]
+    assert maker.check(days, alone, set()) == []
+    passed_on = [{"kind": "doc", "title": "I can ask Sam to remind Dana", "preview": [{"label": "Doc", "value": "Note"}]}]
+    assert len(maker.check(passed_on, alone, set())) == 1
+    nudge = [{"kind": "doc", "title": "I can nudge Dana about the stats", "preview": [{"label": "Doc", "value": "Stats"}]}]
+    assert maker.check(nudge, alone, set()) == []
+    nouns = [{"kind": "doc", "title": t, "preview": [{"label": "Doc", "value": "Note"}]}
+             for t in ("I can draft the welcome message Dana asked for", "I can write a nudge Dana can send the board",
+                       "I can draft a ping Dana can send")]
+    assert len(maker.check(nouns, alone, set())) == 3
+    james = maker.Inputs("INBOUND\n- x", calendar=False, apps=[], team=[], me=[("James Ross", "james@co.example")])
+    flight = [{"kind": "doc", "title": "I can ask James' assistant to book the flight",
+               "preview": [{"label": "Doc", "value": "Flight note"}]}]
+    assert len(maker.check(flight, james, set())) == 1
+    assert [o.title for o in maker.check(namesakes[2:] + assistant, alone, set())] == [
+        "I can get Dana's travel booked", "I can ask Dana Lee's assistant to book it",
+    ]
+
+
+def test_the_pass_knows_who_it_is_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(maker, "_live", lambda *_a: ([], False, [], []))
+    monkeypatch.setattr(maker, "_goals", lambda: [])
+    monkeypatch.setattr(maker, "_team", lambda: [])
+    monkeypatch.setattr(maker, "person_for", lambda *_a: SimpleNamespace(id=1, full_name="Rufus", email=ME, role="", kind="team"))
+    assert maker.gather(ME, 1, principal=True).me == [("Rufus", ME.lower())]
+    # Signed in with another address than People's: both are theirs.
+    monkeypatch.setattr(maker, "person_for", lambda *_a: SimpleNamespace(id=1, full_name="Rufus", email="r@co.example", role="", kind="team"))
+    assert maker.gather(ME, 1, principal=True).me == [("Rufus", ME.lower()), ("Rufus", "r@co.example")]
+
+
 def test_a_run_left_working_can_be_started_again(monkeypatch: pytest.MonkeyPatch) -> None:
     o = _offer()
     take_on.put_made(ME, [o])

@@ -15,6 +15,8 @@ be done:
 - a meeting needs a calendar this person has connected;
 - a change in an app names an app that is connected;
 - a message to a teammate names someone on the team;
+- no step goes to the person it is offered to: no To naming them, no title
+  asking them something ("I can ask Rufus..." on Rufus's own list);
 - any email address an offer names was in what the pass read;
 - a kind this person turned down twice lately is not offered;
 - nothing about the same thing as an offer already turned down, done, set
@@ -49,7 +51,7 @@ from openexecutive.briefing import take_on
 logger = logging.getLogger(__name__)
 
 # Bump when the prompt changes, so the next pass runs over the same inputs.
-PROMPT_VERSION = "5"
+PROMPT_VERSION = "6"
 # At most one pass a day per person.
 PASS_EVERY = timedelta(hours=20)
 # When fewer than Home's few are left to offer, a pass tops the list up,
@@ -112,6 +114,8 @@ SYSTEM = (
     'and name it in the preview with the label "App". "message" only to someone under TEAM, '
     'named in the preview with the label "To", and the title names that same person: someone not under '
     'TEAM gets no message (ask a teammate to pass it on, naming that teammate).\n'
+    "- Never a step to the person themself (PERSON): no email, follow-up or message to them, and never "
+    "ask them about their own unanswered check-in or card; they are the one reading the offer.\n"
     "- Email addresses only as written in the data.\n\n"
     "Reply with a JSON array, best first, at most 4 items, of objects with these keys:\n"
     '- "kind": one of the kinds above\n'
@@ -459,9 +463,12 @@ class Inputs:
         self, text: str, *, calendar: bool, apps: list[str], team: list[tuple[str, str]],
         listed: list[str] | None = None, own: OnItsOwn | None = None,
         senders: list[tuple[str, str]] | None = None, unanswered: list[tuple[str, str]] | None = None,
-        already: list[str] | None = None,
+        already: list[str] | None = None, me: list[tuple[str, str]] | None = None,
     ) -> None:
         self.text = text
+        # The person the offers are for ((name, email)): a step is never to
+        # them ("I can ask Rufus..." on Rufus's own list).
+        self.me = me or []
         # What each offer already turned down, done, set aside or listed is
         # about, for ``check``.
         self.already = already or []
@@ -516,6 +523,9 @@ def gather(email: str, person_id: int | None, *, principal: bool, now: datetime 
         _cut("\n\n".join(parts), _INPUT_MAX), calendar=calendar, apps=apps, team=team,
         listed=[kind for kind, _ in listed], own=own, senders=senders,
         unanswered=unanswered, already=take_on.about_already(email),
+        me=[(getattr(person, "full_name", "") or "", a) for a in dict.fromkeys(
+            x for x in (email.lower(), (getattr(person, "email", "") or "").lower()) if x
+        )],
     )
 
 
@@ -559,6 +569,10 @@ def check(
     team = [(n.casefold(), e) for n, e in inputs.team]
     senders = [(n.casefold(), e) for n, e in inputs.senders] if inputs.own.inbox else []
     unanswered = [(n.casefold(), e) for n, e in inputs.unanswered] if inputs.own.inbox else []
+    me = [(_clean_name(n).casefold(), e) for n, e in inputs.me if _clean_name(n) or e]
+    # Everyone named with an address in what the pass read (a meeting's
+    # guests, a stuck thread), so a namesake there isn't taken for the reader.
+    read_people = _named_before_addresses(inputs.text) + _other_full_names(inputs.text, inputs.me)
     # Only what the offer being changed already was: a rewrite that turns to
     # something else on its own (another sender, another kind) still drops.
     was_own = (changing.kind, runs_on_its_own(
@@ -591,6 +605,14 @@ def check(
         own = runs_on_its_own(kind, values, said)
         if own and not (kind == was_own[0] and own <= was_own[1]):
             drop("already on its own")
+            continue
+        # Or tell me ("email it to me instead") is the person asking for it.
+        if me and changing is None and _to_themself(title, values.get("to", ""), me, [
+            *team, *((n.casefold(), e) for n, e in [*inputs.senders, *inputs.unanswered, *read_people]),
+        ]):
+            # "I can ask Rufus whether..." with To: Rufus, on Rufus's own
+            # list (11-30): a step to the person reading it does nothing.
+            drop("to the person themself")
             continue
         if kind == "meeting" and not inputs.calendar:
             drop("meeting without a calendar")
@@ -666,6 +688,106 @@ def _asks_someone_else(title: str, to: str, team: list[tuple[str, str]]) -> bool
         if word in names or (ask and ask != "know"):
             return True
     return False
+
+
+def _other_full_names(text: str, me: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Anyone the pass read by the reader's first name and another surname
+    ("Slack, Dana Smith at 10:00" for the reader Dana Ross), with no
+    address: a namesake, so the first name alone isn't the reader."""
+    out: list[tuple[str, str]] = []
+    for full, _ in me:
+        parts = _clean_name(full).split()
+        # Only a reader with a surname: after a one-word name ("Rufus Q3
+        # numbers") a capital is anything.
+        if len(parts) < 2:
+            continue
+        own = {p.casefold().rstrip(".") for p in parts[1:]}
+        for m in re.finditer(rf"\b{re.escape(parts[0])}[ \t]+([A-Z][\w-]*)", text):
+            word = m.group(1)
+            # Their own surname (also "Smith's") or a middle initial is them.
+            if len(word) < 3 or word.casefold() in own:
+                continue
+            out.append((f"{parts[0]} {word}", ""))
+    return out
+
+
+_NAME_WORD_RE = re.compile(r"[A-Z][\w'’.-]*")
+# An address as the pass writes it: "Mara Quinn (mquinn@x.com)", or
+# "Mara Quinn <mquinn@x.com>".
+_BRACKETED_RE = re.compile(r"[<(]([^<>()\s@]{1,64}@[^<>()\s]{1,253})[>)]")
+
+
+def _named_before_addresses(text: str) -> list[tuple[str, str]]:
+    """The name just before an address the pass read ("Renewal call Dana
+    <dana@...>" gives Dana), with that address: the capitalised words right
+    before it, back to the last address or comma on its line."""
+    out: list[tuple[str, str]] = []
+    for m in _BRACKETED_RE.finditer(text):
+        start = max(text.rfind(c, 0, m.start()) for c in "\n>),") + 1
+        name: list[str] = []
+        for w in reversed(text[start : m.start()].split()[-3:]):
+            if not _NAME_WORD_RE.fullmatch(w):  # "dear", "Cc:", "with"
+                break
+            name.insert(0, w)
+        # Each word may start the name ("From Dana", "Meeting With Dana").
+        out += [(" ".join(name[i:]), m.group(1).lower()) for i in range(len(name))]
+    return out
+
+
+def _clean_name(name: str) -> str:
+    return " ".join((name or "").split())
+
+
+# "ask Rufus", "remind Rufus Smith": who a title says it asks or tells.
+# Not "get"/"let" or a possessive ("get Rufus's travel booked" is for them).
+_NOT_SURNAME_RE = re.compile(
+    r"[A-Z0-9]{2,}|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|January|February|March|April|May|June|July"
+    r"|August|September|October|November|December|Today|Tomorrow|Tonight"
+)
+_TELLS_RE = re.compile(
+    # Verbs only ("the welcome message Rufus asked for" names no one asked),
+    # and never after "a", "an" or "the" ("a ping Rufus can send").
+    r"(?<!\ba\s)(?<!\ban\s)(?<!\bthe\s)\b(?i:ask|asking|tell|telling|remind|reminding|ping|pinging|nudge|nudging|chase|chasing|messaging)\s+"
+    r"([A-Z][\w-]*)((?:\s+[A-Z][\w-]*)?)(?!['’]|[\w-]|\s+[A-Z])"
+)
+
+
+def _to_themself(title: str, to: str, me: list[tuple[str, str]], others: list[tuple[str, str]]) -> bool:
+    """Whether a step goes to the person it is offered to: its To is them,
+    or its title asks, tells or reminds them ("I can ask Rufus
+    whether..."). ``me`` and ``others`` (the team, inbox senders, the
+    unanswered) are (casefolded name, email). A To with an address is them
+    only by their own address; a name is them only when it is their whole
+    name, or their first name alone that no one in ``others`` shares (Dana
+    Smith the customer is not Dana Ross the reader)."""
+    mine = {e for _, e in me if e}
+    fulls = {n for n, _ in me if n}
+    # The reader in their own inbox (a note to self, copied on a waiting
+    # email) is not a namesake.
+    others = [(o, e) for o, e in others if not ((e and e in mine) or o in fulls)]
+    firsts = {n.split()[0] for n in fulls} - {o.split()[0] for o, _ in others if o}
+
+    def is_me(name: str) -> bool:
+        name = " ".join(name.casefold().split())
+        return name in fulls or name in firsts
+
+    to = to.strip()
+    if to:
+        # A To decides, by name as by address, and only when everyone in it
+        # is them ("Kim, dana@co.example" goes to Kim too). A title is read
+        # only for a step with no To (a doc).
+        addresses = {a.lower() for a in _EMAIL_RE.findall(to)}
+        names = [n.strip(" <>()\"'") for n in re.split(r"[,;]|\band\b", _EMAIL_RE.sub("", to))]
+        names = [n for n in names if n]
+        return (not addresses or addresses <= mine) and all(is_me(n) for n in names)
+    # The first one asked is who it goes to ("ask Sam to remind Dana" asks
+    # Sam). "remind Rufus Friday", "ask Rufus ASAP": a day, month or acronym
+    # after the name isn't a surname.
+    asked = _TELLS_RE.search(title)
+    if asked is None:
+        return False
+    first, rest = asked.group(1), asked.group(2)
+    return is_me(first + rest) or (_NOT_SURNAME_RE.fullmatch(rest.strip()) is not None and is_me(first))
 
 
 def _names_any(text: str, people: list[tuple[str, str]]) -> bool:
