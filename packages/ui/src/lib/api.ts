@@ -5627,7 +5627,38 @@ export async function declineRosterRequest(id: number): Promise<void> {
 export async function archivePerson(id: number): Promise<void> {
   const res = await fetch(`${API_BASE}/people/${id}/archive`, { method: "POST" });
   if (res.status === 403) throw new Error(PEOPLE_PRINCIPAL_ONLY);
-  if (!res.ok) throw new Error(`Failed to archive person: ${res.statusText}`);
+  if (!res.ok) throw new Error(`Couldn't delete them: ${res.statusText}`);
+}
+
+/** Delete `id` and move its addresses, contact details and any role,
+ *  company or relationship the other lacks onto `intoId`. */
+export async function mergePerson(id: number, intoId: number): Promise<Person> {
+  const res = await fetch(`${API_BASE}/people/${id}/merge`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ into_person_id: intoId }),
+  });
+  if (res.status === 403) throw new Error(PEOPLE_PRINCIPAL_ONLY);
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(typeof body?.detail === "string" ? body.detail : `Couldn't merge them: ${res.statusText}`);
+  }
+  return res.json();
+}
+
+export interface LikelySame {
+  id: number;
+  full_name: string;
+}
+
+/** Who `id` is probably a duplicate of, best first. */
+export async function getLikelySame(id: number): Promise<LikelySame[]> {
+  try {
+    const res = await fetch(`${API_BASE}/people/${id}/likely-same`);
+    return res.ok ? await res.json() : [];
+  } catch {
+    return [];
+  }
 }
 
 // Attunement — open loops: things a person committed to or was asked for in

@@ -1066,28 +1066,35 @@ def archive_person(person_id: int, db_path: Path | None = None) -> bool:
         if archived and _table_exists(conn, "person_emails"):
             conn.execute("DELETE FROM person_emails WHERE person_id = ?", (person_id,))
     if archived and db_path is None:
-        # An archived person can no longer be chased, so their open loops
-        # would otherwise sit in /today forever. Only on the live store: a
-        # caller passing its own db_path owns its own episodic DB too.
-        try:
-            from openexecutive.attunement.open_loops import close_loops_for_person
-
-            close_loops_for_person(person_id, reason="owner_archived")
-        except Exception:
-            logger.warning("archive_person: closing open loops failed", exc_info=True)
-        try:
-            from openexecutive.attunement.style import delete_profile
-
-            delete_profile(person_id)
-        except Exception:
-            logger.warning("archive_person: dropping working style failed", exc_info=True)
-        try:
-            from openexecutive.people.contact_notes import forget
-
-            forget(person_id)
-        except Exception:
-            logger.warning("archive_person: dropping the contact note failed", exc_info=True)
+        # Only on the live store: a caller passing its own db_path owns its
+        # own episodic DB too.
+        after_archive(person_id)
     return archived
+
+
+def after_archive(person_id: int) -> None:
+    """What deleting someone from People also drops, best-effort: an
+    archived person can no longer be chased, so their open loops would
+    otherwise sit in /today forever, and their working style and the
+    Executive's note on them go with them."""
+    try:
+        from openexecutive.attunement.open_loops import close_loops_for_person
+
+        close_loops_for_person(person_id, reason="owner_archived")
+    except Exception:
+        logger.warning("archive_person: closing open loops failed", exc_info=True)
+    try:
+        from openexecutive.attunement.style import delete_profile
+
+        delete_profile(person_id)
+    except Exception:
+        logger.warning("archive_person: dropping working style failed", exc_info=True)
+    try:
+        from openexecutive.people.contact_notes import forget
+
+        forget(person_id)
+    except Exception:
+        logger.warning("archive_person: dropping the contact note failed", exc_info=True)
 
 
 def find_approvers(

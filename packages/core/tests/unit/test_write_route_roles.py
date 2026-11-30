@@ -82,6 +82,7 @@ ADMIN: dict[tuple[str, str], dict[str, Any] | None] = {
     ("POST", "/people"): {"full_name": "New Person"},
     ("PATCH", "/people/{person_id}"): {},
     ("POST", "/people/{person_id}/archive"): None,
+    ("POST", "/people/{person_id}/merge"): {"into_person_id": 2},
     ("POST", "/people/requests/{request_id}/approve"): {},
     ("POST", "/people/requests/{request_id}/decline"): None,
 }

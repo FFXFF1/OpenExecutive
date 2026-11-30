@@ -528,8 +528,15 @@ def summarize_action(
             payload["link"] = f"/people/{pid}"
     elif tool_name == "archive_person":
         pid = tool_input.get("person_id")
-        payload["summary"] = f"Archived person #{pid}" if pid else "Archived a person"
-        payload["target"] = str(pid) if pid else None
+        into = (parsed or {}).get("into") if parsed else None
+        if parsed is not None and parsed.get("status") == "merged" and isinstance(into, int):
+            name = str(parsed.get("full_name") or "")
+            payload["summary"] = f"Merged #{pid} into {name}" if name else f"Merged #{pid} into #{into}"
+            payload["target"] = name or str(into)
+            payload["link"] = f"/people/{into}"
+        else:
+            payload["summary"] = f"Deleted person #{pid}" if pid else "Deleted a person"
+            payload["target"] = str(pid) if pid else None
     elif tool_name == "set_department_head":
         slug = tool_input.get("department_slug", "")
         payload["summary"] = f"Set {slug} department head" if slug else "Set department head"

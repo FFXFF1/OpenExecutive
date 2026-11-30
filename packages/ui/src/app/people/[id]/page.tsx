@@ -7,6 +7,7 @@ import { type FormEvent, Fragment, type ReactNode, useCallback, useEffect, useId
 import { ChatAppPickers } from "@/components/people/ChatAppPickers";
 import { PersonContactChanges, PersonContactNote } from "@/components/people/ContactChanges";
 import PersonCard, { CHANNELS } from "@/components/people/PersonCard";
+import RemovePerson, { SamePersonNotice, deleteLine } from "@/components/people/RemovePerson";
 import ReplyHabits from "@/components/people/ReplyHabits";
 import { TeamModeSwitch } from "@/components/people/TeamModeSwitch";
 import { usePageCrumb } from "@/components/shell/PageCrumb";
@@ -753,14 +754,14 @@ export default function PersonDetailPage() {
   }
 
   async function doArchive() {
-    if (!window.confirm("Archive this person? Archiving removes them from routing and the active roster: they won't receive new assignments, but their history is preserved.")) return;
+    if (!person || !window.confirm(deleteLine(person.full_name))) return;
     setArchiving(true);
     setSaveErr(null);
     try {
       await archivePerson(personId);
       router.push("/people");
     } catch (e) {
-      setSaveErr(e instanceof Error ? e.message : "Archive failed");
+      setSaveErr(e instanceof Error ? e.message : "Couldn't delete them");
       setArchiving(false);
     }
   }
@@ -785,7 +786,7 @@ export default function PersonDetailPage() {
   const menuItems = [
     ...(person && !editing ? [{ label: "Edit all details", onSelect: () => setEditing(true) }] : []),
     ...(person && !person.is_principal && !person.archived
-      ? [{ label: archiving ? "Archiving…" : "Archive person", danger: true, disabled: archiving, onSelect: () => void doArchive() }]
+      ? [{ label: archiving ? "Deleting…" : "Delete", danger: true, disabled: archiving, onSelect: () => void doArchive() }]
       : []),
   ];
 
@@ -826,7 +827,7 @@ export default function PersonDetailPage() {
                     )}
                     {person.archived && (
                       <span className="inline-block px-2 py-0.5 rounded-full text-xs font-medium bg-rose-500/10 text-rose-500">
-                        Archived
+                        Deleted
                       </span>
                     )}
                   </div>
@@ -865,6 +866,10 @@ export default function PersonDetailPage() {
                   <OverflowMenu label={`More actions for ${person.full_name}`} items={menuItems} />
                 </div>
               </div>
+
+              {viewerIsPrincipal && !person.archived && !person.is_principal && !editing && (
+                <SamePersonNotice person={person} onMerged={(into) => router.push(`/people/${into.id}`)} />
+              )}
 
               {saveErr && (
                 <div className="mb-4 p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-[15px]">
@@ -1086,6 +1091,14 @@ export default function PersonDetailPage() {
                 <div className="mt-4">
                   <PersonContactNote note={contactNote} personId={personId} onChange={setContactNote} compact />
                 </div>
+              )}
+
+              {viewerIsPrincipal && !editing && !person.archived && !person.is_principal && (
+                <RemovePerson
+                  person={person}
+                  onDeleted={() => router.push("/people")}
+                  onMerged={(into) => router.push(`/people/${into.id}`)}
+                />
               )}
 
               {!person.archived && !contact && (

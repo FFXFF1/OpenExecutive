@@ -831,6 +831,22 @@ def _rule_targets(tool: str, tool_input: dict[str, Any]) -> tuple[list[str], lis
     company meets a meeting with them too. Someone the People list doesn't
     have counts as someone new."""
     addresses, names = _targets(tool, tool_input)
+    into = tool_input.get("merge_into_person_id") if tool == "archive_person" else None
+    if into is not None and into != "":
+        # A merge gives the other person the entry's addresses: a rule
+        # naming them sees it too.
+        from openexecutive.people import store
+
+        try:
+            other = store.get_person(int(into))
+        except (TypeError, ValueError):
+            other = None
+        if other is None:
+            addresses.append(f"unknown-person:{into}")
+        else:
+            addresses.extend(a for a in [other.email, *other.email_aliases] if a)
+            if other.full_name:
+                names.append(other.full_name)
     if tool not in _BOOK_TOOLS:
         return addresses, names
     raw = tool_input.get("attendee_person_ids")
@@ -2021,7 +2037,7 @@ def learned_note(*, db_path: Path | None = None) -> str:
 # --------------------------------------------------------------------------- #
 
 _TOOL_LABELS: dict[str, str] = {
-    "archive_person": "Remove someone from the team",
+    "archive_person": "Delete someone from People",
     "assign_open_loop": "Assign something to someone",
     "cancel_calendar_event": "Cancel a meeting",
     "create_calendar_event": "Book a meeting",
@@ -2150,6 +2166,21 @@ def summarize(tool: str, tool_input: dict[str, Any], *, mcp: bool = False, quote
             person = get_person(int(tool_input.get("person_id")))  # type: ignore[arg-type]
             if person is not None:
                 label = f"Message {person.full_name or person.email}"
+        except Exception:
+            pass
+    elif tool == "archive_person":
+        # Who comes off People, and for a merge who gets their addresses.
+        try:
+            from openexecutive.people.store import get_person
+
+            gone = get_person(int(tool_input.get("person_id")))  # type: ignore[arg-type]
+            into = tool_input.get("merge_into_person_id")
+            kept = get_person(int(into)) if into is not None and into != "" else None
+            if gone is not None and into not in (None, ""):
+                who = (kept.full_name or kept.email) if kept is not None else f"person #{into}"
+                label = f"Merge {gone.full_name or gone.email} into {who}"
+            elif gone is not None:
+                label = f"Delete {gone.full_name or gone.email} from People"
         except Exception:
             pass
     elif tool == "send_text":

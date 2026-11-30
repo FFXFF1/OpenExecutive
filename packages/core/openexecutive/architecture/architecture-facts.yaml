@@ -1351,8 +1351,10 @@ routing:
     `list_people`, `upsert_person`, `archive_person`, and
     `set_department_head` (openexecutive.orchestrator.people_tools) let
     the Executive manage the People roster directly from a chat turn —
-    create or update a person, soft-delete them, or assign a department
-    head. Writes call `people_registry.invalidate()` /
+    create or update a person, soft-delete them (optionally first merging
+    them into the right entry for the same person, `merge_into_person_id`,
+    via `people.merge`), or assign a department head. A new person named
+    only after their address ("q117" for q117@) is bad input. Writes call `people_registry.invalidate()` /
     `departments.registry.invalidate()` so subsequent reads see the new
     state, and `set_department_head` also calls
     `ensure_head_persona_override` so the head-voice plumbing fires.

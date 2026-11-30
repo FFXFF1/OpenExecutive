@@ -200,14 +200,21 @@ UPSERT_PERSON_TOOL: dict[str, Any] = {
 ARCHIVE_PERSON_TOOL: dict[str, Any] = {
     "name": "archive_person",
     "description": (
-        "Soft-delete a person from the roster by id. Reversible by an admin "
-        "via direct DB edit; the person stops appearing in normal listings "
-        "and approval lookups. Use when someone leaves the company."
+        "Delete a person from People by id: they stop appearing in listings "
+        "and approval lookups and are never added again. Use when someone "
+        "leaves the company, or an entry is wrong. When the entry is the same "
+        "person as someone else on People (\"q117\" kept from Quinton's "
+        "address), pass merge_into_person_id: their addresses, contact details "
+        "and any role, company or relationship the other lacks move there first."
     ),
     "input_schema": {
         "type": "object",
         "properties": {
-            "person_id": {"type": "integer", "description": "Id of the person to archive."},
+            "person_id": {"type": "integer", "description": "Id of the person to delete."},
+            "merge_into_person_id": {
+                "type": "integer",
+                "description": "Id of the right entry for the same person, to keep what this one knows.",
+            },
         },
         "required": ["person_id"],
     },
@@ -1237,6 +1244,13 @@ async def handle_upsert_person(tool_input: dict[str, Any]) -> str:
             if not value:
                 return _bad(f"details: that doesn't look like a {detail_kind}")
             details.append(ContactDetail(kind=detail_kind, value=value))  # type: ignore[arg-type]
+    from openexecutive.people.merge import handle_name
+
+    if existing is None and handle_name(full_name, tool_input.get("email")):
+        return _bad(
+            f"{full_name!r} is the start of their email address, not their name: "
+            "use their real name (from the conversation or their mail), or ask who it is"
+        )
     kwargs: dict[str, Any] = {
         "full_name": full_name,
         "role": str(tool_input.get("role", "") or ""),
@@ -1348,6 +1362,34 @@ async def handle_archive_person(tool_input: dict[str, Any]) -> str:
     except (KeyError, TypeError, ValueError) as exc:
         _audit("archive_person", "write", False, f"archive_person bad input: {exc}", {"error": str(exc)[:300]})
         return json.dumps({"error": f"bad arguments: {exc}"})
+
+    into = tool_input.get("merge_into_person_id")
+    if into is not None:
+        from openexecutive.people.merge import MergeError, merge_into
+
+        try:
+            into_id = int(into)
+            merged = merge_into(person_id, into_id)
+        except (TypeError, ValueError, MergeError) as exc:
+            _audit("archive_person", "write", False, f"archive_person merge id={person_id}: {exc}", {"error": str(exc)[:300]})
+            return json.dumps({"error": str(exc)})
+        except Exception as exc:
+            logger.exception("archive_person: merge failed")
+            _audit("archive_person", "write", False, f"archive_person merge FAILED id={person_id}: {exc}", {"error": str(exc)[:300]})
+            return json.dumps({"error": str(exc)})
+        people_registry.invalidate()
+        # As for a new address on upsert: nothing reaches it until the next turn.
+        _hold_until_next_turn(into_id)
+        # An address it moved may answer a pending roster request.
+        from openexecutive.integrations.roster_intake import after_roster_write
+
+        after_roster_write()
+        _audit(
+            "archive_person", "write", True,
+            f"archive_person id={person_id} merged into {into_id}",
+            {"person_id": person_id, "merged_into": into_id, "archived": True},
+        )
+        return json.dumps({"status": "merged", "person_id": person_id, "into": into_id, "full_name": merged.full_name})
 
     try:
         archived = people_store.archive_person(person_id)

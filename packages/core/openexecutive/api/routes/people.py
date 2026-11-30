@@ -589,6 +589,49 @@ def archive_person(person_id: int, request: Request) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+class MergeIn(BaseModel):
+    into_person_id: int
+
+
+@router.post("/people/{person_id}/merge", response_model=Person)
+def merge_person(person_id: int, body: MergeIn, request: Request) -> Person:
+    """Delete ``person_id`` and move its addresses, contact details and any
+    role, company or relationship the other lacks onto ``into_person_id``
+    (``people.merge``). Who may: as for archive."""
+    from openexecutive.people.merge import MergeError, merge_into
+
+    _require_roster_owner(request)
+    _visible_person(person_id, request)
+    _visible_person(body.into_person_id, request)
+    try:
+        merged = merge_into(person_id, body.into_person_id)
+    except MergeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    people_registry.invalidate()
+    _after_roster_write()
+    return _shown([merged], request)[0]
+
+
+class LikelySame(BaseModel):
+    id: int
+    full_name: str
+
+
+@router.get("/people/{person_id}/likely-same", response_model=list[LikelySame])
+def likely_same_people(person_id: int, request: Request) -> list[LikelySame]:
+    """Who ``person_id`` is probably a duplicate of, best first, for the
+    card's Merge offer (``people.merge.likely_same``). Contacts only to the
+    principal, as everywhere on People."""
+    from openexecutive.people.merge import likely_same
+
+    _visible_person(person_id, request)
+    return [
+        LikelySame(id=p.id, full_name=p.full_name)
+        for p in likely_same(person_id, include_contacts=caller_is_principal(request))
+        if p.id is not None
+    ]
+
+
 # --------------------------------------------------------------------------- #
 # Open loops (attunement) — what each person owes
 # --------------------------------------------------------------------------- #

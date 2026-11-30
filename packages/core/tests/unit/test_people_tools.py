@@ -263,6 +263,33 @@ def test_archive_missing_person_returns_not_found() -> None:
     assert result["status"] == "not_found"
 
 
+def test_archive_merges_a_wrong_entry_into_the_right_one() -> None:
+    wrong = people_store.upsert_person(full_name="q117", email="q117@home.example", kind="contact")
+    right = people_store.upsert_person(full_name="Quinton", kind="contact")
+    result = _call(handle_archive_person, {"person_id": wrong, "merge_into_person_id": right})
+    assert result["status"] == "merged"
+    assert people_store.get_person(wrong).archived  # type: ignore[union-attr]
+    assert people_store.get_person(right).email == "q117@home.example"  # type: ignore[union-attr]
+
+
+def test_archive_merge_into_itself_is_an_error() -> None:
+    pid = people_store.upsert_person(full_name="Quinton", kind="contact")
+    result = _call(handle_archive_person, {"person_id": pid, "merge_into_person_id": pid})
+    assert "error" in result
+    assert not people_store.get_person(pid).archived  # type: ignore[union-attr]
+
+
+def test_upsert_will_not_name_a_new_person_after_their_address() -> None:
+    result = _call(handle_upsert_person, {"full_name": "q117", "email": "q117@home.example", "kind": "contact"})
+    assert "error" in result
+    assert "q117@home.example" not in {p.email for p in people_store.list_people(include_contacts=True)}
+    ok = _call(handle_upsert_person, {"full_name": "Quinton Johnson", "email": "q117@home.example", "kind": "contact"})
+    assert ok["status"] == "ok"
+    # A first name that is also the address's start is still a name.
+    john = _call(handle_upsert_person, {"full_name": "John", "email": "john@x.example", "kind": "contact"})
+    assert john["status"] == "ok"
+
+
 # --------------------------------------------------------------------------- #
 # set_department_head
 # --------------------------------------------------------------------------- #
