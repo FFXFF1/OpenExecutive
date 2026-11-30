@@ -181,6 +181,48 @@ def test_the_week_splits_by_side_for_each_job(owner: Any) -> None:
     assert week.went == week.went_as_you + week.went_as_me
 
 
+def test_what_was_asked_for_in_chat_did_not_go_on_its_own(owner: Any) -> None:
+    ttl.record(scope=ttl.SCOPE_EXECUTIVE, source="chat", tool="call_for_me", summary="Called Sam", status="done")
+    ttl.record(scope=ttl.SCOPE_EXECUTIVE, source="chat", tool="send_text", summary="Texted Lee", status="done")
+    ttl.record(scope=ttl.SCOPE_EXECUTIVE, source="scheduled", tool="message_person", summary="Messaged Sam",
+               status="done")
+    week = go_on_its_own.week(owner.id, as_you=False, as_me_done=True)
+    assert (week.went, week.went_as_me) == (1, 1)
+
+
+def _held(decision_class: str, person_id: int, payload: dict[str, Any], status: str) -> int:
+    card = ledger.create_decision_instance(
+        decision_class=decision_class, department="", originating_session_id=None, proposed_payload=payload,
+        idempotency_key=None, gate_mode="propose", approver_person_id=person_id, confidence=None,
+    )
+    if status != ledger.STATUS_PROPOSED:
+        ledger.mark_resolved(card, status, resolver_person_id=person_id)
+    return card
+
+
+def test_every_card_held_for_the_reader_counts_as_waited(owner: Any) -> None:
+    from openexecutive.orchestrator import app_control, department_gate
+
+    _held(department_gate.DECISION_CLASS, owner.id, {"summary": "Text Dana"}, ledger.STATUS_APPROVED_UNCHANGED)
+    _held(department_gate.DECISION_CLASS, owner.id, {"summary": "Call Dana"}, ledger.STATUS_REJECTED)
+    # The shape app_control._leave_card writes: the item's name, and the card's words.
+    _held(app_control.DECISION_CLASS, owner.id, {"action": "delete", "id": "s1", "value": "", "title": "Q3 plan",
+          "card": "Delete the chat \u201cQ3 plan\u201d\nIt can't be undone."}, ledger.STATUS_PROPOSED)
+    _held(ttl.DECISION_CLASS, owner.id, {"headline": "Chase the invoice"}, ledger.STATUS_PROPOSED)
+    week = go_on_its_own.week(owner.id, as_you=False, as_me_done=True)
+    assert (week.waited, week.waited_as_me, week.approved, week.declined) == (4, 4, 1, 1)
+    assert {i.label for i in week.items} == {"Text Dana", "Call Dana", "Delete the chat \u201cQ3 plan\u201d", "Chase the invoice"}
+    # A card closed because it couldn't be kept with its person never reached anyone.
+    lost = _held(app_control.DECISION_CLASS, owner.id, {"title": "x", "card": "Rename x"}, ledger.STATUS_PROPOSED)
+    ledger.close_externally(lost, reason=app_control.NOT_KEPT)
+    unseen = _held(app_control.DECISION_CLASS, owner.id, {"title": "y", "card": "Rename y"}, ledger.STATUS_PROPOSED)
+    ledger.close_externally(unseen, reason=app_control.NOT_ON_NEEDS_YOU)
+    assert go_on_its_own.week(owner.id, as_you=False, as_me_done=True).waited == 4
+    # Someone else's held step is theirs to count, not the reader's.
+    _held(department_gate.DECISION_CLASS, owner.id + 1, {"summary": "Text Kai"}, ledger.STATUS_PROPOSED)
+    assert go_on_its_own.week(owner.id, as_you=False, as_me_done=True).waited == 4
+
+
 def test_a_card_that_lapsed_is_not_declined(owner: Any) -> None:
     _reply(owner.id, KENJI, reason="stranger", status=ledger.STATUS_AUTO_NO_RESPONSE)
     week = go_on_its_own.week(owner.id, as_you=True, as_me_done=False)
