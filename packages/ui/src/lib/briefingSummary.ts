@@ -122,7 +122,7 @@ export function homeHeadline(
   const lead = clear
     ? "All clear."
     : none
-      ? "Nothing needs you."
+      ? "Nothing waiting on your OK."
       : needsYou === 1
         ? "One thing needs you."
         : `${needsYou} things need you.`;
@@ -134,7 +134,7 @@ export function homeHeadline(
         : watching > 0
           ? `I'm watching ${watching} ${plural(watching, "thing", "things")} for you.`
           : "";
-  return { lead, rest: [clear ? "Nothing needs you." : "", did].filter(Boolean).join(" "), clear };
+  return { lead, rest: [clear ? "You're all caught up." : "", did].filter(Boolean).join(" "), clear };
 }
 
 /** Whether something is off track that isn't an item in Needs you: a

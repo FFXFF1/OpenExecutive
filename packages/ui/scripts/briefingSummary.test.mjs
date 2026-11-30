@@ -85,10 +85,10 @@ test("Home's headline says what needs you, then what it handled and watches", ()
   });
   assert.deepEqual(homeHeadline(3, 4, 0), { lead: "3 things need you.", rest: "I handled 4 since yesterday.", clear: false });
   assert.deepEqual(homeHeadline(2, 0, 0), { lead: "2 things need you.", rest: "", clear: false });
-  assert.deepEqual(homeHeadline(0, 0, 0), { lead: "All clear.", rest: "Nothing needs you.", clear: true });
-  assert.equal(homeHeadline(0, 0, 2).rest, "Nothing needs you. I'm watching 2 things for you.");
-  assert.equal(homeHeadline(0, 0, 1).rest, "Nothing needs you. I'm watching 1 thing for you.");
-  assert.equal(homeHeadline(0, 3, 0).rest, "Nothing needs you. I handled 3 since yesterday.");
+  assert.deepEqual(homeHeadline(0, 0, 0), { lead: "All clear.", rest: "You're all caught up.", clear: true });
+  assert.equal(homeHeadline(0, 0, 2).rest, "You're all caught up. I'm watching 2 things for you.");
+  assert.equal(homeHeadline(0, 0, 1).rest, "You're all caught up. I'm watching 1 thing for you.");
+  assert.equal(homeHeadline(0, 3, 0).rest, "You're all caught up. I handled 3 since yesterday.");
 });
 
 test("hand me something lists the asks with words, each once, four at most", () => {
@@ -149,9 +149,9 @@ test("the teammates row tells apart two people who share a first name", () => {
 });
 
 test("the headline doesn't say all clear while something is off track", () => {
-  assert.deepEqual(homeHeadline(0, 0, 0, true), { lead: "Nothing needs you.", rest: "", clear: false });
+  assert.deepEqual(homeHeadline(0, 0, 0, true), { lead: "Nothing waiting on your OK.", rest: "", clear: false });
   assert.deepEqual(homeHeadline(0, 3, 1, true), {
-    lead: "Nothing needs you.",
+    lead: "Nothing waiting on your OK.",
     rest: "I handled 3 since yesterday and I'm watching 1 for you.",
     clear: false,
   });
