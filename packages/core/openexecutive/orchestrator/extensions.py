@@ -144,6 +144,12 @@ class ExtraTool:
     # workflow's progress and its report. None or "" keeps
     # ``activity_label``; an error is the same as None.
     describe: Callable[[dict[str, Any]], str | None] | None = None
+    # The website of the app one call reaches ("stripe.com"), looked up in
+    # the extension's own records from what the call names (an app's key),
+    # never a host the model wrote: the server fetches that site's icon for
+    # the chat's step. A site that appears in the call's arguments is
+    # dropped. None or "" keeps the tool's picture; an error is the same.
+    site: Callable[[dict[str, Any]], str | None] | None = None
     # Each call counts toward a workflow step's own call limit, even one a
     # step script makes (scripts otherwise get a larger allowance of their
     # own): for a tool whose every call is slow or acts somewhere, like the
@@ -380,6 +386,39 @@ def described(tool_name: str, arguments: Any) -> str | None:
     return turn_live.plain_line(said, _DESCRIBED_MAX) or None
 
 
+def registered(tool_name: str) -> bool:
+    """Whether ``tool_name`` is an installed extension's tool."""
+    load()
+    return tool_name in _tools
+
+
+def site_for(tool_name: str, arguments: Any) -> str:
+    """The website of the app one call of extension tool ``tool_name``
+    reaches (``ExtraTool.site``), when it names a public domain, else
+    ``""``. Never raises."""
+    load()
+    tool = _tools.get(tool_name)
+    if tool is None or tool.site is None or not isinstance(arguments, dict):
+        return ""
+    try:
+        site = tool.site(arguments)
+    except Exception:
+        logger.warning("extension_site_failed tool=%s", tool_name, exc_info=True)
+        return ""
+    from openexecutive.orchestrator import step_icons
+
+    site = site.strip().lower() if isinstance(site, str) else ""
+    if not step_icons.valid_site(site):
+        return ""
+    # A host the model wrote would make the server fetch from where the
+    # model chose: only a site the extension knew itself counts.
+    try:
+        said = json.dumps(arguments, default=str).lower()
+    except (TypeError, ValueError):
+        return ""
+    return "" if site in said else site
+
+
 # One line in the chat, the ellipsis included: an ``activity`` label's cap.
 _DESCRIBED_MAX = 60
 
@@ -575,6 +614,8 @@ __all__ = [
     "counts_on_step_budget",
     "described",
     "get_collection",
+    "registered",
+    "site_for",
     "has_chip",
     "in_workflow_step",
     "load",

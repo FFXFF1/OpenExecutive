@@ -39,16 +39,23 @@ const PICTURES: Record<StepIcon, IconName> = {
 };
 const BY_KIND: Record<TimelineStep["kind"], IconName> = { look: "search", work: "sparkles", do: "check-circle" };
 
+// The site whose own icon a step shows: the site it opened, or the connected
+// app it reached (Stripe, HubSpot). A step on a page shows what it did there
+// (an eye, a pointer) instead.
+function siteShown(step: TimelineStep): string {
+  return step.site && (!step.icon || step.icon === "web" || step.icon === "app") ? step.site : "";
+}
+
 // A website's own icon, fetched by the server; the step's picture if it has none.
-function SiteIcon({ site, fallback }: { site: string; fallback: IconName }) {
+function SiteIcon({ site, fallback, size = "h-5 w-5" }: { site: string; fallback: IconName | null; size?: string }) {
   const [failed, setFailed] = useState(false);
-  if (failed) return <Icon name={fallback} size="h-4 w-4" />;
+  if (failed) return fallback ? <Icon name={fallback} size="h-4 w-4" /> : null;
   return (
     // eslint-disable-next-line @next/next/no-img-element -- a tiny icon from our own API, not an optimizable asset
     <img
       src={`/api/backend/favicon/${encodeURIComponent(site)}`}
       alt=""
-      className="h-5 w-5 rounded-sm object-contain"
+      className={`${size} flex-shrink-0 rounded-sm object-contain`}
       onError={() => setFailed(true)}
     />
   );
@@ -60,9 +67,7 @@ function SiteIcon({ site, fallback }: { site: string; fallback: IconName }) {
 // has a spinning ring.
 function StepMark({ step }: { step: TimelineStep }) {
   const picture = step.icon ? PICTURES[step.icon] : BY_KIND[step.kind];
-  // The site's own icon for a step on the site itself (opening it); one on
-  // its page shows what it did there (an eye, a pointer).
-  const site = step.site && (!step.icon || step.icon === "web") ? step.site : "";
+  const site = siteShown(step);
   const dim = step.state === "tried" || step.state === "stopped";
   const tone = site
     ? "bg-white border border-line"
@@ -222,6 +227,9 @@ export default function StepsChip({
   const now = timeline.done ? null : nowLabel || chip.now;
   const { count } = chip;
   const running = !timeline.done;
+  // The app or site the running step is on, by its own icon.
+  const current = running && !nowLabel ? timeline.steps.find((s) => s.state === "current") : undefined;
+  const nowSite = current ? siteShown(current) : "";
   // A step that was stopped or didn't go through: no green tick.
   const unsettled = timeline.steps.some((s) => s.state === "stopped" || s.state === "tried");
   return (
@@ -242,6 +250,7 @@ export default function StepsChip({
           ✓
         </span>
       )}
+      {now && nowSite && <SiteIcon key={nowSite} site={nowSite} fallback={null} size="h-3.5 w-3.5" />}
       {now && <span className="min-w-0 truncate" aria-live="polite">{now}</span>}
       <span className={`flex-shrink-0 ${now ? "font-medium opacity-80" : ""}`}>{now ? `· ${count}` : count}</span>
       <span className="flex-shrink-0 font-medium opacity-80">{now ? "›" : "· See what I did ›"}</span>

@@ -3341,6 +3341,8 @@ class Executive:
                     # The step was writing something long, not the call's own
                     # kind of work (which never ran).
                     activity = {**(activity or fallback_activity(iteration=iteration)), "label": CUT_OFF_LABEL}
+                    # The call never ran: it reached no app.
+                    activity.pop("site", None)
             except Exception:
                 logger.warning(
                     "activity_label_failed iteration=%d", iteration, exc_info=True

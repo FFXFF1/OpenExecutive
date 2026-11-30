@@ -245,6 +245,9 @@ class Step:
     stopped: bool = False
     # The website it was on (``step_icons.site_of``), for the site's icon.
     site: str = ""
+    # The site is the connected app the step reached (``stripe.com``), not
+    # a page in the browser: the step shows that app's own icon.
+    app: bool = False
     # A browser line's own words before it named its site ("Looking at the
     # page"), so the next round on that page is the same step.
     plain: str = ""
@@ -286,7 +289,7 @@ class Step:
             out["found"] = list(self.found)
         if self.card_id is not None:
             out["card_id"] = self.card_id
-        icon = step_icons.icon_for(self.tool, self.kind)
+        icon = step_icons.APP if self.app and self.site else step_icons.icon_for(self.tool, self.kind)
         if icon:
             out["icon"] = icon
         # Only a step that ran shows the site it was on.
@@ -349,7 +352,7 @@ class TurnTimeline:
                 last.kind = kind_of(tool, label)
                 last.confirms = chip_follows(tool)
                 last.tool = tool
-                last.site = self._page_site(tool, item)
+                last.site, last.app = self._round_site(tool, item)
             for kind, n in reads.items():
                 last.reads[kind] = last.reads.get(kind, 0) + n
             return True
@@ -369,11 +372,15 @@ class TurnTimeline:
         tool = str(item.get("tool") or "")
         # The line names the site only once the browser says this step ran
         # there (``_step_site``), never from the page an earlier step was on.
-        site = self._page_site(tool, item)
+        site, app = self._round_site(tool, item)
         # A step whose line now names its site still takes the same round on
         # that page again ("Looking at the page" after "Looking at
         # papajohns.com"); a round that opens an address never merges into it.
-        again = last is not None and (
+        # A round in another app is a step of its own, whatever its line says.
+        same_app = last is not None and (
+            not (last.app or app) or (last.app == app and last.site == site)
+        )
+        again = last is not None and same_app and (
             last.label == label or (bool(last.plain) and last.plain == label and not step_icons.opens_page(tool))
         )
         if last is not None and not last.named and again:
@@ -389,9 +396,22 @@ class TurnTimeline:
                 confirms=chip_follows(tool),
                 tool=tool,
                 site=site,
+                app=app,
             )
         )
         return True
+
+    def _round_site(self, tool: str, item: dict[str, Any]) -> tuple[str, bool]:
+        """The site a round is on, and whether it is a connected app's (the
+        activity names it, ``activity_labels._app_site``) rather than the
+        browser's page."""
+        site = self._page_site(tool, item)
+        if site or step_icons.on_page(tool) or step_icons.opens_page(tool):
+            return site, False
+        app = item.get("site")
+        if isinstance(app, str) and step_icons.valid_site(app):
+            return app, True
+        return "", False
 
     def _page_site(self, tool: str, item: dict[str, Any]) -> str:
         """The site a round of ``tool`` is on: the page the browser last
