@@ -41,6 +41,8 @@ from openexecutive.memory.session_store import (
     list_sessions,
     list_shared_with_person,
     load_messages,
+    mark_one_reply_seen,
+    mark_seen,
     rename_session,
     rewind_last_turn,
     search_sessions,
@@ -49,6 +51,7 @@ from openexecutive.memory.session_store import (
     set_pinned,
     set_shares,
     shared_with,
+    unread_chat_count,
 )
 
 logger = logging.getLogger(__name__)
@@ -200,6 +203,23 @@ def _topic_name(raw: str) -> str:
     return name
 
 
+class UnreadChats(BaseModel):
+    """How many of the caller's own chats have a reply they haven't read."""
+
+    chats: int
+
+
+@router.get("/sessions/unread", response_model=UnreadChats)
+def get_unread(request: Request) -> UnreadChats:
+    """The Chats badge: how many of the caller's own chats the Executive
+    wrote in since they last opened them (a report back, a background turn).
+    Only their own chats count."""
+    caller = _resolve_caller_person_id(request)
+    if caller is None:
+        return UnreadChats(chats=0)
+    return UnreadChats(chats=unread_chat_count(caller))
+
+
 @router.get("/sessions/topics", response_model=ChatTopics, response_model_exclude_none=True)
 async def get_topics(request: Request) -> ChatTopics:
     """The caller's chat topics. The first time, and whenever chats are
@@ -342,7 +362,9 @@ def get_session(session_id: str, request: Request) -> SessionSummary:
 
 
 @router.get("/sessions/{session_id:session}/messages")
-def get_session_messages(session_id: str, request: Request) -> list[dict]:
+def get_session_messages(
+    session_id: str, request: Request, read: bool = True, reply: int | None = None
+) -> list[dict]:
     """The chat's messages. In a shared chat each person's message also says
     who wrote it (``sender_person_id``, ``sender_name``). The last reply
     carries ``held_steps`` while what its turn held for an outside read still
@@ -357,6 +379,21 @@ def get_session_messages(session_id: str, request: Request) -> list[dict]:
     names = {pid: name for pid, name, _ in people}
     owner_id = next((pid for pid, _, is_owner in people if is_owner), None)
     messages = load_messages(session_id, with_senders=bool(names))
+    # Reading the chat is reading what it says: what was new to the caller
+    # here no longer is (``mark_seen``), up to what this read returned. A page
+    # only checking on a chat (``read=false``) leaves it new; one that shows a
+    # single reply from it (``reply``, an ask's answer on its row) marks only
+    # that (``mark_one_reply_seen``). A failed mark leaves it new too, and
+    # never fails the read.
+    if caller is not None and read:
+        ids = {m["id"] for m in messages if isinstance(m.get("id"), int)}
+        try:
+            if reply is None:
+                mark_seen(session_id, caller, max(ids, default=0))
+            elif reply in ids:
+                mark_one_reply_seen(session_id, caller, reply)
+        except Exception:
+            logger.exception("sessions: couldn't mark %s read", session_id)
     # A reply's steps that name the reader say "you" to them; they are saved
     # with names, so each person in a shared chat reads their own wording.
     from openexecutive.orchestrator.turn_timeline import for_reader

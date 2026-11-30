@@ -318,6 +318,9 @@ class SessionSummary(BaseModel):
     # Set on the plain list: the chat's last message as one line, "You: "
     # before the person's own words, for a list that says what each chat is.
     preview: str | None = None
+    # On the plain list: how many of the Executive's messages came since the
+    # caller last opened it (a report back, a background turn); absent when none.
+    unread: int | None = None
     # When its owner pinned it to the top of their list; absent when not.
     pinned_at: str | None = None
     # The owner's topic this chat is filed under (`GET /sessions/topics`);

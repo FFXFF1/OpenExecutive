@@ -355,3 +355,24 @@ test("a step booked for later is done and booked", () => {
   assert.equal(stage.pending, false);
   assert.equal(stage.unsure, false);
 });
+
+test("a stage names the saved ids of what the row shows, oldest first", () => {
+  const sent = { type: "action_taken", tool: "send_text", summary: "Texting Dana", pending: true, send_id: 3 };
+  const went = { type: "action_taken", tool: "send_text", summary: "Texted Dana", send_id: 3 };
+  const msgs = [
+    { role: "user", content: "Text Dana" },
+    { role: "assistant", id: 11, content: "On its way.", actions: [sent] },
+    { role: "assistant", id: 14, content: "Texted Dana.", actions: [went] },
+  ];
+  const done = askStage(msgs, NOW, NOW, 0, ["send_text"]);
+  assert.equal(done.stage, "done");
+  assert.deepEqual(done.shown, [11, 14]);
+  const question = askStage(
+    [{ role: "user", content: "Text Dana" }, { role: "assistant", id: 9, content: "Which Dana?" }],
+    NOW,
+    NOW,
+    0,
+    ["send_text"],
+  );
+  assert.deepEqual(question, { stage: "asked", reply: "Which Dana?", shown: [9] });
+});

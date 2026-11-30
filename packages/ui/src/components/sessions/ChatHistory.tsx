@@ -635,6 +635,8 @@ export function ChatRow({
   const [actionError, setActionError] = useState<string | null>(null);
   const channel = sessionChannel(session.session_id);
   const sharedWithYou = !!session.shared_with_you;
+  // What the Executive wrote since the person last opened it (a report back).
+  const unread = session.unread ?? 0;
   const messages =
     matchLabel(session.match_count) ??
     `${session.message_count} message${session.message_count === 1 ? "" : "s"}`;
@@ -713,7 +715,12 @@ export function ChatRow({
           className="flex-1 min-w-0 text-left px-4 py-3.5 cursor-pointer rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
         >
           <span className="flex items-center gap-2 min-w-0">
-            <span className="text-base font-medium text-fg truncate">{sessionTitle(session)}</span>
+            {unread > 0 && (
+              <span aria-hidden className="h-2 w-2 flex-shrink-0 rounded-full bg-amber-500" />
+            )}
+            <span className={`text-base text-fg truncate ${unread > 0 ? "font-semibold" : "font-medium"}`}>
+              {sessionTitle(session)}
+            </span>
             <ChannelLogo channel={channel} label />
           </span>
           <span className="block text-sm text-fg-subtle mt-0.5">
@@ -724,6 +731,11 @@ export function ChatRow({
               </>
             ) : (
               <>
+                {unread > 0 && (
+                  <span className="font-medium text-amber-700 dark:text-amber-300">
+                    {unread === 1 ? "New reply" : `${unread} new`} ·{" "}
+                  </span>
+                )}
                 {session.pinned_at && <span className="text-fg-muted">Pinned · </span>}
                 {formatRelativeTime(session.updated_at)} · {messages}
               </>

@@ -284,7 +284,9 @@ def list_sessions(
     SQLite. Only the principal can still open them by id (see
     `api.routes.chat._session_access`).
 
-    Each row adds ``preview``: the last message as one line (``_preview``).
+    Each row adds ``preview``: the last message as one line (``_preview``),
+    and ``unread`` when the Executive wrote in it since the caller last read
+    it (``mark_seen``).
     """
     if not db_path.exists():
         return []
@@ -314,6 +316,7 @@ def list_sessions(
                 [_PREVIEW_READ_CHARS, *batch],
             ):
                 last[msg["id"]] = msg
+        unread = _unread_by_session(conn, caller_person_id)
     # A chat-app conversation started with /new has a row before it has a
     # word in it; it shows once the first turn lands.
     out: list[dict[str, Any]] = []
@@ -332,8 +335,108 @@ def list_sessions(
         # In a shared chat the last message may be a teammate's: no "You: ".
         mine = msg is not None and msg["sender_person_id"] in (None, caller_person_id)
         item["preview"] = _preview(msg["role"], msg["content"], mine=mine) if msg is not None else None
+        if unread.get(row["session_id"]):
+            item["unread"] = unread[row["session_id"]]
         out.append(item)
     return out
+
+
+def mark_seen(session_id: str, person_id: int, up_to: int, db_path: Path = DB_PATH) -> None:
+    """Note that ``person_id`` has read ``session_id`` up to message id
+    ``up_to``. Never moves back, so a slow page can't make a newer reply new
+    again."""
+    if up_to <= 0:
+        return
+    with _get_conn(db_path) as conn:
+        conn.execute(
+            "INSERT INTO chat_seen (session_id, person_id, up_to) VALUES (?, ?, ?) "
+            "ON CONFLICT(session_id, person_id) DO UPDATE SET up_to = MAX(up_to, excluded.up_to)",
+            (session_id, person_id, up_to),
+        )
+
+
+def mark_reply_seen(
+    session_id: str, person_id: int, reply_id: int, since: int, db_path: Path = DB_PATH
+) -> bool:
+    """Mark the reply a person watched stream in (``reply_id``) read, unless
+    something else wrote in the chat while it ran (after ``since``, the
+    newest reply when the turn began): a text's outcome saved then is still
+    new to them, and one mark covers every id below it. Whether it marked."""
+    with _get_conn(db_path) as conn:
+        between = conn.execute(
+            "SELECT 1 FROM chat_messages WHERE session_id = ? AND role = 'assistant' "
+            "AND id > ? AND id < ? LIMIT 1",
+            (session_id, since, reply_id),
+        ).fetchone()
+    if between is not None:
+        return False
+    mark_seen(session_id, person_id, reply_id, db_path=db_path)
+    return True
+
+
+def mark_one_reply_seen(session_id: str, person_id: int, reply_id: int, db_path: Path = DB_PATH) -> bool:
+    """Mark one reply a page showed the person read (an ask's answer on its
+    row), unless a reply they haven't read comes before it: one mark covers
+    every id below it, and that one they never saw. Whether it marked."""
+    with _get_conn(db_path) as conn:
+        row = conn.execute(
+            "SELECT up_to FROM chat_seen WHERE session_id = ? AND person_id = ?",
+            (session_id, person_id),
+        ).fetchone()
+    since = int(row["up_to"]) if row is not None else 0
+    if reply_id <= since:
+        return True
+    return mark_reply_seen(session_id, person_id, reply_id, since, db_path=db_path)
+
+
+def _unread_by_session(conn: Any, caller_person_id: int) -> dict[str, int]:
+    """How many of the Executive's messages in each of the caller's own chats
+    came after what they last read (``mark_seen``). A chat app's conversation
+    is left out: it is read in that app."""
+    # Per chat of theirs (idx_sessions_caller), a range over that chat's
+    # messages past what they read (idx_chat_messages_session), never their
+    # whole history.
+    rows = conn.execute(
+        f"""
+        SELECT s.session_id,
+               (SELECT COUNT(*) FROM chat_messages m
+                 WHERE m.session_id = s.session_id
+                   AND m.id > COALESCE(
+                       (SELECT c.up_to FROM chat_seen c
+                         WHERE c.session_id = s.session_id AND c.person_id = ?), 0)
+                   AND m.role = 'assistant') AS n
+        FROM sessions s
+        WHERE s.caller_person_id = ? AND {_NOT_CHAT_APP}
+        """,
+        (caller_person_id, caller_person_id, *(f"{p}%" for p in _CHAT_APP_PREFIXES)),
+    ).fetchall()
+    return {
+        str(r["session_id"]): int(r["n"])
+        for r in rows
+        if r["n"] and not _read_in_chat_app(str(r["session_id"]))
+    }
+
+
+# The chat apps' namespaces (the web's `sessionChannel` reads the same ones):
+# their conversations, threads and email threads included, are read there.
+_CHAT_APP_PREFIXES = ("slack:", "telegram:", "discord:", "email:", "google_chat:")
+# The same, in SQL, so the count never reads those conversations' messages
+# (static text; the prefixes are bound as parameters).
+_NOT_CHAT_APP = " AND ".join("s.session_id NOT LIKE ?" for _ in _CHAT_APP_PREFIXES)
+
+
+def _read_in_chat_app(session_id: str) -> bool:
+    """Whether a conversation is read in a chat app (or by email), not here:
+    any of the apps' namespaces, or a stream an adapter cuts (``is_rolling``)."""
+    return session_id.startswith(_CHAT_APP_PREFIXES) or is_rolling(session_id)
+
+
+def unread_chat_count(caller_person_id: int, db_path: Path = DB_PATH) -> int:
+    """How many of the caller's own chats have a reply they haven't read."""
+    if not db_path.exists():
+        return 0
+    with _get_conn(db_path) as conn:
+        return len(_unread_by_session(conn, caller_person_id))
 
 
 _PREVIEW_CHARS = 120
@@ -586,6 +689,7 @@ def delete_session(session_id: str, db_path: Path = DB_PATH) -> bool:
     with _get_conn(db_path) as conn:
         conn.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
         conn.execute("DELETE FROM session_shares WHERE session_id = ?", (session_id,))
+        conn.execute("DELETE FROM chat_seen WHERE session_id = ?", (session_id,))
         from openexecutive.memory.chat_branch import forget_chat
 
         forget_chat(session_id, conn)

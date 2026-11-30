@@ -641,6 +641,37 @@ def initialize_db(db_path: Path | None = None) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_session_shares_person ON session_shares(person_id)"
         )
+        # How far each person has read each chat (session_store.mark_seen):
+        # the newest chat_messages.id they had on screen. A reply that lands
+        # after it (a booked call's report, a background turn) is new to them
+        # until they open the chat. Created once with every chat counted as
+        # read by its owner, so nothing old shows as new.
+        seen_is_new = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_seen'"
+        ).fetchone() is None
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chat_seen (
+                session_id  TEXT NOT NULL,
+                person_id   INTEGER NOT NULL,
+                up_to       INTEGER NOT NULL,
+                PRIMARY KEY (session_id, person_id)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_caller ON sessions(caller_person_id)"
+        )
+        if seen_is_new:
+            conn.execute(
+                "INSERT OR IGNORE INTO chat_seen (session_id, person_id, up_to) "
+                "SELECT s.session_id, s.caller_person_id, COALESCE(MAX(m.id), 0) "
+                "FROM sessions s LEFT JOIN chat_messages m ON m.session_id = s.session_id "
+                "WHERE s.caller_person_id IS NOT NULL GROUP BY s.session_id"
+            )
         # A chat that changed topic, moved on into a new chat
         # (memory/chat_branch.py): the old chat keeps a row saying where its
         # messages went, and the new chat a short background carried over.

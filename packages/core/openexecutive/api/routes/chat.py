@@ -1732,6 +1732,7 @@ async def _run_chat_turn(
 
     async def _sse_body():
         from openexecutive.memory.session_store import (
+            mark_one_reply_seen,
             save_message,
             update_session_timestamp,
         )
@@ -1932,6 +1933,20 @@ async def _run_chat_turn(
                     sources=json.dumps(answer_sources) if answer_sources else None,
                     steps=json.dumps(saved_steps) if saved_steps else None,
                 )
+                # The asker watched this reply arrive, so it isn't new to
+                # them. One a turn wrote on the server (``background``: a
+                # card's go, a report back), or one they left before it
+                # ended, is, until they open the chat. Best-effort: a failed
+                # mark leaves it new and never fails the turn.
+                # Only when no reply they haven't read comes before it (a text's
+                # outcome their page never showed): one mark covers them all.
+                if not background and not client_disconnected and caller_person_id is not None:
+                    try:
+                        mark_one_reply_seen(
+                            session.session_id, caller_person_id, persisted["assistant_message_id"]
+                        )
+                    except Exception:
+                        logger.exception("chat: couldn't mark %s read", session.session_id)
                 # The Executive's own post-turn block (executive.py, after its
                 # `async for`) is what normally mirrors the turn into the live
                 # in-memory Session. On every broken-out path it is skipped,

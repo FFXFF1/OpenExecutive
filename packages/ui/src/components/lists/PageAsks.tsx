@@ -107,6 +107,9 @@ function AskRow({
   // The answer sent from the row, if any (askStage's `sentAnswer`).
   const [sentAnswer, setSentAnswer] = useState(() => ask.answer);
   const count = useRef(0);
+  // The replies the row has marked read.
+  const readReplies = useRef<Set<number>>(new Set());
+  const marking = useRef<Set<number>>(new Set());
   // Looks in a row that couldn't read the chat (gone, or no longer theirs).
   const misses = useRef(0);
   // Failed looks at each held card in a row: a passing blip retries, and only
@@ -121,7 +124,7 @@ function AskRow({
     async (signal: AbortSignal): Promise<Shown | null> => {
       let messages;
       try {
-        messages = await getSessionMessages(ask.session);
+        messages = await getSessionMessages(ask.session, { peek: true });
       } catch {
         if (signal.aborted) return null;
         // A blip: the next look tries again. A chat that keeps failing is
@@ -137,6 +140,25 @@ function AskRow({
       misses.current = 0;
       count.current = messages.length;
       const stage = askStage(messages, asked, Date.now(), before, doneTools, sentAnswer);
+      // The row now shows its reply (and how its step went), so those aren't
+      // new on Chats: mark them, and only them, read, oldest first (the rest
+      // of the chat stays as it was).
+      if ("shown" in stage && stage.shown) {
+        // Kept as marked only once the mark went, so a failed one is tried
+        // again on the next look.
+        const fresh = stage.shown.filter((id) => !readReplies.current.has(id) && !marking.current.has(id));
+        if (fresh.length) {
+          fresh.forEach((id) => marking.current.add(id));
+          void (async () => {
+            for (const id of fresh) {
+              await getSessionMessages(ask.session, { reply: id });
+              readReplies.current.add(id);
+            }
+          })()
+            .catch(() => {})
+            .finally(() => fresh.forEach((id) => marking.current.delete(id)));
+        }
+      }
       const cards: Record<number, string> = {};
       if (stage.stage === "waiting") {
         await Promise.all(
@@ -205,7 +227,7 @@ function AskRow({
     try {
       // How far the chat has got right now (it may have moved on in Open chat).
       try {
-        count.current = (await getSessionMessages(ask.session)).length;
+        count.current = (await getSessionMessages(ask.session, { peek: true })).length;
       } catch {
         /* keep the last look's count */
       }

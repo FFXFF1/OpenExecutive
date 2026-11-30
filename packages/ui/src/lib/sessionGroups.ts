@@ -1,6 +1,6 @@
 import type { ChatTopic, SessionSummary } from "@/lib/api";
 
-export type GroupKey = "pinned" | "today" | "yesterday" | "prev7" | "prev30" | "older";
+export type GroupKey = "new" | "pinned" | "today" | "yesterday" | "prev7" | "prev30" | "older";
 
 export interface SessionGroup {
   key: GroupKey;
@@ -9,6 +9,7 @@ export interface SessionGroup {
 }
 
 const GROUP_ORDER: { key: GroupKey; label: string }[] = [
+  { key: "new", label: "New" },
   { key: "pinned", label: "Pinned" },
   { key: "today", label: "Today" },
   { key: "yesterday", label: "Yesterday" },
@@ -25,7 +26,8 @@ const DAY_MS = 86_400_000;
  * each bucket is preserved. Empty buckets are dropped. `now` is injectable so
  * the bucketing is deterministically testable. Unparseable timestamps fall into
  * "Older" rather than throwing. Pinned chats go first, in "Pinned", whatever
- * their date.
+ * their date. Above them all, "New": chats the Executive wrote in since the
+ * person last opened them (`unread`), such as a booked call's report.
  */
 export function groupSessionsByDate(
   sessions: SessionSummary[],
@@ -41,6 +43,7 @@ export function groupSessionsByDate(
   const thirtyDaysAgo = startOfToday - 30 * DAY_MS;
 
   const buckets: Record<GroupKey, SessionSummary[]> = {
+    new: [],
     pinned: [],
     today: [],
     yesterday: [],
@@ -52,7 +55,9 @@ export function groupSessionsByDate(
   for (const s of sessions) {
     const t = new Date(s.updated_at).getTime();
     let key: GroupKey;
-    if (s.pinned_at) {
+    if ((s.unread ?? 0) > 0) {
+      key = "new";
+    } else if (s.pinned_at) {
       key = "pinned";
     } else if (Number.isNaN(t)) {
       key = "older";
@@ -69,6 +74,9 @@ export function groupSessionsByDate(
     }
     buckets[key].push(s);
   }
+
+  // The list comes pinned first; New reads newest first whatever the pin.
+  buckets.new.sort((a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0));
 
   return GROUP_ORDER.map(({ key, label }) => ({
     key,

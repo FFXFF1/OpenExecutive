@@ -19,7 +19,7 @@ import {
   SETTINGS_NAV_ITEM,
   type NavSectionKey,
 } from "@/components/shell/navConfig";
-import { getReviewStats, getTexts, listMemoryChanges, listUnansweredQuestions, TEXTS_CHANGED_EVENT } from "@/lib/api";
+import { CHATS_READ_EVENT, getReviewStats, getTexts, getUnreadChats, listMemoryChanges, listUnansweredQuestions, TEXTS_CHANGED_EVENT } from "@/lib/api";
 import { MEMORY_VISITED_EVENT, readLastVisit, writeLastVisit } from "@/lib/memoryChanges";
 
 /**
@@ -81,10 +81,12 @@ export default function AppSidebar({
   }, [pathname]);
 
   const memoryNews = useMemoryNews(pathname);
+  const chatsBadge = useUnreadChats(pathname);
 
   const destinations = buildDestinations({
     isOnboarded,
     reviewBadge,
+    chatsBadge,
     mode,
     roleKind: role.role_kind,
     hasDepartments,
@@ -421,6 +423,41 @@ function useMemoryNews(pathname: string): boolean {
 
   // On Memory itself there is nothing to point at; the visit restarts the clock.
   return news && !pathname.startsWith("/memories");
+}
+
+// How often the Chats badge reads again while the page is in view: a report
+// back lands in a chat with nothing else on the page changing.
+const UNREAD_POLL_MS = 60_000;
+
+/** The Chats badge: how many of the person's own chats have a reply they
+ * haven't opened (a booked call's report, a turn that finished on its own).
+ * Read on navigation, when a chat is opened, when the tab comes back into
+ * view, and every minute while it is in view. A failed read keeps the last
+ * count. */
+function useUnreadChats(pathname: string): number {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    let live = true;
+    const read = () => {
+      if (document.hidden) return;
+      getUnreadChats()
+        .then((n) => {
+          if (live) setCount(n);
+        })
+        .catch(() => {});
+    };
+    read();
+    const timer = setInterval(read, UNREAD_POLL_MS);
+    window.addEventListener(CHATS_READ_EVENT, read);
+    document.addEventListener("visibilitychange", read);
+    return () => {
+      live = false;
+      clearInterval(timer);
+      window.removeEventListener(CHATS_READ_EVENT, read);
+      document.removeEventListener("visibilitychange", read);
+    };
+  }, [pathname]);
+  return count;
 }
 
 function Badge({ count }: { count: number }) {

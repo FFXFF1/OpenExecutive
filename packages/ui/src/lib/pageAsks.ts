@@ -117,18 +117,32 @@ export type AskStage =
   // A step waits on the person's OK: these cards, shown in the row. `own`
   // are the ones held for the page's own step (send_text on Texts): only
   // those, once approved, mean it did what was asked.
-  | { stage: "waiting"; cards: number[]; own: number[]; reply: string }
+  | { stage: "waiting"; cards: number[]; own: number[]; reply: string; shown?: number[] }
   // It did what was asked (a chip from one of the page's tools): what, in
   // the chips' words. `unsure` when every such chip says it may not have
   // happened (a text the browser couldn't confirm); `pending` while every
   // one is on its way and how it went isn't in yet; `failed` when one
   // didn't go; `booked` when every one is booked for later.
-  | { stage: "done"; did: string[]; unsure: boolean; pending: boolean; failed: boolean; booked: boolean; reply: string }
+  | {
+      stage: "done";
+      did: string[];
+      unsure: boolean;
+      pending: boolean;
+      failed: boolean;
+      booked: boolean;
+      reply: string;
+      shown?: number[];
+    }
   // It answered without doing what was asked (it may have done something
   // else on the way): most often a question back.
-  | { stage: "asked"; reply: string }
+  | { stage: "asked"; reply: string; shown?: number[] }
   // The reply was stopped before it ended, or the turn never answered.
   | { stage: "stuck"; reply: string };
+
+/** `shown` for a stage: the ids oldest first, left out when there are none. */
+function shownOf(ids: number[]): { shown?: number[] } {
+  return ids.length ? { shown: [...ids].sort((a, b) => a - b) } : {};
+}
 
 function chipsOf(message: ChatMessage): ActionTaken[] {
   return Array.isArray(message.actions) ? message.actions : [];
@@ -167,6 +181,9 @@ export function askStage(
   }
   const answer = recent[at];
   const reply = (answer.content || "").trim();
+  // The saved ids of what the row shows (`shown`), so a page can mark just
+  // those read on Chats: the reply, and any line saying how its step went.
+  const replyIds = typeof answer.id === "number" ? [answer.id] : [];
   if (answer.stopped) return { stage: "stuck", reply };
   const held = chipsOf(answer).filter(
     (c): c is ActionTaken & { decision_id: number } => typeof c.decision_id === "number" && Number.isInteger(c.decision_id),
@@ -174,7 +191,7 @@ export function askStage(
   if (held.length > 0) {
     const cards = [...new Set(held.map((c) => c.decision_id))];
     const own = [...new Set(held.filter((c) => doneTools.includes(c.tool)).map((c) => c.decision_id))];
-    return { stage: "waiting", cards, own, reply };
+    return { stage: "waiting", cards, own, reply, ...shownOf(replyIds) };
   }
   // Done only by the page's own step (send_text on Texts): a contact saved
   // or a follow-up set on the way doesn't mean the text went.
@@ -188,7 +205,7 @@ export function askStage(
       const next = askStage(messages, asked, now, before + j, doneTools);
       if (next.stage === "done" || (next.stage === "waiting" && next.own.length > 0)) return next;
     }
-    return { stage: "asked", reply };
+    return { stage: "asked", reply, ...shownOf(replyIds) };
   }
   const summary = (c: ActionTaken) => (c.summary || "").trim();
   // A step on its way is told how it went by a line in the chat with a chip
@@ -198,13 +215,13 @@ export function askStage(
   const waitingOn = new Set(
     own.flatMap((c) => (c.pending === true && typeof c.send_id === "number" ? [c.send_id] : [])),
   );
-  const told = new Map<number, { chip: ActionTaken; words: string }>();
+  const told = new Map<number, { chip: ActionTaken; words: string; id?: number }>();
   if (waitingOn.size > 0) {
     recent.forEach((m, i) => {
       if (i === at || m.role !== "assistant") return;
       for (const c of ownChips(m, doneTools)) {
         if (typeof c.send_id === "number" && waitingOn.has(c.send_id) && c.pending !== true && !told.has(c.send_id)) {
-          told.set(c.send_id, { chip: c, words: (m.content || "").trim() });
+          told.set(c.send_id, { chip: c, words: (m.content || "").trim(), id: m.id });
         }
       }
     });
@@ -227,6 +244,7 @@ export function askStage(
     // Every one booked for later (Text later): not gone yet.
     booked: outcome.every((c) => c.booked === true),
     reply: stillPending || lines.length === 0 ? reply : lines.join("\n"),
+    ...shownOf([...replyIds, ...[...told.values()].flatMap((t) => (typeof t.id === "number" ? [t.id] : []))]),
   };
 }
 
