@@ -45,7 +45,7 @@ const TEXT_TOOLS = ["send_text"] as const;
 const MAX_WORDS = 1600;
 const MAX_WHO = 120;
 // Where Texts is set later, with the rest of what the Executive does as you.
-const SETTINGS_HREF = "/delegate#as-you";
+const SETTINGS_HREF = "/delegate#texts";
 
 const STATUS: Record<TextThread["status"], { words: string; tone: FoldTone }> = {
   sent: { words: "Sent as you", tone: "good" },
@@ -348,7 +348,7 @@ export default function TextsPage() {
             Texts your Executive read and sent for you from your own number, through Google Messages in Chrome.
             Only you see them, and they&apos;re kept for 30 days. Change how it works in{" "}
             <Link href={SETTINGS_HREF} className="text-accent hover:underline">
-              Delegate → As you
+              Handled → Your texts
             </Link>
             .
           </p>

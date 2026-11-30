@@ -127,7 +127,7 @@ GUIDE_SECTIONS: list[GuideSection] = [
     ),
     GuideSection(
         id="delegate",
-        title="Delegate",
+        title="Handled",
         sub="What the Executive may do without asking you, writing email as you, and handling things on its own.",
     ),
     GuideSection(

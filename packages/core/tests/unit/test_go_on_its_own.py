@@ -168,6 +168,19 @@ def test_the_week_counts_what_went_and_what_waited(owner: Any) -> None:
     assert go_on_its_own.week(owner.id, as_you=True, as_me_done=False).went == 2
 
 
+def test_the_week_splits_by_side_for_each_job(owner: Any) -> None:
+    _reply(owner.id, KENJI, status=ledger.STATUS_EXECUTED, gate="auto_execute")
+    _reply(owner.id, DANA, reason="stranger")
+    ttl.record(scope=ttl.SCOPE_EXECUTIVE, source="reflection", tool="message_person", summary="Messaged Sam",
+               status="done")
+    ttl.record(scope=ttl.SCOPE_EXECUTIVE, source="reflection", tool="message_person", summary="Messaged Lee",
+               status="done")
+    week = go_on_its_own.week(owner.id, as_you=True, as_me_done=True)
+    assert (week.went_as_you, week.waited_as_you) == (1, 1)
+    assert (week.went_as_me, week.waited_as_me) == (2, 0)
+    assert week.went == week.went_as_you + week.went_as_me
+
+
 def test_a_card_that_lapsed_is_not_declined(owner: Any) -> None:
     _reply(owner.id, KENJI, reason="stranger", status=ledger.STATUS_AUTO_NO_RESPONSE)
     week = go_on_its_own.week(owner.id, as_you=True, as_me_done=False)
@@ -185,6 +198,10 @@ def test_the_route_lists_and_answers_offers(client: TestClient, owner: Any) -> N
     body = client.get("/approvals/summary").json()
     [offer] = body["offers"]
     assert offer["side"] == "as_you" and offer["address"] == KENJI and body["week"]["waited"] == 3
+    week = body["week"]
+    # The job cards read the week split by side, and the split adds up.
+    assert (week["waited_as_you"], week["waited_as_me"]) == (3, 0)
+    assert week["went"] == week["went_as_you"] + week["went_as_me"]
     assert client.post("/approvals/offers/let-go", json={"key": "act_as_me|person:999|person|x@y.example"}).status_code == 404
     assert client.post("/approvals/offers/let-go", json={"key": "nonsense"}).status_code == 404
     after = client.post("/approvals/offers/let-go", json={"key": offer["key"]}).json()

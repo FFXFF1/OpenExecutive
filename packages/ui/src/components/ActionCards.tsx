@@ -199,7 +199,7 @@ export function ActionCardItem({
             disabled={busy !== null}
             onChange={setNextTime}
             label="Send to these people on its own next time"
-            help="Everything sent as you to them goes on its own from then on, where Approvals lets it. Undo it on Delegate."
+            help="Everything sent as you to them goes on its own from then on, where Approvals lets it. Undo it on Handled."
           />
         )}
         <div className="mt-4 flex flex-wrap items-center gap-2">

@@ -7664,6 +7664,11 @@ export interface ApprovalsWeek {
   because_count: number;
   because: string;
   items: ApprovalsWaited[];
+  // The same, split by side (absent from an older server).
+  went_as_you?: number;
+  went_as_me?: number;
+  waited_as_you?: number;
+  waited_as_me?: number;
 }
 
 export interface ApprovalsOffer {

@@ -39,10 +39,10 @@ const GROUP_DOT: Record<Group, string> = {
 const CHANGED_MS = 10_000;
 
 function settingHref(setting: string): { href: string; label: string } | null {
-  if (setting === "act_as_me") return { href: AS_YOU_HREF, label: "As you" };
-  if (setting === "take_the_lead") return { href: AS_ME_HREF, label: "As me" };
+  if (setting === "act_as_me") return { href: AS_YOU_HREF, label: "Your email" };
+  if (setting === "take_the_lead") return { href: AS_ME_HREF, label: "Keeping things moving" };
   if (setting === "pause") return { href: AS_ME_HREF, label: "Pause everything" };
-  if (setting === "approvals") return { href: APPROVALS_HREF, label: "Approvals" };
+  if (setting === "approvals") return { href: APPROVALS_HREF, label: "When it asks you first" };
   if (setting.startsWith("department:")) {
     const slug = setting.slice("department:".length);
     return { href: `/departments/${encodeURIComponent(slug)}`, label: "Department settings" };

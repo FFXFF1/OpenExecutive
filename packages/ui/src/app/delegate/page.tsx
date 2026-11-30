@@ -1,7 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
+import Icon, { type IconName } from "@/components/Icon";
+import LevelDial from "@/components/delegate/LevelDial";
 import { WhatItDoesAside, WhatItDoesSheet, useIsWide, useWhatItDoesOpen } from "@/components/delegate/WhatItDoesPanel";
 import { useDelegateTab } from "@/components/delegate/useDelegateTab";
 import { useExecutiveStatus } from "@/components/executive/ExecutiveStatusContext";
@@ -11,51 +14,86 @@ import BeforeAnythingCard from "@/components/settings/BeforeAnythingCard";
 import SentCard from "@/components/settings/SentCard";
 import SettingsCard from "@/components/settings/SettingsCard";
 import TextsCard from "@/components/delegate/TextsCard";
+import { useApprovalsSummary } from "@/components/settings/useApprovalsSummary";
 import { useDelegation } from "@/components/settings/useDelegation";
-import { getOutsideContent, type OutsideContentSetting } from "@/lib/api";
-import { approvalsTitle, onApprovalsChanged } from "@/lib/approvalsLevel";
+import {
+  getOutsideContent,
+  getTexts,
+  TEXTS_CHANGED_EVENT,
+  type OutsideContentSetting,
+  type Texts,
+} from "@/lib/api";
+import { onApprovalsChanged } from "@/lib/approvalsLevel";
 import {
   APPROVALS_ANCHOR,
   AS_ME_ANCHOR,
   AS_YOU_ANCHOR,
-  DELEGATE_TABS,
-  asYouBadge,
+  HOME_VIEW,
+  STANDING_ANCHOR,
+  REACH_LABEL,
+  TEXTS_ANCHOR,
+  reachOf,
   type DelegateTab,
 } from "@/lib/reach";
 import { PageSpinner } from "@/components/ui/Spinner";
 
-// Delegate: one page, three tabs. As you (Act as me): what it writes and
-// sends in your name, from your own mailbox, and how you write. As me (Take
-// the lead): what it does in its own name without being asked. Approvals:
-// every check in one place, in the order they run (the level, your rules,
-// In training on either side). Each tab shows
-// where it stands (Your inbox, with In training while it is on; On; Balanced), so all three read at a glance.
-// What it does for you sits beside the page (to the right on a wide screen,
-// a sheet on a narrow one).
+// Delegate, named Handled in the menu: the jobs the Executive does for you.
+// The page opens on When it asks you first (the Approvals level as a dial,
+// with what it did in the last 7 days and links to the rest of how it
+// decides), then one card per job: Your email (as you, from your own
+// mailbox), Keeping things moving (in its own name, without being asked),
+// Standing work, and Your texts where texts are on. Each card says who it
+// speaks as and what it did this week, and opens that job's own view, which
+// holds the same settings the old As you / As me / Approvals tabs did. A job
+// that isn't available here has no card. What it does for you sits beside
+// the page (to the right on a wide screen, a sheet on a narrow one).
 
-const TAB_NAME: Record<DelegateTab, string> = {
-  [AS_YOU_ANCHOR]: "As you",
-  [AS_ME_ANCHOR]: "As me",
-  [APPROVALS_ANCHOR]: "Approvals",
+const VIEW_TITLE: Record<Exclude<DelegateTab, typeof HOME_VIEW>, string> = {
+  [AS_YOU_ANCHOR]: "Your email",
+  [TEXTS_ANCHOR]: "Your texts",
+  [AS_ME_ANCHOR]: "Keeping things moving",
+  [STANDING_ANCHOR]: "Standing work",
+  [APPROVALS_ANCHOR]: "When it asks you first",
 };
+
+const VIEW_LEDE: Record<Exclude<DelegateTab, typeof HOME_VIEW>, string> = {
+  [AS_YOU_ANCHOR]: "It writes email in your voice from your own mailbox. How far it goes is your call.",
+  [TEXTS_ANCHOR]: "It reads your texts as they arrive and can reply from your own number.",
+  [AS_ME_ANCHOR]:
+    "In its own name, without being asked. Every day before your brief, and when something comes up, it follows up with people, books meetings, starts workflows, assigns tasks and makes changes in your apps. People can see it's the Executive.",
+  [STANDING_ANCHOR]: "Things you asked it to keep doing, in its own name.",
+  [APPROVALS_ANCHOR]:
+    "What waits for your yes, for every job. Three checks, in this order, the same in the app, email and every chat app.",
+};
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
 
 export default function DelegatePage() {
   const delegation = useDelegation();
   const lead = useTakeTheLead();
+  const summary = useApprovalsSummary();
   const [approvals, setApprovals] = useState<OutsideContentSetting | null>(null);
+  const [texts, setTexts] = useState<Texts | null>(null);
   const [open, setOpen] = useWhatItDoesOpen();
   const wide = useIsWide();
   const [sheet, setSheet] = useState(false);
   const closeSheet = useCallback(() => setSheet(false), []);
-  const [tab, pickTab] = useDelegateTab();
+  const [view, pickView] = useDelegateTab();
   const { status, unknown } = useExecutiveStatus();
+  // Each view opens at its top.
+  const scroller = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    scroller.current?.scrollTo({ top: 0 });
+  }, [view]);
 
   useEffect(() => {
     const controller = new AbortController();
     getOutsideContent(controller.signal)
       .then(setApprovals)
       .catch(() => setApprovals(null));
-    // The Approvals card and the sidebar's quick picker save the same setting.
+    // The dial, the Approvals view and the sidebar's quick picker save the same setting.
     const stop = onApprovalsChanged<OutsideContentSetting>(setApprovals);
     return () => {
       controller.abort();
@@ -63,51 +101,204 @@ export default function DelegatePage() {
     };
   }, []);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    const read = () =>
+      getTexts(controller.signal)
+        .then(setTexts)
+        .catch(() => setTexts(null));
+    void read();
+    window.addEventListener(TEXTS_CHANGED_EVENT, read);
+    return () => {
+      controller.abort();
+      window.removeEventListener(TEXTS_CHANGED_EVENT, read);
+    };
+  }, []);
+
   const level = approvals?.mode ?? null;
   const settings = delegation.state === "ready" ? delegation.settings : null;
   const button =
     "flex-none rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-fg hover:bg-surface-overlay";
+  const whatItDoes = (
+    <>
+      <button type="button" onClick={() => setSheet(true)} className={`${button} lg:hidden`}>
+        What it does for you
+      </button>
+      {!open && (
+        <button type="button" onClick={() => setOpen(true)} className={`${button} hidden lg:block`}>
+          What it does for you
+        </button>
+      )}
+    </>
+  );
+
+  const week = summary?.week ?? null;
+  const rules = lead.lead?.rules ?? [];
+  const offers = summary?.offers.length ?? 0;
+  const training = Boolean(lead.lead?.training || settings?.training?.training);
+  const link = "font-medium text-accent hover:underline";
+  const dialLinks = (
+    <>
+      <a href={`#${APPROVALS_ANCHOR}`} className={link}>
+        {rules.length > 0 ? `Your rules (${rules.length})` : "Your rules"}
+      </a>
+      <a href={`#${APPROVALS_ANCHOR}`} className={link}>
+        In training: {training ? "on" : "off"}
+      </a>
+      {offers > 0 && (
+        <a href={`#${APPROVALS_ANCHOR}`} className={link}>
+          Could go on its own ({offers})
+        </a>
+      )}
+      <a href={`#${APPROVALS_ANCHOR}`} className={link}>
+        Say it was written with AI
+      </a>
+    </>
+  );
 
   return (
     <div className="flex flex-1 min-h-0">
-      <main className="flex-1 min-w-0 min-h-0 overflow-y-auto">
+      <main ref={scroller} className="flex-1 min-w-0 min-h-0 overflow-y-auto">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 pb-16">
-          <div className="flex items-start justify-between gap-3">
-            <h1 className="text-2xl sm:text-3xl tracking-tight font-semibold">Delegate</h1>
-            <button type="button" onClick={() => setSheet(true)} className={`${button} mt-1 lg:hidden`}>
-              What it does for you
-            </button>
-            {!open && (
-              <button type="button" onClick={() => setOpen(true)} className={`${button} mt-1 hidden lg:block`}>
-                What it does for you
-              </button>
-            )}
+          {/* Every view stays mounted, hidden when it isn't open, so a
+              half-written edit is still there when you come back to it. */}
+          <div hidden={view !== HOME_VIEW}>
+            <div className="flex items-start justify-between gap-3">
+              <h1 className="text-2xl sm:text-3xl tracking-tight font-semibold">What your Executive handles</h1>
+            </div>
+            <p className="mt-2 text-[15px] text-fg-muted leading-relaxed">
+              Each job, who it speaks as, and what it did this week. Open one to change it.
+            </p>
+
+            <div className="mt-6 flex flex-col gap-4">
+              <LevelDial setting={approvals} week={week} links={dialLinks} />
+
+              <ul className="grid gap-4 md:grid-cols-2">
+                {delegation.state !== "hidden" && (
+                  <JobCard
+                    href={`#${AS_YOU_ANCHOR}`}
+                    icon="mail"
+                    tone="text-sky-600 bg-sky-500/10 dark:text-sky-300"
+                    title="Your email"
+                    tag="As you"
+                    body={
+                      !settings
+                        ? "Writes email in your voice from your own mailbox."
+                        : settings.gmail.status !== "connected"
+                          ? "Connect your Gmail or Outlook and it writes replies in your voice."
+                          : reachOf(settings) === "off"
+                            ? `Off: it never writes as you from ${settings.gmail.email}.`
+                            : reachOf(settings) === "when_asked"
+                              ? `Writes as you from ${settings.gmail.email} when you ask.`
+                              : `Writes a reply to each email that needs you, in your voice, from ${settings.gmail.email}.`
+                    }
+                    foot={
+                      settings && settings.gmail.status === "connected" && week?.went_as_you !== undefined
+                        ? `${week.went_as_you} sent on their own · ${week.waited_as_you ?? 0} waited for you`
+                        : settings && settings.gmail.status === "connected"
+                          ? REACH_LABEL[reachOf(settings)]
+                          : null
+                    }
+                    action={settings && settings.gmail.status !== "connected" ? "Connect" : "Change"}
+                  />
+                )}
+                {lead.state !== "hidden" && (
+                  <JobCard
+                    href={`#${AS_ME_ANCHOR}`}
+                    icon="bolt"
+                    tone="text-violet-600 bg-violet-500/10 dark:text-violet-300"
+                    title="Keeping things moving"
+                    tag={!status || unknown ? "As itself" : status.paused ? "Paused" : "As itself"}
+                    body="Follows up with people, books meetings, assigns tasks and starts workflows. Looks every day before your brief."
+                    foot={
+                      week?.went_as_me !== undefined
+                        ? `${week.went_as_me} done on its own · ${week.waited_as_me ?? 0} waited for you`
+                        : lead.lead
+                          ? `${plural(lead.lead.done_today ?? 0, "thing", "things")} done today`
+                          : null
+                    }
+                    action="Change"
+                  />
+                )}
+                {lead.state === "ready" && lead.lead && (
+                  <JobCard
+                    href={`#${STANDING_ANCHOR}`}
+                    icon="bookmark"
+                    tone="text-amber-600 bg-amber-500/10 dark:text-amber-300"
+                    title="Standing work"
+                    tag="As itself"
+                    body={
+                      (lead.lead.jobs ?? []).length > 0
+                        ? (lead.lead.jobs ?? [])
+                            .slice(0, 2)
+                            .map((job) => `“${job.text}”`)
+                            .join(" ")
+                        : "Give it something to keep doing, like a weekly update or chasing invoices."
+                    }
+                    foot={(lead.lead.jobs ?? []).length > 0 ? plural((lead.lead.jobs ?? []).length, "job", "jobs") : null}
+                    action={(lead.lead.jobs ?? []).length > 0 ? "Change" : "Add one"}
+                  />
+                )}
+                {texts?.available && (
+                  <JobCard
+                    href={`#${TEXTS_ANCHOR}`}
+                    icon="text"
+                    tone="text-emerald-600 bg-emerald-500/10 dark:text-emerald-300"
+                    title="Your texts"
+                    tag={texts.enabled && texts.paired ? "As you" : "Not set up"}
+                    body="Reads your texts as they arrive and replies from your own number."
+                    foot={
+                      texts.enabled && texts.paired
+                        ? plural(texts.conversations, "conversation", "conversations")
+                        : "Android, with Open Executive for Chrome"
+                    }
+                    action={texts.enabled && texts.paired ? "Change" : "Set up"}
+                  />
+                )}
+                <li className="flex flex-col justify-center gap-1 rounded-2xl border border-dashed border-line p-5">
+                  <span className="text-[15px] font-semibold text-fg">Hand off something else</span>
+                  <span className="text-sm text-fg-muted">
+                    Just say it in chat, like “Keep an eye on the Acme renewal.”{" "}
+                    <Link href="/?new=1" className={link}>
+                      New chat
+                    </Link>
+                  </span>
+                </li>
+              </ul>
+
+              <div className="flex flex-wrap gap-x-5 gap-y-1 border-t border-line pt-4 text-sm">
+                <button
+                  type="button"
+                  onClick={() => (wide ? setOpen(true) : setSheet(true))}
+                  className={`${link} cursor-pointer`}
+                >
+                  Everything it does on its own
+                </button>
+                <a href={`#${AS_ME_ANCHOR}`} className={link}>
+                  Pause everything
+                </a>
+              </div>
+            </div>
           </div>
-          <p className="mt-3 text-[15px] text-fg-muted leading-relaxed">
-            The Executive can work for you two ways. <span className="font-semibold text-fg">As you</span>: in your
-            name, from your accounts, so it looks like you did it.{" "}
-            <span className="font-semibold text-fg">As me</span>: in its own name, from its own accounts, so people
-            see your Executive did it. Both learn from you. One Approvals setting decides what waits for your yes.
-          </p>
-
-          <DelegateTabs
-            current={tab}
-            onPick={pickTab}
-            badges={{
-              [AS_YOU_ANCHOR]: settings ? { text: asYouBadge(settings) } : null,
-              // No badge while the last status read failed, rather than a stale one.
-              [AS_ME_ANCHOR]:
-                !status || unknown ? null : status.paused ? { text: "Paused" } : { text: "On", dot: true },
-              [APPROVALS_ANCHOR]: level ? { text: approvalsTitle(level) } : null,
-            }}
-          />
-
-          <div className="@container">
-            <Panel
-              id={AS_YOU_ANCHOR}
-              hidden={tab !== AS_YOU_ANCHOR}
-              lede="It writes email in your voice from your own mailbox. How far it goes is your call."
-            >
+          {view !== HOME_VIEW && (
+            <>
+              <button
+                type="button"
+                onClick={() => pickView(HOME_VIEW)}
+                className="flex min-h-touch items-center gap-1 text-sm font-medium text-fg-muted hover:text-fg cursor-pointer"
+              >
+                <Icon name="chevron-left" />
+                Handled
+              </button>
+              <div className="mt-1 flex items-start justify-between gap-3">
+                <h1 className="text-2xl sm:text-3xl tracking-tight font-semibold">{VIEW_TITLE[view]}</h1>
+                <div className="mt-1">{whatItDoes}</div>
+              </div>
+              <p className="mt-3 max-w-3xl text-[15px] text-fg-muted leading-relaxed">{VIEW_LEDE[view]}</p>
+            </>
+          )}
+          <div hidden={view === HOME_VIEW} className="@container mt-5">
+            <div hidden={view !== AS_YOU_ANCHOR} className="space-y-4">
               {delegation.state === "loading" && <PageSpinner />}
               {delegation.state === "error" && (
                 <SettingsCard>
@@ -117,8 +308,8 @@ export default function DelegatePage() {
               {delegation.state === "hidden" && (
                 <SettingsCard>
                   <p className="text-[15px] text-fg-muted leading-relaxed">
-                    As you isn&apos;t available to you here. The owner of this Open Executive can turn it on for team
-                    members.
+                    As you isn&apos;t available to you here. The owner of this Open Executive can turn it on for
+                    team members.
                   </p>
                 </SettingsCard>
               )}
@@ -126,7 +317,7 @@ export default function DelegatePage() {
                 <ActAsMeCard
                   load={delegation}
                   level={level}
-                  texts={<TextsCard />}
+                  texts={null}
                   side={
                     <>
                       {settings.team && <TeamSection team={settings.team} />}
@@ -135,23 +326,28 @@ export default function DelegatePage() {
                   }
                 />
               )}
-            </Panel>
+            </div>
 
-            <Panel
-              id={AS_ME_ANCHOR}
-              hidden={tab !== AS_ME_ANCHOR}
-              lede="In its own name, without being asked. Every day before your brief, and when something comes up, it follows up with people, books meetings, starts workflows, assigns tasks and makes changes in your apps. People can see it's the Executive."
-            >
+            <div hidden={view !== TEXTS_ANCHOR}>
+              {texts && !texts.available && (
+                <SettingsCard>
+                  <p className="text-[15px] text-fg-muted leading-relaxed">Texts aren&apos;t available here.</p>
+                </SettingsCard>
+              )}
+              <TextsCard />
+            </div>
+
+            <div hidden={view !== AS_ME_ANCHOR}>
               <div className="grid gap-4 @4xl:grid-cols-2 @4xl:items-start">
-                <AsMeCard lead={lead.lead} state={lead.state} setLead={lead.setLead} level={level} />
+                <AsMeCard lead={lead.lead} state={lead.state} setLead={lead.setLead} level={level} part="moving" />
               </div>
-            </Panel>
+            </div>
 
-            <Panel
-              id={APPROVALS_ANCHOR}
-              hidden={tab !== APPROVALS_ANCHOR}
-              lede="What waits for your yes. Three checks, in this order, the same in the app, email and every chat app."
-            >
+            <div hidden={view !== STANDING_ANCHOR}>
+              <AsMeCard lead={lead.lead} state={lead.state} setLead={lead.setLead} level={level} part="standing" />
+            </div>
+
+            <div hidden={view !== APPROVALS_ANCHOR}>
               <BeforeAnythingCard
                 approvals={approvals}
                 lead={lead.lead}
@@ -160,7 +356,7 @@ export default function DelegatePage() {
                 delegation={settings}
                 onDelegation={delegation.setSettings}
               />
-            </Panel>
+            </div>
           </div>
         </div>
       </main>
@@ -170,100 +366,50 @@ export default function DelegatePage() {
   );
 }
 
-type Badge = { text: string; dot?: boolean } | null;
-
-// The tab row: each tab's name and where it stands. Arrow keys, Home and End
-// move between tabs.
-function DelegateTabs({
-  current,
-  onPick,
-  badges,
+// One job on the page: who it speaks as (or where it stands), what it does,
+// and what it did this week. The whole card opens the job's view.
+function JobCard({
+  href,
+  icon,
+  tone,
+  title,
+  tag,
+  body,
+  foot,
+  action,
 }: {
-  current: DelegateTab;
-  onPick: (tab: DelegateTab) => void;
-  badges: Record<DelegateTab, Badge>;
-}) {
-  const refs = useRef<Partial<Record<DelegateTab, HTMLButtonElement | null>>>({});
-  const move = (event: KeyboardEvent<HTMLDivElement>) => {
-    const at = DELEGATE_TABS.indexOf(current);
-    const to =
-      event.key === "ArrowRight"
-        ? (at + 1) % DELEGATE_TABS.length
-        : event.key === "ArrowLeft"
-          ? (at - 1 + DELEGATE_TABS.length) % DELEGATE_TABS.length
-          : event.key === "Home"
-            ? 0
-            : event.key === "End"
-              ? DELEGATE_TABS.length - 1
-              : -1;
-    if (to < 0) return;
-    event.preventDefault();
-    const next = DELEGATE_TABS[to];
-    onPick(next);
-    refs.current[next]?.focus();
-  };
-  return (
-    <div
-      role="tablist"
-      aria-label="Delegate"
-      onKeyDown={move}
-      className="mt-6 -mx-4 flex gap-1 overflow-x-auto border-b border-line px-4 sm:mx-0 sm:px-0"
-    >
-      {DELEGATE_TABS.map((id) => {
-        const on = id === current;
-        const badge = badges[id];
-        return (
-          <button
-            key={id}
-            ref={(el) => {
-              refs.current[id] = el;
-            }}
-            type="button"
-            role="tab"
-            id={`${id}-tab`}
-            aria-selected={on}
-            aria-controls={id}
-            tabIndex={on ? 0 : -1}
-            onClick={() => onPick(id)}
-            className={`-mb-px flex flex-none items-center gap-2 border-b-2 px-3 sm:px-4 pb-3 pt-2 text-[15px] ${
-              on ? "border-accent font-semibold text-fg" : "border-transparent text-fg-muted hover:text-fg"
-            }`}
-          >
-            {TAB_NAME[id]}
-            {badge && (
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ${
-                  on ? "bg-accent/10 text-accent" : "bg-surface-overlay text-fg-subtle"
-                }`}
-              >
-                {badge.dot && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />}
-                {badge.text}
-              </span>
-            )}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-// All three stay mounted, so a half-written edit on one tab is still there
-// when you come back to it.
-function Panel({
-  id,
-  hidden,
-  lede,
-  children,
-}: {
-  id: DelegateTab;
-  hidden: boolean;
-  lede: string;
-  children: ReactNode;
+  href: string;
+  icon: IconName;
+  tone: string;
+  title: string;
+  tag: string;
+  body: ReactNode;
+  foot: string | null;
+  action: string;
 }) {
   return (
-    <section id={id} role="tabpanel" aria-labelledby={`${id}-tab`} hidden={hidden} className="mt-6">
-      <p className="max-w-3xl text-[15px] text-fg-muted leading-relaxed">{lede}</p>
-      <div className="mt-5 space-y-4">{children}</div>
-    </section>
+    <li className="min-w-0">
+      <a
+        href={href}
+        className="flex h-full flex-col gap-3 rounded-2xl border border-line bg-surface-elevated p-5 transition-colors hover:border-accent/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+      >
+        <span className="flex items-center justify-between gap-3">
+          <span className="flex min-w-0 items-center gap-3">
+            <span className={`flex h-9 w-9 flex-none items-center justify-center rounded-xl ${tone}`}>
+              <Icon name={icon} size="w-[18px] h-[18px]" />
+            </span>
+            <span className="text-[15px] sm:text-base font-semibold text-fg">{title}</span>
+          </span>
+          <span className="flex-none rounded-full bg-surface-overlay px-2.5 py-0.5 text-xs font-medium text-fg-muted">
+            {tag}
+          </span>
+        </span>
+        <span className="flex-1 text-sm text-fg-muted leading-relaxed break-words">{body}</span>
+        <span className="flex items-center justify-between gap-3 border-t border-line pt-3 text-sm">
+          <span className="min-w-0 text-fg">{foot}</span>
+          <span className="flex-none font-medium text-accent">{action}</span>
+        </span>
+      </a>
+    </li>
   );
 }

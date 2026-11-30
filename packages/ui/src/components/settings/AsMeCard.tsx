@@ -69,12 +69,18 @@ export default function AsMeCard({
   state,
   setLead,
   level,
+  part,
 }: {
   lead: TakeTheLead | null;
   state: "loading" | "hidden" | "ready" | "error";
   setLead: (next: TakeTheLead) => void;
   level: OutsideContentMode | null;
+  // One job's view on the Delegate page: "moving" (what it does in its own
+  // name, when it looks, Pause) or "standing" (Standing work). Both when unset.
+  part?: "moving" | "standing";
 }) {
+  const moving = part !== "standing";
+  const standing = part !== "moving";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -108,6 +114,7 @@ export default function AsMeCard({
   return (
     <>
       <div className="flex min-w-0 flex-col gap-4">
+        {moving && (
         <SettingsCard>
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <div className="min-w-0 flex-1">
@@ -125,8 +132,9 @@ export default function AsMeCard({
             </Link>
           </div>
         </SettingsCard>
+        )}
 
-        {state === "ready" && lead && (
+        {standing && state === "ready" && lead && (
           <SettingsCard
             title="Standing work"
             description="Things you asked me to keep doing. Say it in chat or add one here. Each step still goes through Approvals."
@@ -180,6 +188,7 @@ export default function AsMeCard({
           </SettingsCard>
         )}
 
+        {moving && (
         <SettingsCard title="When I look" description="Every day before your brief, and when any of these happen.">
           <ul className="flex flex-wrap gap-2">
             {LOOKS.map((look) => (
@@ -189,8 +198,20 @@ export default function AsMeCard({
             ))}
           </ul>
         </SettingsCard>
+        )}
       </div>
 
+      {standing && state === "loading" && <PageSpinner />}
+      {standing && !moving && (state === "error" || state === "hidden") && (
+        <SettingsCard>
+          <p className="text-[15px] text-fg-muted leading-relaxed">
+            {state === "error"
+              ? "Couldn't load your standing work. Reload the page to try again."
+              : "Standing work isn't available to you here."}
+          </p>
+        </SettingsCard>
+      )}
+      {moving && (
       <div className="flex min-w-0 flex-col gap-4">
         {state === "loading" && <PageSpinner />}
         {state === "ready" && lead && <TrainingLine side="me" on={lead.training} />}
@@ -206,6 +227,7 @@ export default function AsMeCard({
           </p>
         </SettingsCard>
       </div>
+      )}
     </>
   );
 }

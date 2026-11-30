@@ -46,8 +46,8 @@ _ALWAYS: dict[str, tuple[str, str]] = {
     "principal_weekly_review": ("Weekly review", "every week"),
 }
 _DEPT_CHECK_IN = "dept_cadence"
-# Delegate's As me block, where standing work is given and stopped.
-_AS_ME_HREF = "/delegate#as-me"
+# Handled → Standing work, where standing work is given and stopped.
+_STANDING_HREF = "/delegate#standing"
 
 
 class ScheduleItem(BaseModel):
@@ -100,7 +100,7 @@ def _follow_ups_and_standing(request: Request, caller: int | None) -> list[Sched
             detail=line.detail,
             at=line.at,
             cadence="",
-            href=_AS_ME_HREF if standing else None,
+            href=_STANDING_HREF if standing else None,
             stop_key=line.key,
         ))
     return items

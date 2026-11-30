@@ -32,7 +32,7 @@ export default function ApprovalsLinkCard() {
       description="What waits for your yes, the same in the app, email and every chat app."
       action={
         <Link href={APPROVALS_HREF} className="text-sm font-medium text-accent underline-offset-2 hover:underline">
-          {setting?.can_change ? "Change on Delegate" : "See on Delegate"}
+          {setting?.can_change ? "Change on Handled" : "See on Handled"}
         </Link>
       }
     />

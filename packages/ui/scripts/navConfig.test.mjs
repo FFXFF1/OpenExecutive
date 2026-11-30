@@ -28,7 +28,7 @@ test("the main menu is seven places, team is the default", () => {
     "Chats → /chats",
     "Work → /tasks",
     "Company → /people",
-    "Delegate → /delegate",
+    "Handled → /delegate",
     "Knowledge → /knowledge",
     "Memory → /memories",
   ]);
@@ -55,7 +55,7 @@ test("the sidebar puts Home on top, then Conversations, Get things done and Your
   assert.deepEqual(groups({ textsEnabled: true }), [
     ["", ["Home"]],
     ["Conversations", ["Chats", "Texts"]],
-    ["Get things done", ["Work", "Delegate"]],
+    ["Get things done", ["Work", "Handled"]],
     ["Your company", ["Company", "Knowledge", "Memory"]],
   ]);
   assert.deepEqual(groups({ mode: "solo" })[3], ["Your company", ["You", "Knowledge", "Memory"]]);
@@ -70,7 +70,7 @@ test("the sidebar puts Home on top, then Conversations, Get things done and Your
 test("solo swaps Company for You, which opens on Goals", () => {
   const solo = links(buildDestinations({ mode: "solo", roleKind: "owner" }));
   assert.equal(solo[3], "You → /goals");
-  assert.equal(solo[4], "Delegate → /delegate");
+  assert.equal(solo[4], "Handled → /delegate");
   assert.equal(solo.length, 7);
 });
 

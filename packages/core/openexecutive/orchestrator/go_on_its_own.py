@@ -86,6 +86,11 @@ class Week:
     because_count: int = 0
     because: str = ""
     items: list[Waited] = field(default_factory=list)
+    # The same counts split by side, for each job on the Delegate page.
+    went_as_you: int = 0
+    went_as_me: int = 0
+    waited_as_you: int = 0
+    waited_as_me: int = 0
 
 
 @dataclass(frozen=True)
@@ -125,12 +130,13 @@ def week(
     from openexecutive.orchestrator import take_the_lead
 
     since = (datetime.now(UTC) - timedelta(days=days)).isoformat()
-    went = 0
+    went_as_me = 0
+    went_as_you = 0
     items: list[Waited] = []
     reasons: Counter[str] = Counter()
     if as_me_done:
         try:
-            went += sum(
+            went_as_me += sum(
                 1 for d in take_the_lead.done([take_the_lead.SCOPE_EXECUTIVE], days=days, limit=5000, db_path=db_path)
                 if d.status == "done"
             )
@@ -147,7 +153,7 @@ def week(
         mine = card.decision_class == REPLY_CLASS
         if card.status == ledger.STATUS_EXECUTED:
             if mine and (card.resolved_at or "") >= since:
-                went += 1
+                went_as_you += 1
             continue
         if card.status == ledger.STATUS_FAILED or card.created_at < since:
             continue
@@ -179,14 +185,19 @@ def week(
             outcome=_outcome(card.status),
         ))
     top = reasons.most_common(1)
+    waited_as_you = sum(1 for i in items if i.side == AS_YOU)
     return Week(
-        went=went,
+        went=went_as_you + went_as_me,
         waited=len(items),
         approved=sum(1 for i in items if i.outcome == APPROVED),
         declined=sum(1 for i in items if i.outcome == DECLINED),
         because_count=top[0][1] if top else 0,
         because=top[0][0] if top else "",
         items=items[:ITEMS_MAX],
+        went_as_you=went_as_you,
+        went_as_me=went_as_me,
+        waited_as_you=waited_as_you,
+        waited_as_me=len(items) - waited_as_you,
     )
 
 

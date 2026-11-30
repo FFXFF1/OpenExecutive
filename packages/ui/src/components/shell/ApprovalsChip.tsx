@@ -170,7 +170,7 @@ export default function ApprovalsChip({ onNavigate }: { onNavigate: () => void }
           <p className="mt-2 border-t border-line px-3 pt-2 pb-1 text-[13px] text-fg-muted">
             Works the same in the app, email and chat apps.{" "}
             <Link href={APPROVALS_HREF} onClick={go} className="font-medium text-accent hover:underline">
-              More on Delegate
+              More on Handled
             </Link>
           </p>
         </div>

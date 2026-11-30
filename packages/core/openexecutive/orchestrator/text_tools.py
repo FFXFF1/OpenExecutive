@@ -87,7 +87,7 @@ SEND_TEXT_TOOL: dict[str, Any] = {
 TEXT_TOOLS: list[dict[str, Any]] = [READ_TEXTS_TOOL, SEND_TEXT_TOOL]
 
 _OFF_NOTE = (
-    "Texts are off for them. They turn them on in Delegate > Texts, with Google Messages open in Chrome "
+    "Texts are off for them. They turn them on in Handled > Your texts, with Google Messages open in Chrome "
     "and the Open Executive extension."
 )
 

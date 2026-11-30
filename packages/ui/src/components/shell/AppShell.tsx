@@ -70,7 +70,7 @@ const SEGMENT_LABELS: Record<string, string> = {
   settings: "Settings",
   status: "Setup status",
   executive: "Your Executive",
-  delegate: "Delegate",
+  delegate: "Handled",
   memory: "About you",
   workspace: "Workspace",
   advanced: "Advanced",

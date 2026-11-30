@@ -10,7 +10,7 @@ export type StackKind = "text" | "email";
 /** A stack's heading and the page that lists all of that kind. */
 export const STACK_WORDS: Record<StackKind, { title: string; open: string; href: string }> = {
   text: { title: "Texts", open: "Open Texts", href: "/texts" },
-  email: { title: "Email", open: "Open Email", href: "/delegate" },
+  email: { title: "Email", open: "Open Email", href: "/delegate#as-you" },
 };
 
 export type Stacked<T> =

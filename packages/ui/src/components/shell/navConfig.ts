@@ -202,7 +202,7 @@ const WORK_TABS: NavItem[] = [
 // The older tabs' addresses land on their block.
 export const DELEGATE_NAV_ITEM: NavItem = {
   href: "/delegate",
-  label: "Delegate",
+  label: "Handled",
   icon: "check-circle",
   description: "What your Executive does as you and in its own name, and what waits for your yes.",
 };

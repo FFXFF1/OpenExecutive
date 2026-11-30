@@ -45,9 +45,9 @@ MAX_DAYS = 31
 
 NOT_GRANTED = (
     "Your saved sign-in doesn't include your calendar. Add it under Read your calendar "
-    "in Delegate → As you, then turn Read your calendar on."
+    "in Handled → Your email, then turn Read your calendar on."
 )
-OFF = "Read your calendar is off. They can turn it on in Delegate → As you."
+OFF = "Read your calendar is off. They can turn it on in Handled → Your email."
 
 
 _db = db.company_path
