@@ -10,6 +10,22 @@ export interface LearningStats {
   uses: number;
   /** Misses the nightly recheck says it now gets right. */
   nowRight: number;
+  /** Replies a live lesson reached that were then graded fine, each once
+   * however many lessons reached it (the API's `went_right`). */
+  wentRight: number;
+}
+
+/** The card's third number: what the nightly recheck now gets right, or,
+ * while it has nothing to show (the recheck is off or hasn't closed one
+ * yet), the replies that went right with a lesson in them. Null when both
+ * are 0: a 0 under "now get right" reads as getting nothing right, so the
+ * card shows only the numbers it has. */
+export function thirdStat(stats: LearningStats): { value: number; kind: "now_right" | "went_right" } | null {
+  if (stats.nowRight > 0) return { value: stats.nowRight, kind: "now_right" };
+  // Not while no lesson is in use (all of them just stopped, say): the
+  // count comes from the server and would outlive them until it reloads.
+  if (stats.wentRight > 0 && stats.lessons > 0) return { value: stats.wentRight, kind: "went_right" };
+  return null;
 }
 
 /** The numbers on the Learning screen's card. Only what went right is
@@ -18,12 +34,14 @@ export interface LearningStats {
 export function learningStats(
   lessons: { retired_at: string | null; shown: number }[],
   misses: { replay_state: string }[],
+  wentRight = 0,
 ): LearningStats {
   const live = lessons.filter((l) => l.retired_at === null);
   return {
     lessons: live.length,
     uses: live.reduce((n, l) => n + l.shown, 0),
     nowRight: nowRight(misses).length,
+    wentRight,
   };
 }
 

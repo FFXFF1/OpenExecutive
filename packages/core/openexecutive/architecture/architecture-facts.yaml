@@ -6024,7 +6024,9 @@ chat:
     (_LESSON_DENY) or non-Latin letters, re-checked with its length (8-240 chars) on every render. The review's audit row lists each refused learn/fix and why
     (refused: tool + check wording or reason code, never their text).
     Stored in chat_review_lessons (shared is legacy, always 0); chat_review_lesson_uses
-    records which turn id, and whose, saw which lesson. Reaches a turn by keyword match (two shared content words
+    records which turn id, and whose, saw which lesson, and the verdict that turn was
+    then graded (kept there for lessons.went_right, the Learning card's "replies that went right
+    with a lesson", since the review prunes fine turns after a week). Reaches a turn by keyword match (two shared content words
     between lesson+quote and the message, or the name the lesson defines, like
     "Atlas means ..." or "your name is R2", written mid-sentence in the message;
     no vector index): the Executive's

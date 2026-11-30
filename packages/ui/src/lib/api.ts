@@ -2729,6 +2729,8 @@ export interface ReflectionState {
    * they were used on each surface. */
   learned_this_week?: number;
   used_this_week?: Partial<Record<LessonSurface, number>>;
+  /** Replies a live lesson listed here reached that were then graded fine, each once. */
+  went_right?: number;
 }
 
 /** The caller's misses and weekly counts; null when there is nothing for

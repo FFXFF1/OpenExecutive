@@ -21,7 +21,7 @@ listed the same way and forgotten the same way; a forgotten lesson is
 retired, not erased, so the screen can show it stopped.
 
 Routes:
-  GET    /memories/reflection               — ``{misses, lessons, weeks, replay, sees_everyone}``
+  GET    /memories/reflection               — ``{misses, lessons, weeks, replay, sees_everyone, went_right, …}``
   DELETE /memories/reflection/misses/{id}   — forget one miss (204)
   DELETE /memories/reflection/lessons/{id}  — forget one lesson (204)
 """
@@ -113,6 +113,9 @@ class ReflectionOut(BaseModel):
     # often they were used on each surface.
     learned_this_week: int = 0
     used_this_week: dict[str, int] = {}
+    # Over the live lessons listed: the replies one of them reached that
+    # were then graded fine, each reply once.
+    went_right: int = 0
 
 
 def _refuse(status_code: int, code: str, message: str) -> HTTPException:
@@ -223,6 +226,7 @@ def get_reflection(
         # Over the lessons listed, and no others: the count gives away
         # nothing about a lesson this caller may not see.
         used_this_week=lessons.used_since(week_ago, lesson_ids=[int(lesson["id"]) for lesson in live]),
+        went_right=lessons.went_right([int(lesson["id"]) for lesson in live]),
         misses=[MissOut(**m) for m in misses],
         lessons=[LessonOut(**lesson, person_name=_name(lesson["person_id"])) for lesson in learned],
         replay=ReplayOut(**replay.summary_for(misses)),

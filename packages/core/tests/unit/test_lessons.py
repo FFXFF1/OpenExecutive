@@ -270,6 +270,58 @@ def test_a_lesson_is_counted_against_the_turns_it_reached_and_retires(roster: Si
     assert lessons.build_lessons_block(roster.principal.id, "update the board deck") == ""
 
 
+def test_went_right_counts_each_fine_reply_once_however_many_lessons_reached_it(
+    roster: SimpleNamespace,
+) -> None:
+    first = _add(roster.principal.id, "The board deck means the Q4 board workflow.")
+    second = _add(roster.principal.id, "Send the board deck as a PDF.", quote="send the board deck as a pdf")
+    for n in range(3):
+        with audit_context.set_turn(session_id="s-1", turn_id=f"turn-{n}"):
+            block = lessons.build_lessons_block(roster.principal.id, "send the board deck as a pdf")
+        assert "Q4 board workflow" in block and "PDF" in block
+    lessons.note_outcome("turn-0", "fine")
+    lessons.note_outcome("turn-1", "fine")
+    lessons.note_outcome("turn-2", "miss")
+    # Two lessons reached each reply: two fine replies, not four. The grade
+    # is kept on the use, so pruning the review's turns doesn't lower it.
+    assert lessons.went_right([first["id"], second["id"]]) == 2
+    assert lessons.went_right([second["id"]]) == 2
+    assert lessons.went_right([]) == 0
+
+
+def test_went_right_backfills_the_grades_the_review_still_holds(db: Path, roster: SimpleNamespace) -> None:
+    import sqlite3
+
+    from openexecutive.memory import chat_review
+
+    lesson = _add(roster.principal.id, "The board deck means the Q4 board workflow.")
+    conn = sqlite3.connect(db)
+    try:
+        # A database from before the grade was kept on the use.
+        conn.execute(f"DROP TABLE {lessons.USES_TABLE}")
+        conn.execute(
+            f"CREATE TABLE {lessons.USES_TABLE} (lesson_id INTEGER NOT NULL, turn_id TEXT NOT NULL, "
+            "person_id INTEGER, ts TEXT NOT NULL, PRIMARY KEY (lesson_id, turn_id))"
+        )
+        for n in range(2):
+            conn.execute(f"INSERT INTO {lessons.USES_TABLE} VALUES (?, ?, ?, '2026-11-30')",
+                         (lesson["id"], f"turn-{n}", roster.principal.id))
+        conn.commit()
+    finally:
+        conn.close()
+    review = chat_review._connect(db)
+    try:
+        review.execute(
+            f"INSERT INTO {chat_review.TURNS_TABLE} (session_id, person_id, surface, message, reply, calls, "
+            "created_at, turn_id, verdict) VALUES ('s-1', ?, 'web', 'm', 'r', '[]', '2026-11-30', 'turn-0', 'fine')",
+            (roster.principal.id,),
+        )
+        review.commit()
+    finally:
+        review.close()
+    assert lessons.went_right([lesson["id"]]) == 1
+
+
 def test_only_its_own_persons_turns_count_for_a_lesson(roster: SimpleNamespace) -> None:
     """A teammate's turns never see the principal's lesson, so they can't
     retire it by going badly."""
