@@ -6,6 +6,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import AnswerSourcesFooter from "@/components/AnswerSourcesFooter";
 import BrandMark from "@/components/BrandMark";
+import OverflowMenu from "@/components/ui/OverflowMenu";
 import type { AnswerSources } from "@/lib/answerSources";
 import { htmlLinks, opensInNewTab } from "@/lib/htmlLinks";
 import type { ActionTaken } from "@/lib/api";
@@ -23,6 +24,9 @@ import type { TurnTimeline } from "@/lib/turnTimeline";
 import { useExecutiveName } from "@/components/executive/ExecutiveStatusContext";
 
 interface MessageProps {
+  // A message of the person's own that the chat could move on into a new
+  // chat, it and everything after it (the ⋯ menu's Move to a new chat).
+  onMove?: () => void;
   role: "user" | "assistant";
   content: string;
   isStreaming?: boolean;
@@ -290,6 +294,7 @@ export default function Message({
   paused,
   onRetry,
   onEdit,
+  onMove,
   author,
   memory,
   onApproveCard,
@@ -337,10 +342,21 @@ export default function Message({
         <div className="max-w-xl px-4 py-3 rounded-2xl rounded-tr-sm bg-surface-overlay text-fg text-sm leading-relaxed">
           <p className="whitespace-pre-wrap">{content}</p>
         </div>
-        {onEdit && (
-          <button type="button" onClick={onEdit} className={`${TOOL_BUTTON} mt-1`}>
-            Edit
-          </button>
+        {(onEdit || onMove) && (
+          <div className="mt-1 flex items-center gap-1">
+            {onEdit && (
+              <button type="button" onClick={onEdit} className={TOOL_BUTTON}>
+                Edit
+              </button>
+            )}
+            {onMove && (
+              <OverflowMenu
+                label="More for this message"
+                size="sm"
+                items={[{ label: "Move to a new chat (this and everything after)", onSelect: onMove }]}
+              />
+            )}
+          </div>
         )}
       </div>
     );

@@ -1242,6 +1242,9 @@ export interface SessionSummary {
   /** Read by id only: whether a turn is answering in it now. Nothing saved
    *  and not answering means its turn was lost before it was saved. */
   answering?: boolean;
+  /** Read by id: where this chat came from, and where its messages went. */
+  carried_from?: CarriedFrom;
+  moved_out?: MovedOut[];
 }
 
 /** One of the caller's chat topics (the Topic view on Chats). */
@@ -8159,4 +8162,72 @@ export async function getBrowserStarters(signal?: AbortSignal): Promise<string[]
   const res = await fetch(`${API_BASE}/browser/starters`, { cache: "no-store", signal });
   if (!res.ok) throw new Error("Failed to load browser suggestions");
   return ((await res.json()) as { starters: string[] }).starters;
+}
+
+/** The chat this one was moved out of when the talk changed topic: its id
+ *  and title (absent once deleted), the background carried over, and the
+ *  move's id for Undo. */
+export interface CarriedFrom {
+  move_id: number;
+  session_id?: string;
+  title?: string;
+  summary: string;
+}
+
+/** Messages this chat moved into a new chat, shown after reply
+ *  `after_message_id` (0: at the top). */
+export interface MovedOut {
+  move_id: number;
+  session_id: string;
+  title: string;
+  after_message_id: number;
+  message_count: number;
+  moved_at: string;
+}
+
+/** Start a new chat for this? Shown under reply `reply_id`. */
+export interface BranchOffer {
+  reply_id: number;
+  topic: string;
+  from_topic: string;
+}
+
+/** Whether the chat's latest turn changed topic enough to offer a new chat
+ *  for it (the owner's own chats only). Null when not, or on a failure. */
+export async function getBranchOffer(sessionId: string, signal?: AbortSignal): Promise<BranchOffer | null> {
+  const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/branch-offer`, { signal });
+  if (!res.ok) return null;
+  const data = (await res.json()) as { offer?: BranchOffer | null };
+  return data.offer ?? null;
+}
+
+/** Keep here: the offer goes away and isn't made again for its topic. */
+export async function keepBranchOffer(sessionId: string): Promise<void> {
+  await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/branch-offer/keep`, { method: "POST" });
+}
+
+export interface MovedChat {
+  session_id: string;
+  title: string;
+  move_id: number;
+  message_count: number;
+}
+
+/** Move the turn answered by `fromReplyId`, and everything after it, into a
+ *  new chat. */
+export async function moveToNewChat(sessionId: string, fromReplyId: number): Promise<MovedChat> {
+  const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/move`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ from_reply_id: fromReplyId }),
+  });
+  if (!res.ok) throw await sessionError(res, "Couldn't move these messages.");
+  return (await res.json()) as MovedChat;
+}
+
+/** Put moved messages back; returns the chat they went back to. */
+export async function undoChatMove(moveId: number): Promise<string> {
+  const res = await fetch(`${API_BASE}/sessions/moves/${moveId}/undo`, { method: "POST" });
+  if (!res.ok) throw await sessionError(res, "Couldn't put these messages back.");
+  return ((await res.json()) as { session_id: string }).session_id;
 }

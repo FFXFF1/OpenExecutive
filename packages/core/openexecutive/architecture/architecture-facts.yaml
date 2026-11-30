@@ -2679,6 +2679,28 @@ memory:
     a chat-app conversation's reply also lives in that app. The page asks
     first when the reply being redone already did something (action chips),
     since the new turn could do it again.
+  chat_branch: |
+    A chat that changed topic can move on into a new chat
+    (memory/chat_branch.py, the branch-offer / move / undo routes in
+    api/routes/sessions.py). Under the latest reply the web chat asks once
+    per topic, never on a chat's first turn, when one fast-model call per
+    reply (cached, and saved with the reply) says the latest message is a
+    clearly new subject that stands on its own; Keep here closes it. Any of
+    the owner's messages can also be moved from its menu. A move takes the
+    turn and everything after it, row ids kept, into a new chat whose shares
+    are the old chat's, records a chat_moves row and leaves a Moved to note
+    in the old chat. The chat's kept files (conversation_files) are copied
+    over, mail marks kept, what other stores keep per turn (booked texts, review
+    turns, knowledge-gap and repeat asks) follows them (Drive-read memory
+    is copied), and a member shared on one side only sees the
+    background, not the other chat's id or title.
+    A move from an earlier point carries an earlier move's note along;
+    Undo brings back the notes of moves made out of the chat it removes. The new chat keeps up to three lines of background
+    from the earlier messages; the Executive reads it before the first
+    message while the chat's start is in the history window
+    (Session.carried_background), in the user turn, never a cached block.
+    Undo puts the rows back while the new chat holds only what moved. Web
+    chats only, like Try again, and the owner's alone, like rename.
   chat_topics: |
     The Chats page groups a person's own chats by date or by topic
     (memory/chat_topics.py, utils/chat_topics.py). Topics are per owner

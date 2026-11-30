@@ -641,6 +641,40 @@ def initialize_db(db_path: Path | None = None) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_session_shares_person ON session_shares(person_id)"
         )
+        # A chat that changed topic, moved on into a new chat
+        # (memory/chat_branch.py): the old chat keeps a row saying where its
+        # messages went, and the new chat a short background carried over.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chat_moves (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                from_session_id  TEXT NOT NULL,
+                to_session_id    TEXT NOT NULL,
+                after_message_id INTEGER NOT NULL DEFAULT 0,
+                first_message_id INTEGER NOT NULL,
+                last_message_id  INTEGER NOT NULL,
+                message_count    INTEGER NOT NULL,
+                summary          TEXT NOT NULL DEFAULT '',
+                moved_by         INTEGER,
+                created_at       TEXT NOT NULL,
+                undone_at        TEXT
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chat_moves_from ON chat_moves(from_session_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chat_moves_to ON chat_moves(to_session_id)"
+        )
+        # The topics a chat was already offered a new chat for, or kept
+        # (JSON list, lower case), so each is offered once.
+        if "branch_topics" not in _sessions_existing:
+            try:
+                conn.execute("ALTER TABLE sessions ADD COLUMN branch_topics TEXT")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc).lower():
+                    raise
 
         # Trust-ledger tables (first-climb autonomy, Build 1+2).
         # `decision_instances` is the correlation unit: links a proposal, its

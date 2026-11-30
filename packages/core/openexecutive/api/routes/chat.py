@@ -1002,9 +1002,27 @@ async def _get_or_create_session(session_id: str | None, request: Request) -> An
         history = await asyncio.to_thread(load_messages, session_id)
         if history:
             session.conversation_history = history
+        session.carried_background = await asyncio.to_thread(_carried_background, session_id)
 
     _sessions[new_id] = session
     return session
+
+
+def _carried_background(session_id: str) -> str:
+    """What a chat moved out of another one carries over from it, as the
+    Executive reads it: that chat's title and its short background. Empty
+    for any other chat, and when the read fails (the turn goes on without)."""
+    from openexecutive.memory.chat_branch import carried
+
+    try:
+        came = carried(session_id)
+    except Exception:
+        logger.exception("chat.carried_read_failed session_id=%s", session_id)
+        return ""
+    if came is None or not came["summary"]:
+        return ""
+    title = came["title"] or "an earlier chat"
+    return f"Earlier chat: {title}\n{came['summary']}"
 
 
 def _extract_sources(text: str) -> list[str]:

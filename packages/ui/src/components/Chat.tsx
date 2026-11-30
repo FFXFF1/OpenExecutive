@@ -19,6 +19,7 @@ import InfoTip from "./InfoTip";
 import OverflowMenu from "./ui/OverflowMenu";
 import { SharePanel } from "./sessions/ChatHistory";
 import { MemoryUpdatedChip } from "./memories/MemoryChanges";
+import { BranchOfferCard, CarriedCard, MovedNote } from "./ChatBranch";
 import {
   ACCEPTED_FILE_TYPES,
   MAX_FILES_PER_TURN,
@@ -35,7 +36,15 @@ import {
   FALLBACK_ACTIVITY_LABEL,
   getBrowserStarters,
   getBrowserStatus,
+  getBranchOffer,
   getFollowupSuggestion,
+  getSession,
+  keepBranchOffer,
+  moveToNewChat,
+  undoChatMove,
+  type BranchOffer,
+  type CarriedFrom,
+  type MovedOut,
   getSessionMessages,
   getSessionPeople,
   getSuggestedPrompts,
@@ -60,7 +69,7 @@ import {
 } from "@/lib/liveChat";
 import { useLiveChat } from "@/lib/useLiveChat";
 import { useExecutiveName } from "@/components/executive/ExecutiveStatusContext";
-import { confirmRedoText, dropLastTurn, lastTurn } from "@/lib/chatTurns";
+import { confirmRedoText, dropLastTurn, lastTurn, moveFrom, movedAnchor } from "@/lib/chatTurns";
 import { answerSourcesFrom, type AnswerSources } from "@/lib/answerSources";
 import { matchingMessages } from "@/lib/chatSearch";
 import { isAbortError, useStoppableTurn } from "@/lib/use-stoppable-turn";
@@ -128,6 +137,9 @@ interface ChatProps {
   // running on the server with no page of its own (an approved card's turn),
   // which saves nothing until it ends, so follow it live meanwhile.
   watch?: boolean;
+  // Open another of the caller's chats (one this chat's messages moved to,
+  // or came from), and read the chat list again.
+  onOpenChat?: (sessionId: string) => void;
 }
 
 // The browser's own highlight for found words, where it has one
@@ -157,7 +169,7 @@ function endsOnReply(messages: ChatMessage[] | undefined): boolean {
 const FALLBACK_SUBTITLE =
   "Pick up where we left off — decisions to revisit, drafts to push forward, people to pull in.";
 
-export default function Chat({ onDebugEvent, initialMessages, initialSessionId, initialInput, autoSubmitInitialInput, initialMemoryText, initialFiles, initialFileNotes, onTurnComplete, onTurnStart, initialFind, member, shareRequest, watch }: ChatProps) {
+export default function Chat({ onDebugEvent, initialMessages, initialSessionId, initialInput, autoSubmitInitialInput, initialMemoryText, initialFiles, initialFileNotes, onTurnComplete, onTurnStart, initialFind, member, shareRequest, watch, onOpenChat }: ChatProps) {
   const { data: session } = useSession();
   const firstName = session?.user?.name?.trim().split(/\s+/)[0];
   const executiveName = useExecutiveName();
@@ -344,6 +356,72 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     setFollowup(null);
   }
 
+  // A chat that moved on into a new one (components/ChatBranch): the offer
+  // under the latest reply, where this chat's messages went, and what it
+  // carried over from the chat it came out of. Kept with its chat.
+  const [branchOf, setBranchOf] = useState<{
+    sessionId: string;
+    offer: BranchOffer | null;
+    carried?: CarriedFrom;
+    moved: MovedOut[];
+  } | null>(null);
+  const [branchBusy, setBranchBusy] = useState(false);
+  const branchCtrlRef = useRef<AbortController | null>(null);
+  const branch = branchOf && branchOf.sessionId === sessionId ? branchOf : null;
+
+  function loadBranch(id: string, offer: boolean) {
+    branchCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    branchCtrlRef.current = ctrl;
+    void Promise.all([
+      getSession(id).catch(() => null),
+      // Only the chat's owner moves it, and a channel's chat lives in that app.
+      offer && !member && !id.includes(":") ? getBranchOffer(id, ctrl.signal).catch(() => null) : null,
+    ]).then(([meta, found]) => {
+      if (branchCtrlRef.current !== ctrl) return;
+      setBranchOf({ sessionId: id, offer: found, carried: meta?.carried_from, moved: meta?.moved_out ?? [] });
+    });
+  }
+
+  function clearBranchOffer() {
+    setBranchOf((prev) => (prev ? { ...prev, offer: null } : prev));
+  }
+
+  async function handleMove(fromReplyId: number) {
+    if (!sessionId || branchBusy) return;
+    setBranchBusy(true);
+    setRedoError(null);
+    try {
+      const moved = await moveToNewChat(sessionId, fromReplyId);
+      onOpenChat?.(moved.session_id);
+    } catch (err) {
+      setRedoError(err instanceof Error ? err.message : "Couldn't move these messages.");
+    } finally {
+      setBranchBusy(false);
+    }
+  }
+
+  async function handleUndoMove(moveId: number) {
+    if (branchBusy) return;
+    setBranchBusy(true);
+    setRedoError(null);
+    try {
+      const back = await undoChatMove(moveId);
+      if (back === adoptedSessionIdRef.current) {
+        // Undone from the chat the messages went back to: it stays open,
+        // so read it again in place (opening the same chat changes nothing).
+        await reloadMessages();
+        loadBranch(back, false);
+      }
+      // Also refreshes the chat list, where the new chat is gone.
+      onOpenChat?.(back);
+    } catch (err) {
+      setRedoError(err instanceof Error ? err.message : "Couldn't put these messages back.");
+    } finally {
+      setBranchBusy(false);
+    }
+  }
+
   function loadFollowup(id: string) {
     followupCtrlRef.current?.abort();
     const ctrl = new AbortController();
@@ -361,7 +439,11 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   // Later session switches are handled in the sync effect below.
   useEffect(() => {
     if (initialSessionId && endsOnReply(initialMessages)) loadFollowup(initialSessionId);
-    return () => followupCtrlRef.current?.abort();
+    if (initialSessionId) loadBranch(initialSessionId, endsOnReply(initialMessages));
+    return () => {
+      followupCtrlRef.current?.abort();
+      branchCtrlRef.current?.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -387,6 +469,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     setStepsOpen(null);
     setSharing(false);
     if (initialSessionId && endsOnReply(initialMessages)) loadFollowup(initialSessionId);
+    if (initialSessionId) loadBranch(initialSessionId, endsOnReply(initialMessages));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialSessionId]);
 
@@ -666,6 +749,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
       setFileError(null);
     }
     clearFollowup();
+    clearBranchOffer();
     setMessages((prev) => [...prev, { role: "user", content: userBubbleContent }]);
     pinScrollPendingRef.current = true;
     setPinned(true);
@@ -891,6 +975,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
         // Only a complete, persisted reply gets a follow-up: a stopped one
         // is half an answer, and without an id there is nothing to key on.
         if (!wasStopped && replyId && doneSessionId) loadFollowup(doneSessionId);
+        if (replyId && doneSessionId) loadBranch(doneSessionId, !wasStopped);
         if (replyId && doneSessionId) {
           const watched = { sessionId: doneSessionId, since: turnSince };
           const id = replyId;
@@ -1515,6 +1600,23 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
             </div>
           ) : (
             <>
+              {branch?.carried && (
+                <CarriedCard
+                  carried={branch.carried}
+                  onOpen={branch.carried.session_id && !member ? () => onOpenChat?.(branch.carried?.session_id as string) : undefined}
+                />
+              )}
+              {branch?.moved
+                .filter((m) => movedAnchor(messages, m.after_message_id) === 0)
+                .map((m) => (
+                  <MovedNote
+                    key={m.move_id}
+                    moved={m}
+                    busy={branchBusy}
+                    onOpen={() => onOpenChat?.(m.session_id)}
+                    onUndo={member ? undefined : () => void handleUndoMove(m.move_id)}
+                  />
+                ))}
               {messages.map((msg, i) => (
                 <div
                   key={i}
@@ -1559,6 +1661,13 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                   approveDisabled={isLoading}
                   onRetry={canRedo && i === turn.replyIndex ? () => void handleRetry() : undefined}
                   onEdit={canRedo && !editing && i === turn.userIndex ? startEdit : undefined}
+                  onMove={
+                    member || isLoading || !onOpenChat || !sessionId || sessionId.includes(":")
+                      ? undefined
+                      : moveFrom(messages, i)
+                        ? () => void handleMove(moveFrom(messages, i) as number)
+                        : undefined
+                  }
                   memory={
                     msg.role === "assistant" && msg.id && memoryWatch[msg.id] ? (
                       <MemoryUpdatedChip
@@ -1581,6 +1690,36 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                       disabled={isLoading}
                       onApprove={() => void handleSend(APPROVE_MESSAGE)}
                       onDismiss={() => setHeldDismissed(i)}
+                    />
+                  )}
+                {msg.role === "assistant" &&
+                  msg.id !== undefined &&
+                  branch?.moved
+                    .filter((m) => movedAnchor(messages, m.after_message_id) === msg.id)
+                    .map((m) => (
+                      <MovedNote
+                        key={m.move_id}
+                        moved={m}
+                        busy={branchBusy}
+                        onOpen={() => onOpenChat?.(m.session_id)}
+                        onUndo={member ? undefined : () => void handleUndoMove(m.move_id)}
+                      />
+                    ))}
+                {!member &&
+                  !isLoading &&
+                  onOpenChat &&
+                  msg.role === "assistant" &&
+                  i === messages.length - 1 &&
+                  branch?.offer &&
+                  branch.offer.reply_id === msg.id && (
+                    <BranchOfferCard
+                      offer={branch.offer}
+                      busy={branchBusy}
+                      onMove={() => void handleMove(branch.offer?.reply_id as number)}
+                      onKeep={() => {
+                        clearBranchOffer();
+                        if (sessionId) void keepBranchOffer(sessionId);
+                      }}
                     />
                   )}
                 {msg.role === "assistant" && i === messages.length - 1 && browserDismissed !== i && msg.browser_needed && (

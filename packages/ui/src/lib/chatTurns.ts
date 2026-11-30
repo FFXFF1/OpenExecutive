@@ -67,3 +67,30 @@ export function confirmRedoText(actions: { summary: string; failed?: boolean }[]
   const what = first ? `("${first}")` : "(sent a message, booked a meeting or filed a card)";
   return `That answer already did something ${what}. Doing it again could repeat it. Go ahead?`;
 }
+
+/** The reply a Move to a new chat on the user message at `index` names:
+ * the first saved reply after it. Null when there is none yet, when the
+ * message is in the chat's first turn (moving it would take the whole chat),
+ * or when it isn't the first message of its turn (the move starts at the
+ * turn, so an earlier unanswered message would go too). */
+export function moveFrom(messages: ChatMessage[], index: number): number | null {
+  if (messages[index]?.role !== "user") return null;
+  if (messages[index - 1]?.role === "user") return null;
+  if (!messages.slice(0, index).some((m) => m.role === "assistant")) return null;
+  for (let i = index + 1; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role === "assistant") return typeof m.id === "number" ? m.id : null;
+  }
+  return null;
+}
+
+/** The reply a Moved to note shows under: the one the moved messages
+ * followed, or, once that reply is gone (taken back with Try again), the
+ * nearest earlier one; 0 for the top of the chat. */
+export function movedAnchor(messages: ChatMessage[], afterId: number): number {
+  let anchor = 0;
+  for (const m of messages) {
+    if (m.role === "assistant" && typeof m.id === "number" && m.id <= afterId && m.id > anchor) anchor = m.id;
+  }
+  return anchor;
+}

@@ -449,6 +449,10 @@ export default function HomePage() {
               initialFiles={pendingFiles}
               initialFileNotes={pendingFiles ? pendingFileNotes : undefined}
               onTurnComplete={handleTurnComplete}
+              onOpenChat={(id) => {
+                refreshSessions();
+                void handleSelectSession(id);
+              }}
               onTurnStart={() => setIsTurnInFlight(true)}
               shareRequest={shareRequest}
             />
