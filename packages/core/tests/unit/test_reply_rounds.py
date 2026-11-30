@@ -348,6 +348,137 @@ def test_a_round_paused_past_the_budget_writes_up(monkeypatch: pytest.MonkeyPatc
     assert "".join(text).endswith(web_search_tool.SEARCHES_EMPTY_REPLY)
 
 
+def _sent_searches(provider: Any) -> list[tuple[set[str], set[str]]]:
+    """Per later request: the search ids sent and the result ids sent."""
+    out = []
+    for call in provider.calls[1:]:
+        blocks = [b for m in call["messages"] if isinstance(m["content"], list) for b in m["content"]]
+        out.append((
+            {str(b.get("id")) for b in blocks if b.get("type") == "server_tool_use"},
+            {str(b.get("tool_use_id")) for b in blocks if b.get("type") == "web_search_tool_result"},
+        ))
+    return out
+
+
+def test_an_unfinished_search_is_not_sent_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A round that stops mid-search (its result never came) and calls a tool:
+    # the next request leaves the search out, or the API refuses it.
+    monkeypatch.setenv("ENABLE_WEB_SEARCH", "true")
+    provider = StreamingProvider([
+        FinalMsg([*_search("s1", "ups"), _search("s2", "fedex")[0], ToolUseBlock("tu1", "no_such_tool", {})],
+                 "tool_use"),
+        FinalMsg([TextBlock("UPS: Dec 18.")], "end_turn"),
+    ])
+
+    async def go() -> None:
+        with (
+            patch("openexecutive.orchestrator.executive.get_provider", return_value=provider),
+            patch("openexecutive.orchestrator.executive.audit_log", lambda *_a, **_k: None),
+            set_session(Session()),
+        ):
+            async for _ in Executive()._stream_agent_loop(
+                system_blocks=[], messages=[{"role": "user", "content": "x"}],
+                model="claude-test", workspace_mode="team", principal_role_tag="", turn_id="t-1",
+            ):
+                pass
+
+    asyncio.run(go())
+    assert _sent_searches(provider) == [({"s1"}, {"s1"})]
+
+
+def test_a_paused_round_told_to_write_up_drops_its_unfinished_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENABLE_WEB_SEARCH", "true")
+    monkeypatch.setenv("WEB_SEARCH_TURN_BUDGET", "1")
+    provider = StreamingProvider([
+        FinalMsg([TextBlock("USPS: Dec 17. "), _search("s1", "ups")[0]], "pause_turn"),
+        FinalMsg([TextBlock("That's what I found.")], "end_turn"),
+    ])
+
+    async def go() -> None:
+        with (
+            patch("openexecutive.orchestrator.executive.get_provider", return_value=provider),
+            patch("openexecutive.orchestrator.executive.audit_log", lambda *_a, **_k: None),
+            set_session(Session()),
+        ):
+            async for _ in Executive()._stream_agent_loop(
+                system_blocks=[], messages=[{"role": "user", "content": "x"}],
+                model="claude-test", workspace_mode="team", principal_role_tag="", turn_id="t-1",
+            ):
+                pass
+
+    asyncio.run(go())
+    assert _sent_searches(provider) == [(set(), set())]
+    assert provider.calls[1]["messages"][-1]["content"] == [
+        {"type": "text", "text": web_search_tool.SEARCHES_OVER_NOTE},
+    ]
+
+
+def test_a_paused_round_carried_on_sends_its_unfinished_search_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Carrying on a pause is how the API finishes the search, so it goes back.
+    monkeypatch.setenv("ENABLE_WEB_SEARCH", "true")
+    provider = StreamingProvider([
+        FinalMsg([TextBlock("USPS: Dec 17. "), _search("s1", "ups")[0]], "pause_turn"),
+        FinalMsg([_search("s1", "ups")[1], TextBlock("UPS: Dec 18.")], "end_turn"),
+    ])
+
+    async def go() -> None:
+        with (
+            patch("openexecutive.orchestrator.executive.get_provider", return_value=provider),
+            patch("openexecutive.orchestrator.executive.audit_log", lambda *_a, **_k: None),
+            set_session(Session()),
+        ):
+            async for _ in Executive()._stream_agent_loop(
+                system_blocks=[], messages=[{"role": "user", "content": "x"}],
+                model="claude-test", workspace_mode="team", principal_role_tag="", turn_id="t-1",
+            ):
+                pass
+
+    asyncio.run(go())
+    assert _sent_searches(provider) == [({"s1"}, set())]
+    assert provider.calls[1]["messages"][-1]["role"] == "assistant"
+
+
+def test_a_search_a_carried_on_pause_left_open_goes_once_the_turn_moves_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Paused twice: the first is carried on with s1 still open, the second
+    # spends the searches and gets the write-up note. Neither open search
+    # reaches the request after the note.
+    monkeypatch.setenv("ENABLE_WEB_SEARCH", "true")
+    monkeypatch.setenv("WEB_SEARCH_TURN_BUDGET", "2")
+    provider = StreamingProvider([
+        FinalMsg([TextBlock("USPS: Dec 17. "), _search("s1", "ups")[0]], "pause_turn"),
+        FinalMsg([_search("s2", "fedex")[0]], "pause_turn"),
+        FinalMsg([TextBlock("That's what I found.")], "end_turn"),
+    ])
+
+    async def go() -> None:
+        with (
+            patch("openexecutive.orchestrator.executive.get_provider", return_value=provider),
+            patch("openexecutive.orchestrator.executive.audit_log", lambda *_a, **_k: None),
+            set_session(Session()),
+        ):
+            async for _ in Executive()._stream_agent_loop(
+                system_blocks=[], messages=[{"role": "user", "content": "x"}],
+                model="claude-test", workspace_mode="team", principal_role_tag="", turn_id="t-1",
+            ):
+                pass
+
+    asyncio.run(go())
+    assert _sent_searches(provider) == [({"s1"}, set()), (set(), set())]
+    assert provider.calls[2]["messages"][-1]["content"] == [
+        {"type": "text", "text": web_search_tool.SEARCHES_OVER_NOTE},
+    ]
+
+
+def test_answered_drops_only_a_search_with_no_result() -> None:
+    ws = web_search_tool
+    blocks = [{"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {}}]
+    assert ws.answered(blocks) == []
+    paired = [*blocks, {"type": "web_search_tool_result", "tool_use_id": "s1", "content": []}]
+    assert ws.answered(paired) is paired
+
+
 def test_one_round_is_untouched_and_a_silent_round_adds_nothing() -> None:
     assert _reply([FinalMsg([TextBlock("ITEM-1 has 12.")], "end_turn")]) == "ITEM-1 has 12."
     # A round that only calls a tool writes nothing, so no break before the answer.

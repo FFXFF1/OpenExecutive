@@ -931,6 +931,11 @@ async def run_action_step(
             return
 
         _append_assistant(messages, blocks)
+        # Tool results follow, so a search the model never got a result for
+        # can't go back with them: the API would refuse the next request.
+        from openexecutive.orchestrator.web_search_tool import answered
+
+        messages[-1]["content"] = answered(messages[-1]["content"])
         results: list[dict[str, Any]] = []
         # A repeat of a call whose result came in parts gets the next part;
         # a call that may change something drops the parts held from before.
