@@ -160,6 +160,7 @@ export default function ChatsPage() {
   const mainRow = main ? sessions.find((s) => s.session_id === main.session_id) : undefined;
   const working = main?.side_chats.filter((c) => c.status !== "done") ?? [];
   const doneThisWeek = main?.side_chats.filter((c) => c.status === "done") ?? [];
+  const needsYou = working.filter((c) => c.status === "needs_you").length;
   const openChat = (id: string) => router.push(`/?session=${encodeURIComponent(id)}`);
 
   const trimmed = query.trim();
@@ -276,6 +277,12 @@ export default function ChatsPage() {
           <span className="min-w-0 flex-1">
             <span className="flex items-center gap-2">
               <span className="font-semibold text-fg">{main.title || executiveName}</span>
+              <span className="text-xs text-fg-subtle">Your main chat</span>
+              {needsYou > 0 && (
+                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                  {needsYou} need{needsYou === 1 ? "s" : ""} you
+                </span>
+              )}
               {mainRow?.unread ? (
                 <span className="rounded-full bg-amber-500 px-1.5 text-[11px] font-bold text-white">{mainRow.unread}</span>
               ) : null}
@@ -426,6 +433,9 @@ export default function ChatsPage() {
               </p>
             )}
             {mainSection}
+            {mainSection && listed.length > 0 && (
+              <h2 className="px-1 mb-2 text-xs font-semibold uppercase tracking-wider text-fg-subtle">Your other chats</h2>
+            )}
             <ChatHistory
               sessions={listed}
               searching={searching}

@@ -276,6 +276,9 @@ def test_side_work_block_in_main_and_side_chats(people: dict[str, int], db: Path
     assert "Report: Atlas $3,850 fits." in block
     assert "<so_far>\nRufus prefers mornings." in block
     assert "several at once" in block
+    # Work that waits on someone goes to a side chat, not done in place.
+    assert "a phone call" in block and "not here" in block
+    assert "a phone call" in side_chat_tools.START_SIDE_CHAT_TOOL["description"]
 
     side = side_chat_tools.side_work_block(_session("s1", alex))
     assert "Finance leads this chat" in side and "cfo specialist" in side
