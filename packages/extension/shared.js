@@ -129,6 +129,33 @@
     }
   }
 
+  /** The Open Executive sites set up for everyone using this browser by its
+   * administrator (Chrome policy, `managed_schema.json`): a browser an Open
+   * Executive server runs for someone is connected this way, with nobody to
+   * press Connect. Only well-formed origins count; [] when none are set. */
+  async function managedOrigins() {
+    try {
+      const { origins } = await chrome.storage.managed.get("origins");
+      return Array.isArray(origins) ? origins.map((o) => originOf(o)).filter((o, i, all) => o && all.indexOf(o) === i) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** The sites connected in the popup, then those set up by the browser's
+   * administrator. */
+  async function connectedOrigins() {
+    let own = [];
+    try {
+      const { origins } = await chrome.storage.local.get("origins");
+      own = Array.isArray(origins) ? origins : [];
+    } catch {
+      own = [];
+    }
+    const set = await managedOrigins();
+    return [...own, ...set.filter((o) => !own.includes(o))];
+  }
+
   /** Whether `url` is one of the connected Open Executive sites. */
   function onConnected(url, origins) {
     const origin = originOf(url);
@@ -198,6 +225,74 @@
     return (CODE_NAME.test(names) && !NOT_A_SECRET_CODE.test(names)) || /(\botp\b|one.?time|verification.?code|2fa|mfa)/i.test(names);
   }
 
+  // Fields that are never part of a sign-in, though a sign-in code's name
+  // can look like theirs ("security code"): cards, bank and ID numbers, keys.
+  const NOT_SIGN_IN_AUTOCOMPLETE = /\bcc-/i;
+  const NOT_SIGN_IN_NAME =
+    /(card|\bcc|cvv|cvc|csc|expir|ssn|social.?security|iban|routing|account.?num|tax|api.?key|secret)/i;
+  // "Security code" is a card's, unless it is plainly a code they were sent.
+  const CARD_SECURITY_CODE = /security.?code/i;
+  const SENT_CODE = /(otp|one.?time|verif|sent|text|sms|email|2fa|mfa|authenticat)/i;
+
+  /** A sign-in field's kind (by its attributes): password, code, email,
+   * phone or text; null for a field no sign-in asks for (a card number, a
+   * bank account, a key), which is never listed. */
+  function signInFieldKind(attrs) {
+    const type = String(attrs.type || "").toLowerCase();
+    const autocomplete = String(attrs.autocomplete || "");
+    const names = [attrs.name, attrs.id, attrs.ariaLabel, attrs.placeholder, attrs.label].map((v) => String(v || "")).join(" ");
+    // First, even for a password box: a checkout often hides a CVV or PIN in one.
+    if (NOT_SIGN_IN_AUTOCOMPLETE.test(autocomplete) || NOT_SIGN_IN_NAME.test(names)) return null;
+    const sent = /\bone-time-code\b/i.test(autocomplete) || SENT_CODE.test(names);
+    if (CARD_SECURITY_CODE.test(names) && !sent) return null;
+    // A password box with "show password" on is a text box that keeps its autocomplete.
+    if (type === "password" || /\b(current|new)-password\b/i.test(autocomplete)) return "password";
+    if (/\bone-time-code\b/i.test(autocomplete) || /\bpin\b/i.test(names)) return "code";
+    if (signInField(attrs) && !/\b(username|webauthn)\b/i.test(autocomplete) && type !== "email") return "code";
+    if (type === "email" || /email/i.test(`${autocomplete} ${attrs.name || ""} ${attrs.id || ""}`)) return "email";
+    if (type === "tel") return "phone";
+    return "text";
+  }
+
+  /** Where a password or code outside any form has its sign-in fields: the
+   * smallest box around it holding another listed field, climbing at most a
+   * few levels and never to the page itself; else just its own box. Nodes
+   * need only parentElement and contains. */
+  function signInAreaOf(el, inputs, page, levels = 5) {
+    const fields = Array.isArray(inputs) ? inputs : [];
+    let box = el && el.parentElement;
+    for (let depth = 0; box && box !== page && depth < levels; depth += 1) {
+      const n = fields.filter((f) => box.contains(f)).length;
+      if (n >= 2) return box;
+      box = box.parentElement;
+    }
+    // Just its own box, never the page: a field right on the page stands alone.
+    const own = el && el.parentElement;
+    return own && own !== page ? own : el;
+  }
+
+  /** A sign-in form's fields to ask for, in page order: none without a
+   * password or code among them, and past `max` every password and code is
+   * kept, then the other fields nearest the first of them. */
+  function pickSignInFields(fields, max) {
+    const all = Array.isArray(fields) ? fields : [];
+    const secret = (f) => f.kind === "password" || f.kind === "code";
+    const first = all.findIndex(secret);
+    if (first < 0) return [];
+    if (all.length <= max) return all.slice();
+    const keep = new Set(all.filter(secret).slice(0, max));
+    const others = all
+      .map((f, i) => ({ f, i }))
+      .filter((x) => !secret(x.f))
+      // Nearest first; on a tie, the one before it (an email above a password).
+      .sort((a, b) => Math.abs(a.i - first) - Math.abs(b.i - first) || a.i - b.i);
+    for (const { f } of others) {
+      if (keep.size >= max) break;
+      keep.add(f);
+    }
+    return all.filter((f) => keep.has(f));
+  }
+
   /** Whether a page handed over as a sign-in is now past it: a different
    * page (by address, not its #part) with no sign-in field left. */
   function pastSignIn(startUrl, nowUrl, nowHasSignIn) {
@@ -211,5 +306,5 @@
     }
   }
 
-  root.OE = { sensitiveField, paymentFrame, scaledMasks, signInField, pastSignIn, sendingSite, sendingStop, blockedUrl, openableUrl, originOf, onConnected, squeeze, pickOption, pagePath, workingTab, STOP_MS, PROTOCOL };
+  root.OE = { sensitiveField, paymentFrame, scaledMasks, signInField, signInFieldKind, signInAreaOf, pickSignInFields, pastSignIn, sendingSite, sendingStop, blockedUrl, openableUrl, originOf, onConnected, managedOrigins, connectedOrigins, squeeze, pickOption, pagePath, workingTab, STOP_MS, PROTOCOL };
 })(globalThis);

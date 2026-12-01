@@ -22,10 +22,24 @@ function protocolMismatch(site) {
 }
 
 async function render() {
-  const list = await origins();
+  // Sites set up by whoever runs this browser (Chrome policy): listed, but
+  // only they can take them off, so one also added here shows as theirs.
+  const managed = await OE.managedOrigins();
+  const own = (await origins()).filter((o) => !managed.includes(o));
+  const list = [...own, ...managed];
   const ul = $("site-list");
   ul.textContent = "";
-  for (const origin of list) {
+  for (const origin of managed) {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = origin.replace(/^https:\/\//, "");
+    const note = document.createElement("span");
+    note.className = "muted";
+    note.textContent = "Set up for you";
+    li.append(name, note);
+    ul.append(li);
+  }
+  for (const origin of own) {
     const li = document.createElement("li");
     const name = document.createElement("span");
     name.textContent = origin.replace(/^https:\/\//, "");

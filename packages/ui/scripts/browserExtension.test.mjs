@@ -60,6 +60,87 @@ test("knows a sign-in form's fields", () => {
   assert.equal(OE.signInField({ type: "text", autocomplete: "cc-number" }), false);
 });
 
+test("a sign-in field's kind: never a card, bank or key field, whatever its name", () => {
+  assert.equal(OE.signInFieldKind({ type: "password" }), "password");
+  assert.equal(OE.signInFieldKind({ type: "text", autocomplete: "one-time-code" }), "code");
+  assert.equal(OE.signInFieldKind({ type: "text", label: "Enter the code we sent you" }), "code");
+  assert.equal(OE.signInFieldKind({ type: "email", autocomplete: "username" }), "email");
+  assert.equal(OE.signInFieldKind({ type: "text", autocomplete: "username", name: "login" }), "text");
+  assert.equal(OE.signInFieldKind({ type: "tel", name: "phone" }), "phone");
+  assert.equal(OE.signInFieldKind({ type: "text", autocomplete: "cc-number" }), null);
+  assert.equal(OE.signInFieldKind({ type: "text", name: "cvc" }), null);
+  assert.equal(OE.signInFieldKind({ type: "text", label: "Security code" }), null);
+  assert.equal(OE.signInFieldKind({ type: "text", label: "IBAN" }), null);
+  assert.equal(OE.signInFieldKind({ type: "text", label: "API key" }), null);
+  // A checkout that hides the CVV or a card PIN in a password box.
+  assert.equal(OE.signInFieldKind({ type: "password", name: "cvv" }), null);
+  assert.equal(OE.signInFieldKind({ type: "password", autocomplete: "cc-csc" }), null);
+  assert.equal(OE.signInFieldKind({ type: "password", label: "Card PIN" }), null);
+  // "Show password" turns the box to text; its autocomplete still says password.
+  assert.equal(OE.signInFieldKind({ type: "text", autocomplete: "current-password", name: "password" }), "password");
+  assert.equal(OE.signInFieldKind({ type: "text", autocomplete: "new-password" }), "password");
+  // A security code they were sent is a sign-in code.
+  assert.equal(OE.signInFieldKind({ type: "text", label: "Enter the security code we sent to your phone" }), "code");
+  assert.equal(OE.signInFieldKind({ type: "text", name: "otp_input", label: "Security code" }), "code");
+});
+
+// A tiny tree for signInAreaOf: nodes with parentElement and contains.
+function node(parent = null) {
+  const n = { parentElement: parent, contains: (other) => { for (let x = other; x; x = x.parentElement) if (x === n) return true; return false; } };
+  return n;
+}
+
+test("a sign-in outside any form takes only the fields right around it", () => {
+  const body = node();
+  const header = node(body);
+  const search = node(header);
+  const main = node(body);
+  const card = node(main);
+  const emailRow = node(card);
+  const email = node(emailRow);
+  const passwordRow = node(card);
+  const password = node(passwordRow);
+  const footer = node(body);
+  const newsletter = node(footer);
+  const all = [search, email, password, newsletter];
+  const area = OE.signInAreaOf(password, all, body);
+  assert.equal(area, card, "the smallest box holding the password and another field");
+  assert.deepEqual(all.filter((f) => area.contains(f)).length, 2, "not the search box or the newsletter");
+  // A lone code box with nothing near it: just its own box, never the page.
+  const lone = node(node(node(node(node(node(node(body)))))));
+  const own = OE.signInAreaOf(lone, [lone, search, newsletter], body);
+  assert.equal(own, lone.parentElement);
+  assert.notEqual(own, body);
+  // A password right on the page, next to a site search: it stands alone.
+  const onPage = node(body);
+  assert.equal(OE.signInAreaOf(onPage, [search, onPage], body), onPage);
+});
+
+test("a checkout form has no sign-in fields; a sign-in form keeps its password past the limit", () => {
+  const text = (n) => ({ n, kind: "text" });
+  // Card fields are never listed, so what is left has no password or code.
+  assert.equal(OE.pickSignInFields([text(1), { n: 2, kind: "email" }], 6).length, 0);
+  const signUp = [1, 2, 3, 4, 5, 6, 7].map(text).concat([{ n: 8, kind: "email" }, { n: 9, kind: "password" }, text(10)]);
+  const picked = Array.from(OE.pickSignInFields(signUp, 6), (f) => f.n);
+  assert.equal(picked.length, 6);
+  assert.ok(picked.includes(9), "the password is always asked for");
+  assert.deepEqual(picked, [5, 6, 7, 8, 9, 10], "then the fields nearest it, in page order");
+  assert.deepEqual(Array.from(OE.pickSignInFields([{ n: 1, kind: "email" }, { n: 2, kind: "password" }], 6), (f) => f.n), [1, 2]);
+});
+
+test("a page's sign-in fields are listed by number, label and kind, never by what is in them", () => {
+  const content = readFileSync(new URL("../../extension/content.js", import.meta.url), "utf8");
+  const listing = content.slice(content.indexOf("function refOf"), content.indexOf("// What a step acts on"));
+  assert.ok(!listing.includes("look();"), "listing them leaves a look's numbers as they were");
+  assert.ok(listing.includes("OE.signInFieldKind(") && listing.includes("OE.pickSignInFields(") && listing.includes("OE.signInAreaOf("));
+  assert.ok(listing.includes('a.tagName !== "FORM"'), "a fieldset outside a form is an area like any box");
+  assert.ok(!/\.value\b/.test(listing), "never reads a field's value");
+  assert.ok(content.includes('if (action === "fields") return { now: { ok: true, url: location.href, ...signInFields() } };'));
+  assert.ok(listing.includes("document.hasFocus() ? document.activeElement : null"), "says where the keyboard really types");
+  const background = readFileSync(new URL("../../extension/background.js", import.meta.url), "utf8");
+  assert.ok(background.includes('const SHOWS = new Set(["look", "scroll", "point", "fields"]);'), "listing them changes nothing on the page");
+});
+
 test("a handed-over sign-in is done only once it has moved to a page with no sign-in form", () => {
   const start = "https://shop.example.com/login?next=/cart";
   assert.equal(OE.pastSignIn(start, "https://shop.example.com/cart", false), true);
@@ -107,6 +188,22 @@ test("only a connected https site is an Open Executive", () => {
   assert.equal(OE.onConnected("https://oe.example.com.evil.com/", origins), false);
 });
 
+test("a site set up by the browser's administrator counts as connected, with the popup's own first", async () => {
+  const storage = (local, managed) => ({
+    local: { get: async () => local },
+    managed: { get: async () => { if (managed instanceof Error) throw managed; return managed; } },
+  });
+  sandbox.chrome = { storage: storage({ origins: ["https://mine.example.com"] }, { origins: ["http://localhost:7777", "https://mine.example.com", "http://evil.example.com", 5] }) };
+  assert.deepEqual([...(await OE.managedOrigins())], ["http://localhost:7777", "https://mine.example.com"]);
+  assert.deepEqual([...(await OE.connectedOrigins())], ["https://mine.example.com", "http://localhost:7777"]);
+  // No policy (or a Chrome that has no managed storage): only the popup's.
+  sandbox.chrome = { storage: storage({ origins: ["https://mine.example.com"] }, new Error("no managed storage")) };
+  assert.deepEqual([...(await OE.connectedOrigins())], ["https://mine.example.com"]);
+  sandbox.chrome = { storage: storage({}, {}) };
+  assert.deepEqual([...(await OE.connectedOrigins())], []);
+  delete sandbox.chrome;
+});
+
 test("a dropdown option is found by its text", () => {
   assert.equal(OE.pickOption(["Discovery", "Negotiation"], "negotiation"), 1);
   assert.equal(OE.pickOption(["Closed won", "Closed lost"], "lost"), 1);
@@ -125,6 +222,10 @@ test("the extension asks for nothing past what it uses", () => {
   const uses = bg.split("chrome.debugger.").length - 1;
   assert.equal(uses, press.split("chrome.debugger.").length - 1);
   assert.ok(uses > 0);
+  // The administrator's sites come from Chrome policy, described here.
+  assert.deepEqual(manifest.storage, { managed_schema: "managed_schema.json" });
+  const schema = JSON.parse(readFileSync(new URL("../../extension/managed_schema.json", import.meta.url), "utf8"));
+  assert.deepEqual(Object.keys(schema.properties), ["origins"]);
   for (const name of ["content.js", "shared.js", "texts.js", "popup.js"]) {
     const src = readFileSync(new URL(`../../extension/${name}`, import.meta.url), "utf8");
     assert.ok(!src.includes("chrome.debugger"), name);

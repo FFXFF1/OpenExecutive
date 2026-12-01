@@ -20,10 +20,8 @@ const restored = chrome.storage.session
   })
   .catch(() => undefined);
 
-async function connectedOrigins() {
-  const { origins } = await chrome.storage.local.get("origins");
-  return Array.isArray(origins) ? origins : [];
-}
+// The popup's sites and any set by the browser's administrator (``OE.connectedOrigins``).
+const connectedOrigins = () => OE.connectedOrigins();
 
 // The tab the person is looking at: the active tab of the browser window
 // they used last (a popup window is not a browser window). A saved
@@ -311,7 +309,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 chrome.runtime.onStartup.addListener(() => void keepConnected().catch(() => undefined));
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && (changes.origins || changes.stayConnected)) void keepConnected().catch(() => undefined);
+  if ((area === "local" && (changes.origins || changes.stayConnected)) || (area === "managed" && changes.origins)) void keepConnected().catch(() => undefined);
 });
 // Closed by the person: not opened again until Chrome restarts, or they turn
 // "Stay connected" back on.
@@ -965,7 +963,7 @@ const NOT_HERE =
   "That's Open Executive itself: there I can open pages (browser_show_page), look and point things out, but they press its buttons and type there. Point to what to press.";
 
 // Steps that only read or show, so they may run on Open Executive itself.
-const SHOWS = new Set(["look", "scroll", "point"]);
+const SHOWS = new Set(["look", "scroll", "point", "fields"]);
 
 // Open an Open Executive page in the Open Executive tab the person is
 // working in, in the page (so it never reloads). Whichever of their
@@ -1306,7 +1304,7 @@ async function run(step, relayTab, late = { on: false }) {
       return stop;
     }
   }
-  if (action !== "look" && action !== "point") {
+  if (action !== "look" && action !== "point" && action !== "fields") {
     // Anything that can move or change the page makes the last screenshot
     // stale: a click on it needs a new look first.
     await shotsRestored;

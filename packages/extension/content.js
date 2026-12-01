@@ -18,14 +18,8 @@
   const API = "/api/backend/browser";
   let relaying = false;
 
-  async function connectedOrigins() {
-    try {
-      const { origins } = await chrome.storage.local.get("origins");
-      return Array.isArray(origins) ? origins : [];
-    } catch {
-      return [];
-    }
-  }
+  // The popup's sites and any set by the browser's administrator.
+  const connectedOrigins = () => OE.connectedOrigins();
 
   const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -324,6 +318,56 @@
     };
   }
 
+  // A page's sign-in fields: each one's number (a click on it puts the
+  // cursor there), its label and its kind, never what is in it. Only the
+  // fields of the form that holds a password or a sign-in code (OE.
+  // signInFieldKind: a card or bank field is never one); for a password
+  // outside any form, the fields around it. A server can then ask the person
+  // for each one in its own form and type it in for them. Numbers a look
+  // gave stay as they were: a field the last look didn't number gets the
+  // next free one. `focused` is the number of the listed field the keyboard
+  // types into now, null when it is elsewhere (another field, the address
+  // bar), so a server types only once the cursor is really there.
+  const TEXTLIKE = new Set(["", "text", "email", "tel", "password", "number"]);
+  const MAX_FIELDS = 6;
+
+  function refOf(el) {
+    let last = 0;
+    for (const [n, known] of refs) {
+      if (known === el) return n;
+      if (n > last) last = n;
+    }
+    refs.set(last + 1, el);
+    return last + 1;
+  }
+
+  function signInFields() {
+    const inputs = [];
+    for (const el of document.querySelectorAll("input")) {
+      if (el.disabled || el.readOnly || !visible(el)) continue;
+      if (!TEXTLIKE.has(String(el.getAttribute("type") || "").toLowerCase())) continue;
+      const kind = OE.signInFieldKind(attrs(el));
+      if (kind) inputs.push({ el, kind });
+    }
+    const secrets = inputs.filter((f) => f.kind === "password" || f.kind === "code");
+    if (!secrets.length) return { fields: [], focused: null };
+    // Its form, or for one outside any form the fields right around it.
+    const all = inputs.map((f) => f.el);
+    const areas = secrets.map((f) => f.el.form || OE.signInAreaOf(f.el, all, document.body)).filter(Boolean);
+    const inArea = (el) => (el.form ? areas.includes(el.form) : areas.some((a) => a.tagName !== "FORM" && a.contains(el)));
+    const picked = OE.pickSignInFields(inputs.filter((f) => inArea(f.el)), MAX_FIELDS);
+    const typingIn = document.hasFocus() ? document.activeElement : null;
+    const here = picked.find((f) => f.el === typingIn);
+    return {
+      fields: picked.map((f) => ({
+        ref: refOf(f.el),
+        label: OE.squeeze(labelOf(f.el), 60).replace(/\n/g, " "),
+        kind: f.kind,
+      })),
+      focused: here ? refOf(here.el) : null,
+    };
+  }
+
   // What a step acts on: the focused element for a key, the element at a
   // point of the screenshot for click_at, else the one with that number.
   function targetOf(action, args) {
@@ -402,6 +446,7 @@
   function act(msg) {
     const { action, args = {} } = msg;
     if (action === "look") return { now: look() };
+    if (action === "fields") return { now: { ok: true, url: location.href, ...signInFields() } };
     if (action === "scroll") {
       if (args.ref != null) {
         const el = element(args.ref);
@@ -796,7 +841,7 @@
     void (async () => {
       // Checked again here: the tab may have moved on since the background looked.
       const here = location.href;
-      const shows = msg.action === "look" || msg.action === "scroll" || msg.action === "point";
+      const shows = msg.action === "look" || msg.action === "scroll" || msg.action === "point" || msg.action === "fields";
       if (!shows && OE.onConnected(here, await connectedOrigins())) {
         return { now: { ok: false, error: "That's Open Executive itself: point to what to press, and they press it." } };
       }
