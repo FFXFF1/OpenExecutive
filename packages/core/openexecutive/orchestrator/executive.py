@@ -4200,6 +4200,10 @@ class Executive:
                 )
                 content = tool_images.content(content, images_by_id.get(tu["id"]), sees=sees)
                 tool_results.append({"type": "tool_result", "tool_use_id": tu["id"], "content": content})
+            # Only the newest look at a page stays: an older one shows the
+            # page before the clicks since, and kept, four looks filled what
+            # the turn may read and it stopped to ask to carry on.
+            reading_budget.drop_older_looks(current_messages, caller_message_count, [tu["id"] for tu in tool_uses])
             tool_results.extend(cut_results)
             # Cut in text written after a call that closed: the call ran, and the
             # next round carries the text on where it stopped.
