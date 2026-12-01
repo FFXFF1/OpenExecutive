@@ -193,6 +193,108 @@ def test_a_hit_from_a_mail_private_chat_keeps_the_turn_theirs(roster: SimpleName
     assert session.turn_delegation.touched_mail is True and session.turn_delegation.read_mail is True
 
 
+def test_an_earlier_chats_files_come_along_to_be_reused(
+    roster: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 12-01: a second chat rebuilt a mail merge's list from the sheet (267,
+    # the dropped test addresses back) because the first chat's list was
+    # that chat's file alone.
+    from openexecutive.orchestrator import conversation_files
+
+    monkeypatch.setattr(conversation_files, "root", lambda: tmp_path / "files")
+    _chat("merge", roster.principal, ("assistant", "The merge list has 256 recipients."), title="Mail merge")
+    conversation_files.keep("merge", {"recipients.csv": b"email\na@x.example\n"})
+    conversation_files.keep("merge", {"from_mail.pdf": b"%PDF"}, from_mail=True)
+    _chat("ben", roster.teammate, ("assistant", "The merge list is Ben's."))
+    conversation_files.keep("ben", {"bens.csv": b"x"})
+    conversation_files.keep("now", {"recipients.csv": b"this chat's own"})
+    out = _search(_web(roster.principal), "merge list")
+    assert out["hits"] == 1
+    assert 'chat "Mail merge" files, now in this chat: file:from_mail.pdf' in out["result"]
+    assert "reuse" not in out["result"] and "instead of building it again" in out["files_guidance"]
+    # A name this chat has keeps its own file; a mail file stays marked.
+    assert conversation_files.get("now", "recipients.csv") == b"this chat's own"
+    assert "not brought" in out["result"] and "opens a different file already in this chat, or nothing (over the limit): recipients.csv" in out["result"]
+    assert conversation_files.from_mail("now", "from_mail.pdf") is True
+    # Never a teammate's chat's files.
+    assert conversation_files.get("now", "bens.csv") is None
+
+
+def test_a_search_brings_at_most_three_chats_ten_files_and_its_byte_budget(
+    roster: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openexecutive.orchestrator import conversation_files
+
+    monkeypatch.setattr(conversation_files, "root", lambda: tmp_path / "files")
+    monkeypatch.setattr(cs, "_MAX_BROUGHT_BYTES", 100)
+    for n in range(4):
+        _chat(f"c{n}", roster.principal, ("assistant", f"Merge list {n}."), title=f"Chat {n}")
+    conversation_files.keep("c3", {f"f{k:02}.csv": b"x" for k in range(12)})
+    conversation_files.keep("c2", {"big.pdf": b"y" * 101})
+    for n in (1, 0):
+        conversation_files.keep(f"c{n}", {f"other{n}.csv": b"z"})
+    out = _search(_web(roster.principal), "merge list")
+    brought = conversation_files.names("now")
+    # The first three hit chats only (c3, c2, c1), ten files, nothing over budget.
+    assert len(brought) == 10 and "big.pdf" not in brought
+    assert "other0.csv" not in brought
+    assert "Chat 0" not in out["result"].split("<past_chat_files>")[1]
+
+
+def test_searches_never_fill_more_than_half_the_chats_room(
+    roster: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openexecutive.orchestrator import conversation_files
+
+    monkeypatch.setattr(conversation_files, "root", lambda: tmp_path / "files")
+    monkeypatch.setattr(conversation_files, "MAX_CONVERSATION_BYTES", 100)
+    conversation_files.keep("now", {"mine.csv": b"m" * 40})
+    _chat("a", roster.principal, ("assistant", "Alpha list."), title="A")
+    conversation_files.keep("a", {"a1.csv": b"a" * 8, "a2.csv": b"b" * 8})
+    _search(_web(roster.principal), "alpha list")
+    # 40 held, room up to 50: one of the two 8-byte files comes, not both.
+    assert sum(n.startswith("a") for n in conversation_files.names("now")) == 1
+
+
+def test_a_second_search_still_names_the_file_the_first_brought(
+    roster: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openexecutive.orchestrator import conversation_files
+
+    monkeypatch.setattr(conversation_files, "root", lambda: tmp_path / "files")
+    _chat("merge", roster.principal, ("assistant", "The merge list has 256 recipients."), title="Mail merge")
+    conversation_files.keep("merge", {"recipients.csv": b"email\na@x.example\n"})
+    for _ in range(2):
+        out = _search(_web(roster.principal), "merge list")
+        assert "now in this chat: file:recipients.csv" in out["result"]
+        assert "not brought" not in out["result"] and "files_guidance" in out
+
+
+def test_two_searches_at_once_never_both_claim_a_name(
+    roster: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from openexecutive.orchestrator import conversation_files
+
+    monkeypatch.setattr(conversation_files, "root", lambda: tmp_path / "files")
+    conversation_files.keep("x", {"recipients.csv": b"x list"})
+    conversation_files.keep("y", {"recipients.csv": b"y list"})
+    hits = [[{"session_id": "x", "title": "X"}], [{"session_id": "y", "title": "Y"}]]
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda h: cs.bring_files(h, "now"), hits))
+    brought = [r[0][1] for r in results]
+    assert sorted(brought) == [[], ["recipients.csv"]]
+    winner = "x" if results[0][0][1] else "y"
+    assert conversation_files.get("now", "recipients.csv") == f"{winner} list".encode()
+
+
+def test_a_hit_with_no_files_says_nothing_about_files(roster: SimpleNamespace) -> None:
+    _chat("old", roster.principal, ("assistant", "Maple Court is 52 units."))
+    out = _search(_web(roster.principal), "maple")
+    assert "past_chat_files" not in out["result"] and "files_guidance" not in out
+
+
 # --------------------------------------------------------------------------- #
 # Registries and the loop
 # --------------------------------------------------------------------------- #

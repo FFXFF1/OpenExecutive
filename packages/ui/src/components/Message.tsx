@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { remarkLineBreaks } from "@/lib/lineBreaks";
 import AnswerSourcesFooter from "@/components/AnswerSourcesFooter";
 import BrandMark from "@/components/BrandMark";
 import OverflowMenu from "@/components/ui/OverflowMenu";
@@ -385,7 +386,7 @@ export default function Message({
           prose-pre:bg-surface-overlay prose-pre:text-fg prose-pre:border
           prose-a:text-accent prose-a:no-underline hover:prose-a:underline">
           <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
+            remarkPlugins={[remarkGfm, remarkLineBreaks]}
             urlTransform={(url) => {
               // Block javascript: and data: URL schemes to prevent XSS via prompt injection
               if (/^(javascript|data|vbscript):/i.test(url)) return "";
