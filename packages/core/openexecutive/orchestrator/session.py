@@ -288,10 +288,6 @@ class Session:
     # What they were answering (a card's question), which chat notes read to
     # make sense of a short answer but never quote or note: not their words.
     notes_context: str = ""
-    # What this turn in a person's main chat handed on to side chats
-    # (``orchestrator.side_chat_tools``): each a side chat to start or a
-    # message to pass on, run once the turn's reply is saved.
-    side_chat_queue: list[dict[str, Any]] = field(default_factory=list)
 
     def add_user_message(self, content: str) -> None:
         self.conversation_history.append({"role": "user", "content": content})

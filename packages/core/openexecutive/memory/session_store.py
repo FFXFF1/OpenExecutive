@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -208,7 +210,7 @@ def load_messages(
         return []
     with _get_conn(db_path) as conn:
         rows = conn.execute(
-            "SELECT id, role, content, action_chips, stopped, feedback, sources, sender_person_id, steps, note "
+            "SELECT id, role, content, action_chips, stopped, feedback, sources, sender_person_id, steps "
             "FROM chat_messages "
             "WHERE session_id = ? ORDER BY id",
             (session_id,),
@@ -251,15 +253,6 @@ def load_messages(
                 sources = None
             if isinstance(sources, dict):
                 msg["sources"] = sources
-        # A line about a side chat (memory.side_chats.post_note), which the
-        # main chat shows small, with an Open on that chat.
-        if row["role"] == "assistant" and row["note"]:
-            try:
-                note = json.loads(row["note"])
-            except (ValueError, TypeError):
-                note = None
-            if isinstance(note, dict):
-                msg["note"] = note
         # What the reply did, step by step, for its "What I did" timeline.
         if row["role"] == "assistant" and row["steps"]:
             from openexecutive.orchestrator.turn_timeline import from_saved
@@ -322,14 +315,9 @@ def list_sessions(
         rows = conn.execute(
             """
             SELECT s.session_id, s.title, s.created_at, s.updated_at, s.pinned_at,
-                   s.topic_id, COUNT(m.id) AS message_count, MAX(m.id) AS last_id,
-                   mc.person_id AS main_of, sc.status AS side_status, sc.lead AS side_lead,
-                   sc.line AS side_line, sc.done_at AS side_done_at,
-                   sc.main_session_id AS side_main
+                   s.topic_id, COUNT(m.id) AS message_count, MAX(m.id) AS last_id
             FROM sessions s
             LEFT JOIN chat_messages m ON m.session_id = s.session_id
-            LEFT JOIN main_chats mc ON mc.session_id = s.session_id
-            LEFT JOIN side_chats sc ON sc.session_id = s.session_id
             WHERE s.caller_person_id = ?
             GROUP BY s.session_id
             ORDER BY s.pinned_at IS NULL, s.pinned_at DESC, s.updated_at DESC
@@ -370,20 +358,6 @@ def list_sessions(
         item["preview"] = _preview(msg["role"], msg["content"], mine=mine) if msg is not None else None
         if unread.get(row["session_id"]):
             item["unread"] = unread[row["session_id"]]
-        # Their main chat, and the side chats it started (memory.side_chats).
-        if row["main_of"] is not None:
-            item["main"] = True
-        if row["side_status"] is not None:
-            from openexecutive.memory.side_chats import lead_name
-
-            item["side"] = {
-                "status": row["side_status"],
-                "lead": row["side_lead"] or "",
-                "lead_name": lead_name(row["side_lead"] or ""),
-                "line": row["side_line"] or "",
-                "done_at": row["side_done_at"],
-                "main_session_id": row["side_main"],
-            }
         out.append(item)
     return out
 
@@ -727,6 +701,24 @@ def recent_own_chats(
     ]
 
 
+# What the main chat that was taken out left about a chat: its summary, its
+# side chats' titles and reports, and the notes set aside on start-up
+# (episodic.initialize_db). Nothing reads them, so a deleted chat takes them
+# with it. The tables exist only where the main chat once ran.
+_MAIN_CHAT_LEFTOVERS = (
+    "DELETE FROM side_chats WHERE session_id = ? OR main_session_id = ?",
+    "DELETE FROM main_chats WHERE session_id = ?",
+    "DELETE FROM chat_message_notes_set_aside WHERE session_id = ?",
+)
+
+
+def _forget_main_chat_leftovers(session_id: str, conn: sqlite3.Connection) -> None:
+    for sql in _MAIN_CHAT_LEFTOVERS:
+        # No such table: the main chat never ran here.
+        with contextlib.suppress(sqlite3.OperationalError):
+            conn.execute(sql, (session_id,) * sql.count("?"))
+
+
 def delete_session(session_id: str, db_path: Path = DB_PATH) -> bool:
     from openexecutive.orchestrator import conversation_files
 
@@ -740,9 +732,7 @@ def delete_session(session_id: str, db_path: Path = DB_PATH) -> bool:
         from openexecutive.memory.chat_branch import forget_chat
 
         forget_chat(session_id, conn)
-        from openexecutive.memory.side_chats import forget_chat as forget_side_chat
-
-        forget_side_chat(session_id, conn)
+        _forget_main_chat_leftovers(session_id, conn)
         cur = conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
         deleted = cur.rowcount > 0
     delete_session_drive_memory(session_id, db_path)
@@ -830,7 +820,7 @@ def own_messages_since(
             except ValueError:
                 turn_end = since
             reply = conn.execute(
-                "SELECT id FROM chat_messages WHERE session_id = ? AND role = 'assistant' AND note IS NULL "
+                "SELECT id FROM chat_messages WHERE session_id = ? AND role = 'assistant' "
                 "AND created_at > ? AND created_at <= ? ORDER BY created_at, id LIMIT 1",
                 (after_turn_in, since, turn_end),
             ).fetchone()
@@ -988,8 +978,7 @@ def last_turn_span(
         return None, None
     with _get_conn(db_path) as conn:
         rows = conn.execute(
-            "SELECT role, created_at FROM chat_messages WHERE session_id = ? AND id < ? AND note IS NULL "
-            "ORDER BY id DESC LIMIT 500",
+            "SELECT role, created_at FROM chat_messages WHERE session_id = ? AND id < ? ORDER BY id DESC LIMIT 500",
             (session_id, last_message_id),
         ).fetchall()
         end = conn.execute(
@@ -1020,15 +1009,14 @@ def rewind_last_turn(
     with _get_conn(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         last = conn.execute(
-            # A side chat's line (``note``) never ends a turn: it stays.
-            "SELECT id, role FROM chat_messages WHERE session_id = ? AND note IS NULL ORDER BY id DESC LIMIT 1",
+            "SELECT id, role FROM chat_messages WHERE session_id = ? ORDER BY id DESC LIMIT 1",
             (session_id,),
         ).fetchone()
         if last is None or last["id"] != last_message_id or last["role"] != "assistant":
             return None
         before = conn.execute(
             "SELECT MAX(id) AS id FROM chat_messages "
-            "WHERE session_id = ? AND role = 'assistant' AND note IS NULL AND id < ?",
+            "WHERE session_id = ? AND role = 'assistant' AND id < ?",
             (session_id, last_message_id),
         ).fetchone()
         since = int(before["id"]) if before is not None and before["id"] is not None else 0
@@ -1038,7 +1026,7 @@ def rewind_last_turn(
             (session_id, since, last_message_id),
         ).fetchall()
         conn.execute(
-            "DELETE FROM chat_messages WHERE session_id = ? AND note IS NULL AND id > ? AND id <= ?",
+            "DELETE FROM chat_messages WHERE session_id = ? AND id > ? AND id <= ?",
             (session_id, since, last_message_id),
         )
     return [str(row["content"]) for row in asked]
@@ -1163,14 +1151,13 @@ def list_shared_with_person(person_id: int, db_path: Path = DB_PATH) -> list[dic
 def export_rows(session_id: str, db_path: Path = DB_PATH) -> list[dict[str, Any]]:
     """Every message of ``session_id`` with who wrote it, for an export:
     ``role``, ``content``, ``created_at``, ``sender_person_id``, ``stopped``
-    and the reply's ``sources`` (decoded, or None), ``sender_surface``
-    ("host" for a line a host origin's page sent), and ``note`` (a side
-    chat's line)."""
+    and the reply's ``sources`` (decoded, or None), and ``sender_surface``
+    ("host" for a line a host origin's page sent)."""
     if not db_path.exists():
         return []
     with _get_conn(db_path) as conn:
         rows = conn.execute(
-            "SELECT role, content, created_at, sender_person_id, stopped, sources, sender_surface, note "
+            "SELECT role, content, created_at, sender_person_id, stopped, sources, sender_surface "
             "FROM chat_messages WHERE session_id = ? ORDER BY id",
             (session_id,),
         ).fetchall()
@@ -1190,7 +1177,5 @@ def export_rows(session_id: str, db_path: Path = DB_PATH) -> list[dict[str, Any]
             "sender_surface": row["sender_surface"],
             "stopped": bool(row["stopped"]),
             "sources": sources if isinstance(sources, dict) else None,
-            # A side chat's line (memory.side_chats): its owner's alone.
-            "note": bool(row["note"]),
         })
     return out

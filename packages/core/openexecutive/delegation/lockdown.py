@@ -88,9 +88,6 @@ MAIL_TOUCHED_ALLOWED_TOOLS: frozenset[str] = frozenset({
     "search_tools",
     "recall_history",
     "search_past_chats",
-    # Reads one of the person's own side chats; a side chat that read mail
-    # makes this chat as private first (side_chat_tools).
-    "read_side_chat",
     # The app's own user guide: a file shipped with it.
     "read_user_guide",
     # The owner's own mailbox (mail_read_tools, delegation_tools).
@@ -174,11 +171,6 @@ MAIL_TOUCHED_ALLOWED_TOOLS: frozenset[str] = frozenset({
 })
 
 MAIL_TOUCHED_WITHHELD_TOOLS: frozenset[str] = frozenset({
-    # Starting a side chat, or passing it a message, runs a fresh turn as the
-    # person on words this turn wrote: outside text read here must not write
-    # that ask. The read is a reason levels weighs, as for any other step.
-    "start_side_chat",
-    "message_side_chat",
     # Answering a Needs you card carries out what its Approvals level held:
     # never on a turn that read mail (card_answers also refuses after any
     # outside read).

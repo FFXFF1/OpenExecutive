@@ -220,92 +220,6 @@ def get_unread(request: Request) -> UnreadChats:
     return UnreadChats(chats=unread_chat_count(caller))
 
 
-class SideChat(BaseModel):
-    """One side chat of the caller's main chat (``memory.side_chats``)."""
-
-    session_id: str
-    title: str
-    # The specialist leading it (``lead``, its registry name) and its plain
-    # name; both "" for a regular chat with the Executive.
-    lead: str
-    lead_name: str
-    status: Literal["working", "needs_you", "done"]
-    line: str
-    report: str
-    created_at: str
-    updated_at: str
-    done_at: str | None = None
-
-
-class MainChat(BaseModel):
-    """The caller's main chat: where they talk to the Executive, the side
-    chats it started there still shown (every one not done, then the ones
-    done this week), and its summary of older talk (``so_far``)."""
-
-    session_id: str
-    title: str
-    so_far: str
-    side_chats: list[SideChat]
-
-
-def _main_chat(caller: int) -> MainChat:
-    import uuid
-
-    from openexecutive.delegation.send_from import executive_name
-    from openexecutive.memory import side_chats
-
-    main_id = side_chats.ensure_main_chat(caller, executive_name(), str(uuid.uuid4()))
-    meta = get_session_metadata(main_id) or {}
-    so_far, _ = side_chats.summary_of(main_id)
-    rows = side_chats.side_chats_of(main_id)
-    return MainChat(
-        session_id=main_id,
-        title=str(meta.get("title") or executive_name()),
-        so_far=so_far,
-        side_chats=[
-            SideChat(
-                session_id=r["session_id"], title=r["title"], lead=r["lead"],
-                lead_name=side_chats.lead_name(r["lead"]), status=r["status"], line=r["line"],
-                report=r["report"], created_at=r["created_at"], updated_at=r["updated_at"],
-                done_at=r["done_at"],
-            )
-            for r in rows
-        ],
-    )
-
-
-@router.get("/sessions/main", response_model=MainChat)
-async def get_main_chat(request: Request) -> MainChat:
-    """The caller's main chat, made the first time they ask for it, named
-    after the Executive. 404 for a caller the roster doesn't know (they have
-    no chats to keep)."""
-    caller = _resolve_caller_person_id(request)
-    if caller is None:
-        raise HTTPException(status_code=404, detail="Session not found")
-    return await asyncio.to_thread(_main_chat, caller)
-
-
-class SoFarRequest(BaseModel):
-    so_far: str = Field(max_length=2000)
-
-
-@router.put("/sessions/main/so-far", response_model=MainChat)
-async def put_main_chat_so_far(body: SoFarRequest, request: Request) -> MainChat:
-    """Correct the main chat's summary of older talk in the caller's own
-    words. It is what the Executive reads from then on, and later talk is
-    folded into it."""
-    from openexecutive.memory import side_chats
-
-    caller = _resolve_caller_person_id(request)
-    if caller is None:
-        raise HTTPException(status_code=404, detail="Session not found")
-    main_id = await asyncio.to_thread(side_chats.main_chat_of, caller)
-    if main_id is None:
-        raise HTTPException(status_code=404, detail="Session not found")
-    await asyncio.to_thread(side_chats.set_summary, main_id, body.so_far.strip())
-    return await asyncio.to_thread(_main_chat, caller)
-
-
 @router.get("/sessions/topics", response_model=ChatTopics, response_model_exclude_none=True)
 async def get_topics(request: Request) -> ChatTopics:
     """The caller's chat topics. The first time, and whenever chats are
@@ -437,20 +351,6 @@ def get_session(session_id: str, request: Request) -> SessionSummary:
     moved = [m for m in chat_branch.moves_out(session_id) if _can_open(m.get("session_id"))]
     if moved:
         summary.moved_out = [MovedOut(**m) for m in moved]
-    if not member:
-        # The owner's main chat, or a side chat it started
-        # (memory.side_chats): the page shows its lead and the way back.
-        from openexecutive.api.models import SideChatState
-        from openexecutive.memory import side_chats
-
-        if side_chats.main_chat_owner(session_id) is not None:
-            summary.main = True
-        side = side_chats.get_side_chat(session_id)
-        if side is not None:
-            summary.side = SideChatState(
-                status=side["status"], lead=side["lead"], lead_name=side_chats.lead_name(side["lead"]),
-                line=side["line"], done_at=side["done_at"], main_session_id=side["main_session_id"],
-            )
     if member:
         # Only the owner pins, so a member never sees the owner's pin.
         _, owner = get_session_owner(session_id)
@@ -479,10 +379,6 @@ def get_session_messages(
     names = {pid: name for pid, name, _ in people}
     owner_id = next((pid for pid, _, is_owner in people if is_owner), None)
     messages = load_messages(session_id, with_senders=bool(names))
-    if member:
-        # Lines about the owner's side chats are theirs alone: privacy hides
-        # them from anyone the main chat is shared with.
-        messages = [m for m in messages if not m.get("note")]
     # Reading the chat is reading what it says: what was new to the caller
     # here no longer is (``mark_seen``), up to what this read returned. A page
     # only checking on a chat (``read=false``) leaves it new; one that shows a
@@ -773,14 +669,13 @@ def leave_session(session_id: str, request: Request) -> Response:
 
 @router.get("/sessions/{session_id:session}/export")
 def export_session(session_id: str, request: Request) -> Response:
-    """The chat as a Markdown file, for anyone in it. A member's copy leaves
-    out the owner's side chat lines, as their page does."""
-    _, member = _require_chat_access(request, session_id)
+    """The chat as a Markdown file, for anyone in it."""
+    _require_chat_access(request, session_id)
     meta = get_session_metadata(session_id)
     if meta is None:
         raise HTTPException(status_code=404, detail="Session not found")
     _, owner = get_session_owner(session_id)
-    text = chat_export.to_markdown(meta, owner_person_id=owner, with_notes=not member)
+    text = chat_export.to_markdown(meta, owner_person_id=owner)
     return Response(
         content=text,
         media_type="text/markdown; charset=utf-8",
@@ -954,8 +849,7 @@ async def get_followup_suggestion(session_id: str, request: Request) -> dict[str
     people = chat_people(session_id)
     names = {pid: name for pid, name, _ in people}
     owner_id = next((pid for pid, _, is_owner in people if is_owner), None)
-    # A side chat's line is no reply to follow up on, and its owner's alone.
-    messages = [m for m in load_messages(session_id, with_senders=bool(names)) if not m.get("note")]
+    messages = load_messages(session_id, with_senders=bool(names))
     last = messages[-1] if messages else None
     if last is None or last.get("role") != "assistant" or not last.get("id"):
         return {"suggestion": None}

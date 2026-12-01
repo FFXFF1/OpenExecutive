@@ -96,7 +96,7 @@ EVERYONE: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/sessions/topic-areas/ungroup"), ("POST", "/sessions/topics/{topic_id}/merge"),
     ("DELETE", "/sessions/topics/{topic_id}"), ("POST", "/sessions/{session_id:session}/typing"),
     ("PATCH", "/sessions/{session_id:session}"), ("PUT", "/sessions/{session_id:session}/shares"),
-    ("DELETE", "/sessions/{session_id:session}/shares/me"), ("PUT", "/sessions/main/so-far"),
+    ("DELETE", "/sessions/{session_id:session}/shares/me"),
     ("POST", "/sessions/{session_id:session}/rewind"), ("DELETE", "/sessions/{session_id:session}"),
     ("POST", "/sessions/{session_id:session}/move"), ("POST", "/sessions/{session_id:session}/branch-offer/keep"),
     ("POST", "/sessions/moves/{move_id}/undo"),

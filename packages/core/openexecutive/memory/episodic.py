@@ -343,10 +343,6 @@ def initialize_db(db_path: Path | None = None) -> None:
             # such a line stays read-only on every surface
             # (session_store.host_wrote).
             ("sender_surface", "TEXT"),
-            # A line the main chat shows about one of its side chats
-            # (memory/side_chats.py): JSON {"side_chat", "status", "lead"}.
-            # NULL on every ordinary message.
-            ("note", "TEXT"),
         ):
             if col not in _cm_existing:
                 try:
@@ -702,43 +698,25 @@ def initialize_db(db_path: Path | None = None) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_chat_moves_to ON chat_moves(to_session_id)"
         )
-        # One main chat per person, where they talk to the Executive, and the
-        # side chats it starts there for bigger work (memory/side_chats.py).
-        # The main chat keeps a short summary of talk that scrolled out of
-        # what the model reads word for word; a side chat keeps its status
-        # and the short report the main chat reads.
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS main_chats (
-                person_id       INTEGER PRIMARY KEY,
-                session_id      TEXT NOT NULL UNIQUE,
-                summary         TEXT NOT NULL DEFAULT '',
-                summary_through INTEGER NOT NULL DEFAULT 0,
-                created_at      TEXT NOT NULL
+        # A main chat's one-line notes about its side chats (chat_messages.note,
+        # from the main chat that was taken out) are set aside, not deleted:
+        # nothing reads them any more, and as ordinary rows they would show to
+        # whoever a chat is shared with and read as the Executive's own words.
+        if "note" in _cm_existing and conn.execute(
+            "SELECT 1 FROM chat_messages WHERE note IS NOT NULL LIMIT 1"
+        ).fetchone():
+            # Named columns, so a column chat_messages gains later never
+            # breaks the copy.
+            cols = "id, session_id, role, content, created_at, note"
+            conn.execute(
+                f"CREATE TABLE IF NOT EXISTS chat_message_notes_set_aside "
+                f"AS SELECT {cols} FROM chat_messages WHERE 0"
             )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS side_chats (
-                session_id      TEXT PRIMARY KEY,
-                main_session_id TEXT NOT NULL,
-                person_id       INTEGER NOT NULL,
-                title           TEXT NOT NULL,
-                lead            TEXT NOT NULL DEFAULT '',
-                background      TEXT NOT NULL DEFAULT '',
-                status          TEXT NOT NULL DEFAULT 'working',
-                line            TEXT NOT NULL DEFAULT '',
-                report          TEXT NOT NULL DEFAULT '',
-                created_at      TEXT NOT NULL,
-                updated_at      TEXT NOT NULL,
-                done_at         TEXT
+            conn.execute(
+                f"INSERT INTO chat_message_notes_set_aside ({cols}) "
+                f"SELECT {cols} FROM chat_messages WHERE note IS NOT NULL"
             )
-            """
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_side_chats_main ON side_chats(main_session_id)"
-        )
+            conn.execute("DELETE FROM chat_messages WHERE note IS NOT NULL")
         # The topics a chat was already offered a new chat for, or kept
         # (JSON list, lower case), so each is offered once.
         if "branch_topics" not in _sessions_existing:

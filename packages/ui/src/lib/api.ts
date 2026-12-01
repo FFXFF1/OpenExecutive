@@ -1224,8 +1224,6 @@ export interface SessionSummary {
   created_at: string;
   updated_at: string;
   message_count: number;
-  /** List rows: the last message as one plain line. */
-  preview?: string | null;
   /** Search results only: messages containing the words (0 = title match). */
   match_count?: number;
   /** Search results only: the newest matching message around the match. */
@@ -1250,65 +1248,6 @@ export interface SessionSummary {
   /** Read by id: where this chat came from, and where its messages went. */
   carried_from?: CarriedFrom;
   moved_out?: MovedOut[];
-  /** The caller's main chat with the Executive (see getMainChat). */
-  main?: boolean;
-  /** A side chat its main chat started: where it stands and who leads it. */
-  side?: SideChatState;
-}
-
-export type SideChatStatus = "working" | "needs_you" | "done";
-
-/** Where a side chat stands, on the chat list and read by id. */
-export interface SideChatState {
-  status: SideChatStatus;
-  /** The specialist leading it (registry name) and its plain name; "" for a
-   *  regular chat with the Executive. */
-  lead: string;
-  lead_name: string;
-  line: string;
-  done_at?: string | null;
-  main_session_id?: string | null;
-}
-
-/** One side chat of the caller's main chat. */
-export interface SideChat {
-  session_id: string;
-  title: string;
-  lead: string;
-  lead_name: string;
-  status: SideChatStatus;
-  line: string;
-  report: string;
-  created_at: string;
-  updated_at: string;
-  done_at?: string | null;
-}
-
-/** The caller's main chat: where they talk to the Executive, its side chats
- *  still shown, and its summary of older talk. */
-export interface MainChat {
-  session_id: string;
-  title: string;
-  so_far: string;
-  side_chats: SideChat[];
-}
-
-/** The caller's main chat, made the first time it is asked for. */
-export async function getMainChat(): Promise<MainChat> {
-  const res = await fetch(`${API_BASE}/sessions/main`);
-  if (!res.ok) throw new Error("Failed to load your main chat");
-  return res.json();
-}
-
-/** Correct the main chat's summary of older talk. */
-export async function saveMainChatSoFar(soFar: string): Promise<MainChat> {
-  const res = await fetch(`${API_BASE}/sessions/main/so-far`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ so_far: soFar }),
-  });
-  if (!res.ok) throw new Error("Couldn't save that");
-  return res.json();
 }
 
 /** One of the caller's chat topics (the Topic view on Chats). */
@@ -1693,9 +1632,6 @@ export interface ChatMessage {
   // lets the reply be rated.
   id?: number;
   feedback?: "up" | "down" | null;
-  // Assistant rows of a main chat only: a line about one of its side chats
-  // (started, an update, needs you, done), shown small with an Open.
-  note?: { side_chat: string; status: SideChatStatus; lead: string };
   // User rows of a shared chat only: who wrote it.
   sender_person_id?: number;
   sender_name?: string;
