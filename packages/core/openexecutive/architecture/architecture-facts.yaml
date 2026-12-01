@@ -8768,13 +8768,12 @@ auth:
     bind-mounted packages/ui/.env*; `make dev` exports it empty outside the
     mode for the same reason; compose's api service shadows it empty too
     (from the root .env it would 403 the UI, which calls as Host api:8000).
-    The API receives the same flag and then adds `_local_login_gate`
-    (api/main.py), a 403 for (a) a raw Host that is not loopback, unless
-    the path is a webhook that verifies its caller (Google Chat always;
-    Telegram only with a TELEGRAM_WEBHOOK_SECRET Telegram can send, since
-    without it the webhook accepts anyone's update), and (b) a write whose
-    Sec-Fetch-Site
-    is present and not same-origin/none. Without it the owner's browser
+    The API receives the same flag and adds _local_login_gate
+    (api/main.py). It requires exactly one loopback Host header, except
+    for webhooks that verify their own caller (Google Chat and Slack, or
+    Telegram with a valid TELEGRAM_WEBHOOK_SECRET). For writes every
+    supplied non-blank Sec-Fetch-Site value must be same-origin or none.
+    Either check returns 403 on rejection. Without it the owner's browser
     could drive :8000 as the principal (usually no shared secret; no
     x-caller-email = principal): a DNS-rebinding page calls it
     same-origin, and a plain multipart form from any site or localhost
@@ -8816,8 +8815,9 @@ auth:
     maps a decision to the `authorized` outcome (allow /
     allow_roster_unknown / revoke).
   backend_gate: |
-    BACKEND_SHARED_SECRET via x-api-key header gates every API route
-    (see api.main._shared_secret_gate). The Next.js proxy at
+    When BACKEND_SHARED_SECRET is configured, api.main._shared_secret_gate
+    compares x-api-key and the secret as bytes on protected requests.
+    Missing keys and mismatches return 401. The Next.js proxy at
     /app/api/backend/[...path] holds the secret and stamps it on
     every upstream request.
   per_user_identity: |
@@ -9756,7 +9756,9 @@ integrations:
     the bot has engaged in a thread, so accidental over-firing has a
     naturally small blast radius).
   telegram: |
-    Webhook gating + per-chat conversation history. Roster-gated per
+    Webhook gating + per-chat conversation history. With a valid secret,
+    /webhook/telegram compares the supplied secret token as bytes.
+    Missing tokens and mismatches return 401. Roster-gated per
     `channel_access`. An unknown chat is held as a roster request only when
     the chat is PRIVATE and TELEGRAM_WEBHOOK_SECRET is set and valid
     (Telegram identifies the chat, not the sender, and an unverified
