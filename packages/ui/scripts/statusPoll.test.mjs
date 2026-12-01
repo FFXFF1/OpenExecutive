@@ -100,7 +100,7 @@ test("a failed ask waits a full interval before the next one", () => {
   assert.equal(asks, 5);
 });
 
-test("a clock set back never freezes a tab", () => {
+test("a clock set back five minutes or more never freezes a tab", () => {
   // The last answer is stamped ten minutes ahead of now.
   const now = 1_000_000;
   assert.equal(shouldAskStatus(false, now, now + 600_000), true);
