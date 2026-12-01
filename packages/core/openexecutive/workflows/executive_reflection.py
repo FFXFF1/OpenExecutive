@@ -992,6 +992,7 @@ class ExecutiveReflectionWorkflow(Workflow):
                     actor=self.name,
                     max_rounds=_LEAD_ITERATIONS if leading else _MAX_REFLECTION_ITERATIONS,
                     on_result=grounding.read,
+                    unattended=True,
                 )
             except Exception as exc:
                 logger.exception("reflection: provider call failed")

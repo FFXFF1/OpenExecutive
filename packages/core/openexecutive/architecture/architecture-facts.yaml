@@ -610,6 +610,20 @@ providers:
     it when the model is switched to Haiku, masks a stale stored
     deep_reasoning=true on load (so the next Save corrects the row), and
     never sends deep reasoning for a Haiku model from the Test button.
+  unattended_thinking: |
+    UNATTENDED_EFFORT (empty by default: no thinking fields, as before)
+    sets how hard work nobody is watching thinks. When it names a level,
+    providers.registry.thinking_for_unattended adds adaptive thinking and
+    output_config.effort to the Executive's rounds when the session is
+    unattended (department work, follow-ups, nudges) and to
+    orchestrator.rounds.run_rounds passes that set unattended=True (the
+    morning review and Take the lead, research routing and watch passes,
+    the chat look-back). It applies to every model model_supports_deep_reasoning
+    allows plus Claude Haiku 5.5 (which takes adaptive thinking, unlike
+    Haiku 4.5), leaves a request that already says how to think alone, and
+    adds 16,000 tokens of room to a max_tokens below that. Both loops send
+    each round's thinking / redacted_thinking blocks back unchanged with its
+    tool calls, as Anthropic requires for a tool loop with thinking on.
   translator_shapes: |
     Anthropic ``system`` list → OpenAI single ``system`` message;
     Anthropic ``tools[].input_schema`` → OpenAI ``tools[].function.parameters``;

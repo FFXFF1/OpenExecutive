@@ -1902,6 +1902,7 @@ async def _run_loop(
             # It ends once it has made MAX_CHANGES, after one more round to
             # tell the person what it put right.
             enough=_enough,
+            unattended=True,
         )
     finally:
         outside_content.end_turn(turn)

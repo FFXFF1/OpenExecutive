@@ -936,6 +936,7 @@ async def _executive_synthesis_loop(
             actor="research_synthesis",
             max_rounds=_MAX_SYNTHESIS_ITERATIONS,
             enough=_routed_enough,
+            unattended=True,
         )
         final_text = done.text
     except Exception:
@@ -1052,6 +1053,7 @@ async def _watchlist_analysis_loop(
             actor="research_watchlist",
             max_rounds=_MAX_WATCHLIST_ITERATIONS,
             enough=_proposed_enough,
+            unattended=True,
         )
     except Exception:
         logger.exception("research.watchlist: provider call failed")

@@ -27,6 +27,7 @@ from openexecutive.providers import azure, cloud, openrouter_catalog, vendors
 from openexecutive.providers.anthropic_provider import AnthropicProvider
 from openexecutive.providers.feature_gate import (
     NON_CLAUDE_MAX_OUTPUT_TOKENS,
+    THINKS_UNLESS_TOLD_RE,
     FeatureSpec,
     ReadingLimits,
     context_tokens,
@@ -115,6 +116,73 @@ def model_supports_deep_reasoning(model: str) -> bool:
     # ``anthropic/claude-haiku-4.5``) or last (legacy
     # ``claude-3-5-haiku-20241022``, ``anthropic/claude-3.5-haiku``).
     return not (is_claude_name and _HAIKU_FAMILY in lowered)
+
+
+# Added to a smaller max_tokens when thinking is turned on, so the answer
+# still fits after the thinking.
+UNATTENDED_THINKING_ROOM = 16_000
+# The most a non-streaming request may ask for: above about 21,333 the SDK
+# refuses a messages.create with no client timeout set (it wants streaming).
+UNATTENDED_MAX_TOKENS = 21_000
+
+
+def thinking_for_unattended(model: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """``kwargs`` with adaptive thinking at ``UNATTENDED_EFFORT`` for a run
+    nobody is watching (a scheduled Executive turn, a background pass).
+
+    Unchanged when the setting is off (the default), when the request already
+    says how to think, or when ``model`` can't take adaptive thinking. Returns
+    a copy when it adds the fields; the caller's dict is never mutated. The
+    loops that send it keep each round's thinking blocks for the next, as a
+    tool loop with thinking must.
+    """
+    effort = str(getattr(get_settings(), "unattended_effort", "") or "")
+    if not effort or "thinking" in kwargs:
+        return kwargs
+    # The Haiku that thinks unless told not to (feature_gate's own pattern)
+    # takes adaptive thinking, though deep reasoning keeps the Haiku family out.
+    if not (model_supports_deep_reasoning(model) or THINKS_UNLESS_TOLD_RE.match(model.lower())):
+        return kwargs
+    output_config = kwargs.get("output_config")
+    max_tokens = kwargs.get("max_tokens")
+    return {
+        **kwargs,
+        "thinking": {"type": "adaptive"},
+        "output_config": {**(output_config if isinstance(output_config, dict) else {}), "effort": effort},
+        # Thinking counts toward max_tokens: a pass sized for its answer alone
+        # (a few thousand tokens) gets room to think first.
+        **(
+            {"max_tokens": max(max_tokens, min(max_tokens + UNATTENDED_THINKING_ROOM, UNATTENDED_MAX_TOKENS))}
+            if isinstance(max_tokens, int) and max_tokens < UNATTENDED_THINKING_ROOM
+            else {}
+        ),
+    }
+
+
+def without_thinking(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``blocks`` minus thinking, for an assistant turn with no tool calls.
+
+    A round cut off at ``max_tokens`` may stop mid-thought, leaving a thinking
+    block that is unfinished or unsigned. Only a turn with tool calls must send
+    its thinking back, so a cut turn without them drops it rather than risk
+    the next request being refused over it.
+    """
+    return [b for b in blocks if b.get("type") not in ("thinking", "redacted_thinking")]
+
+
+def cut_thought(blocks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+    """A cut-off round's ``blocks`` minus the thinking after its last text or
+    call, and whether there was any.
+
+    Adaptive thinking can think between calls, so a round cut at
+    ``max_tokens`` may end mid-thought after a call it had closed. That
+    thought may be unfinished or unsigned and is not sent back; the call
+    before it was finished and runs.
+    """
+    end = len(blocks)
+    while end and blocks[end - 1].get("type") in ("thinking", "redacted_thinking"):
+        end -= 1
+    return blocks[:end], end < len(blocks)
 
 
 def openrouter_slug_for_claude(model: str) -> str | None:

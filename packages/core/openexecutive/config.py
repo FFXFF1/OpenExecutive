@@ -718,6 +718,15 @@ class Settings(BaseSettings):
     specialist_effort: Literal["low", "medium", "high", "xhigh", "max"] = Field(
         "low", alias="SPECIALIST_EFFORT"
     )
+    # How hard work nobody is watching thinks: the Executive's scheduled turns
+    # (department work, follow-ups, nudges) and the passes that call tools on
+    # their own (the morning review and Take the lead, research, the chat
+    # look-back). Empty (the default) sends no thinking fields, as before; a
+    # level asks for adaptive thinking at that effort on every model that
+    # takes it (providers.registry.thinking_for_unattended).
+    unattended_effort: Literal["", "low", "medium", "high", "xhigh", "max"] = Field(
+        "", alias="UNATTENDED_EFFORT"
+    )
 
     @model_validator(mode="after")
     def _resolve_paths(self) -> "Settings":

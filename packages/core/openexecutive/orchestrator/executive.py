@@ -236,7 +236,13 @@ from openexecutive.orchestrator.workflow_run_tools import (
 from openexecutive.prompts.cache_manager import build_system_blocks
 from openexecutive.providers import get_provider
 from openexecutive.providers.feature_gate import MAX_OUTPUT_TOKENS
-from openexecutive.providers.registry import reading_limits_for, sees_images
+from openexecutive.providers.registry import (
+    cut_thought,
+    reading_limits_for,
+    sees_images,
+    thinking_for_unattended,
+    without_thinking,
+)
 from openexecutive.providers.translator import reasoning_replay_block
 from openexecutive.workflows import python_job, step_script, turn_files
 from openexecutive.workflows.action_step import looks_like_error
@@ -2722,6 +2728,9 @@ class Executive:
         cut_text = ""
         # Cut rounds in a row that wrote nothing (MAX_EMPTY_CUT_ROUNDS).
         empty_cuts = 0
+        # A round that spent its whole output thinking: later rounds think at
+        # low effort, so the turn gets somewhere rather than thinking itself out.
+        thought_out = False
         claim_checked = False
         # Set once the person asks to finish the work themselves: the next
         # round writes up what the turn has, and runs no tool.
@@ -2794,13 +2803,19 @@ class Executive:
             if web_search_tool is not None:
                 tools_with_cache.append(web_search_tool)
             stream_model = model or self._settings.default_model
-            async with get_provider(stream_model).messages_stream(
-                model=stream_model,
-                max_tokens=MAX_OUTPUT_TOKENS,
-                system=system_blocks,  # type: ignore[arg-type]
-                tools=tools_with_cache,  # type: ignore[arg-type,list-item]
-                messages=current_messages,  # type: ignore[arg-type]
-            ) as stream:
+            round_kwargs: dict[str, Any] = {
+                "model": stream_model,
+                "max_tokens": MAX_OUTPUT_TOKENS,
+                "system": system_blocks,
+                "tools": tools_with_cache,
+                "messages": current_messages,
+            }
+            if bool(getattr(current_session.get(), "unattended", False)):
+                # Nobody is watching: think as hard as UNATTENDED_EFFORT says.
+                round_kwargs = thinking_for_unattended(stream_model, round_kwargs)
+                if thought_out and isinstance(round_kwargs.get("output_config"), dict):
+                    round_kwargs["output_config"] = {**round_kwargs["output_config"], "effort": "low"}
+            async with get_provider(stream_model).messages_stream(**round_kwargs) as stream:
                 async for event in stream:
                     if (
                         hasattr(event, "type")
@@ -2857,6 +2872,10 @@ class Executive:
                     # Results the model read before writing this round's
                     # tool calls (outside_content).
                     outside_content.mark(outside_content.WEB)
+                elif block.type in ("thinking", "redacted_thinking"):
+                    # Sent back unchanged with the round's calls: a tool loop
+                    # with thinking on must return each round's thinking.
+                    response_content.append(block.model_dump(exclude_none=True))
                 elif (replay := reasoning_replay_block(block)) is not None:
                     # OpenRouter reasoning continuity across tool iterations
                     # (replayed as ``reasoning_details`` by the translator).
@@ -2927,7 +2946,14 @@ class Executive:
             # A call followed by text or by a call the provider dropped closed
             # before the cut and runs. A translated provider lists text first,
             # so its last call always counts as cut and is asked for again.
+            # A thought the cut fell in is not sent back, and a call before
+            # it had closed: it runs.
+            thought_after = False
+            if cut_off:
+                response_content, thought_after = cut_thought(response_content)
             last_written = last_written_block(response_content)
+            if thought_after and last_written is not None and last_written.get("type") == "tool_use":
+                last_written = None
             # A cut round got somewhere when its cut fell in text (shown, and
             # carried on) or a call closed before the cut (it runs). A round
             # cut while writing its only call got nowhere, however much it
@@ -2951,6 +2977,10 @@ class Executive:
                         # Nothing was said: the step was writing something
                         # long (a call the provider dropped whole).
                         yield {"type": "activity", "label": CUT_OFF_LABEL, "tool": "", "iteration": iteration}
+                    # A cut thought may be unfinished; with no calls it isn't owed back.
+                    kept = without_thinking(response_content)
+                    thought_out = thought_out or (thought_after and not kept)
+                    response_content = kept
                     if response_content:
                         current_messages.append({"role": "assistant", "content": response_content})
                     cut_text += "".join(
