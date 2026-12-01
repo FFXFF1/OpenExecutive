@@ -7,7 +7,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -279,6 +279,29 @@ async def _start_mcp_gateway(
 SLACK_SHUTDOWN_TIMEOUT_S = 10.0
 
 
+def _note_stop_signals(on_stop: Callable[[], None]) -> None:
+    """Call ``on_stop`` when the server is told to stop, then whatever
+    handled the signal before (uvicorn's graceful shutdown). The stop can
+    cancel running requests before the lifespan's own shutdown runs, so the
+    signal is the first moment the process knows. Only the main thread may
+    set a handler; anywhere else (tests) this does nothing."""
+    import signal
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            before = signal.getsignal(sig)
+            if not callable(before):
+                continue  # no server handling it: the default stop stays
+
+            def _handler(signum: int, frame: Any, _before: Callable[[int, Any], Any] = before) -> None:
+                on_stop()
+                _before(signum, frame)
+
+            signal.signal(sig, _handler)
+        except (ValueError, OSError, RuntimeError):
+            return
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from openexecutive.alerts.store import initialize_db as initialize_alerts_db
@@ -384,6 +407,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from openexecutive.alerts import approvals as alert_approvals
 
     alert_approvals.fail_stale_running()
+    # A chat turn still being answered was cut off by the restart too: save
+    # the person's message and say so in its chat (memory/turns_in_flight.py).
+    from openexecutive.memory import turns_in_flight
+
+    turns_in_flight.recover()
+    _note_stop_signals(turns_in_flight.stopping)
 
     # Solo / team mode and the user's time zone (memory.workspace_settings).
     # Right after the episodic DB so every bootstrap below reads it.
@@ -703,6 +732,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # can only be run once per instance).
     async with mcp_server.run_session_manager():
         yield
+
+    # Chat turns still being answered as the app stops: each is saved with a
+    # "restarted" reply at the next start (memory/turns_in_flight.py).
+    turns_in_flight.stopping()
+    if still := turns_in_flight.running():
+        logging.getLogger("openexecutive").warning(
+            "Stopping with %d chat turn(s) still being answered", still,
+        )
 
     # Shut Discord down FIRST so the gateway stops accepting new events before
     # we tear down email_poller/scheduler/resumer that handlers might call into.

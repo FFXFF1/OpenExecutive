@@ -28,6 +28,7 @@ from openexecutive.api.models import (
 from openexecutive.audit import log_event as audit_log
 from openexecutive.audit import principal_turn_rows, rows_for_person
 from openexecutive.integrations.attachments import build_attachment_output
+from openexecutive.memory import turns_in_flight
 from openexecutive.orchestrator import outside_content
 from openexecutive.orchestrator.action_chips import drop_replaced
 from openexecutive.orchestrator.answer_sources import TurnSources
@@ -1786,8 +1787,20 @@ async def _run_chat_turn(
         # and the owner watching a turn run on the server with no page of its
         # own (``start_background_turn``: an approved card's Watch).
         live_turn = session.shared_chat or background
+        # Noted while it runs, so a restart mid-answer leaves the person's
+        # message and a "restarted" reply in the chat (``turns_in_flight``).
+        # Off once the turn is over, however it ended (saved, failed, or the
+        # page went away); still there only when the process went away first,
+        # or stopped before the turn was saved or told it failed.
+        settled = False
 
         try:
+            # Not on a thread: a cancel there would leave the thread to note
+            # the turn after the finally below had cleared it.
+            turns_in_flight.started(
+                turn_id, session.session_id, message,
+                person_id=caller_person_id, sender_surface=line_surface,
+            )
             if live_turn:
                 chat_live.turn_started(
                     session.session_id,
@@ -1954,6 +1967,9 @@ async def _run_chat_turn(
                     sources=json.dumps(answer_sources) if answer_sources else None,
                     steps=json.dumps(saved_steps) if saved_steps else None,
                 )
+                # Saved: from here a stop (say, during the title below) has
+                # nothing left to cut off (``turns_in_flight``).
+                persisted["settled"] = 1
                 # The asker watched this reply arrive, so it isn't new to
                 # them. One a turn wrote on the server (``background``: a
                 # card's go, a report back), or one they left before it
@@ -2226,6 +2242,7 @@ async def _run_chat_turn(
                 # disconnect, so navigating away mid-response doesn't lose the
                 # turn (it shows up in the sidebar when the user returns).
                 await _persist_turn()
+                settled = True
                 return
 
             # Persist BEFORE the terminal frames on every path, including the
@@ -2236,6 +2253,7 @@ async def _run_chat_turn(
             # skipped on the stop path above, so persisting first no longer
             # makes the button feel dead.
             await _persist_turn()
+            settled = True
 
             # Before the terminal frames, which is when the UI finishes the
             # reply. Shown under it: what it looked at, and any area missing.
@@ -2315,6 +2333,7 @@ async def _run_chat_turn(
         except Exception:
             # Don't leak exception text (may contain API keys, paths, etc.) to clients.
             logger.exception("chat.turn_failed turn_id=%s", turn_id)
+            settled = True  # told it failed: not one a restart cut off
             error = json.dumps({
                 "type": "error",
                 "message": "An internal error occurred. Please try again.",
@@ -2324,6 +2343,11 @@ async def _run_chat_turn(
             done = json.dumps({"type": "done", "session_id": session.session_id})
             yield f"data: {done}\n\n"
         finally:
+            # Not awaited: a cancelled turn would cancel the await too. While
+            # this process runs, a turn that ended any way (the page closed
+            # included) is not one a restart cut off; once it is stopping,
+            # ``ended`` keeps the record of one that wasn't settled.
+            turns_in_flight.ended(turn_id, settled=settled or bool(persisted.get("settled")))
             if inbox is not None:
                 inbox.close()
             _release_stop(client_turn_id, turn_id)
