@@ -44,6 +44,7 @@ const SEGMENT_LABELS: Record<string, string> = {
   today: "Today",
   review: "Review",
   shared: "Shared with you",
+  area: "Focus areas",
   proposals: "Proposals",
   people: "People",
   departments: "Departments",

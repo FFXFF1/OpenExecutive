@@ -611,9 +611,15 @@ def initialize_db(db_path: Path | None = None) -> None:
         # not looked at yet; '' = looked at, none. `area_kept` = the owner
         # renamed or ungrouped its area, so the model leaves it alone.
         _topics_existing = {r[1] for r in conn.execute("PRAGMA table_info(chat_topics)").fetchall()}
+        # A focus area is a topic the person made one (`focus`): it stays with
+        # no chat in it, and `notes` are what they want the Executive to keep
+        # in mind in its chats, with the files and people they added to it
+        # (chat_topic_files / chat_topic_people).
         for column, ddl in (
             ("area", "ALTER TABLE chat_topics ADD COLUMN area TEXT COLLATE NOCASE"),
             ("area_kept", "ALTER TABLE chat_topics ADD COLUMN area_kept INTEGER NOT NULL DEFAULT 0"),
+            ("focus", "ALTER TABLE chat_topics ADD COLUMN focus INTEGER NOT NULL DEFAULT 0"),
+            ("notes", "ALTER TABLE chat_topics ADD COLUMN notes TEXT NOT NULL DEFAULT ''"),
         ):
             if column not in _topics_existing:
                 try:
@@ -621,6 +627,26 @@ def initialize_db(db_path: Path | None = None) -> None:
                 except sqlite3.OperationalError as exc:
                     if "duplicate column" not in str(exc).lower():
                         raise
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chat_topic_files (
+                topic_id  INTEGER NOT NULL,
+                filename  TEXT NOT NULL,
+                added_at  TEXT NOT NULL,
+                PRIMARY KEY (topic_id, filename)
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chat_topic_people (
+                topic_id   INTEGER NOT NULL,
+                person_id  INTEGER NOT NULL,
+                added_at   TEXT NOT NULL,
+                PRIMARY KEY (topic_id, person_id)
+            )
+            """
+        )
         # Topics saved from a "no topic" reply ("Write none") before the
         # name check caught that wording: their chats go under no topic.
         from openexecutive.memory.chat_topics import drop_no_topic_topics

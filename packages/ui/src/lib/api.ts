@@ -332,6 +332,9 @@ export interface StreamChatOptions {
   // approves it as its own button does, and this turn carries on from there
   // (`input`: the card's changed fields). JSON route only.
   approveCard?: { id: number; input?: Record<string, string> };
+  // A new chat started inside one of the caller's focus areas: the server
+  // files it there, so its first turn already reads the area.
+  focusAreaId?: number;
   // Safety net only. The normal stop path leaves the stream open and lets the
   // server wind down and send `stopped` + `done`; this aborts the fetch
   // outright if that never arrives.
@@ -353,6 +356,7 @@ export async function* streamChat(
     if (sessionId) form.append("session_id", sessionId);
     form.append("committee_review", String(committeeReview));
     if (opts?.clientTurnId) form.append("client_turn_id", opts.clientTurnId);
+    if (opts?.focusAreaId) form.append("focus_area_id", String(opts.focusAreaId));
     for (const file of files) form.append("files", file, file.name);
     response = await fetch(`${API_BASE}/chat/upload`, {
       method: "POST",
@@ -372,6 +376,7 @@ export async function* streamChat(
         memory_text: opts?.memoryText ?? undefined,
         approve_card: opts?.approveCard?.id ?? undefined,
         approve_input: opts?.approveCard?.input ?? undefined,
+        focus_area_id: opts?.focusAreaId ?? undefined,
       }),
       signal: opts?.signal,
     });
@@ -1262,6 +1267,60 @@ export interface ChatTopic {
   area?: string;
   /** When its newest chat was last active. */
   updated_at?: string;
+  /** The caller made it a focus area: it stays with no chat in it, and its
+   *  chats read its notes, documents and people. */
+  focus?: boolean;
+}
+
+/** One of the caller's focus areas, as its page shows it. */
+export interface FocusArea {
+  id: number;
+  name: string;
+  focus: boolean;
+  notes: string;
+  /** Company documents on it; `missing` when one is no longer in Knowledge. */
+  files: { filename: string; missing: boolean }[];
+  people: { id: number; name: string; role?: string }[];
+  chat_count: number;
+}
+
+/** The caller's focus areas, in their Chats page order. Files no older chat. */
+export async function listFocusAreas(): Promise<ChatTopic[]> {
+  const res = await fetch(`${API_BASE}/sessions/focus-areas`);
+  if (!res.ok) throw new Error("Failed to list focus areas");
+  return (await res.json()).areas;
+}
+
+/** Make a focus area. A topic of that name becomes one, chats and all. */
+export async function createFocusArea(name: string, notes = ""): Promise<FocusArea> {
+  const res = await fetch(`${API_BASE}/sessions/focus-areas`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, notes }),
+  });
+  if (!res.ok) throw await sessionError(res, "Couldn't make this focus area.");
+  return res.json();
+}
+
+export async function getFocusArea(id: number): Promise<FocusArea> {
+  const res = await fetch(`${API_BASE}/sessions/focus-areas/${id}`);
+  if (!res.ok) throw await sessionError(res, "Couldn't open this focus area.");
+  return res.json();
+}
+
+/** Change a focus area. `files` and `people` replace the whole list;
+ *  `focus: false` makes it a plain topic again (its chats stay). */
+export async function updateFocusArea(
+  id: number,
+  patch: { name?: string; notes?: string; files?: string[]; people?: number[]; focus?: boolean },
+): Promise<FocusArea> {
+  const res = await fetch(`${API_BASE}/sessions/focus-areas/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw await sessionError(res, "Couldn't save this focus area.");
+  return res.json();
 }
 
 /** The caller's topics; `organizing` while older chats are still being filed. */

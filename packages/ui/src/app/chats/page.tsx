@@ -7,6 +7,7 @@ import Icon from "@/components/Icon";
 import { buttonClass } from "@/components/ui/Button";
 import ChatHistory, { ChatRow, type ChatsView } from "@/components/sessions/ChatHistory";
 import { ChannelLogo } from "@/components/sessions/ChannelLogo";
+import FocusAreaList from "@/components/sessions/FocusAreaList";
 import { useSessions } from "@/components/sessions/SessionsContext";
 import {
   listChatTopics,
@@ -239,6 +240,8 @@ export default function ChatsPage() {
               <span className="sm:hidden">New</span>
             </Link>
           </div>
+
+          {!searching && <FocusAreaList version={topicsVersion} />}
 
           <div className="relative mb-3">
             <Icon

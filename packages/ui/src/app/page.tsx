@@ -18,7 +18,14 @@ import { GettingStartedCard, useGettingStarted } from "@/components/onboard/Gett
 import { useFirstRunRedirect } from "@/components/onboard/useFirstRunRedirect";
 import PausedBanner from "@/components/executive/PausedBanner";
 import OverflowMenu from "@/components/ui/OverflowMenu";
-import { ChatMessage, DebugEvent, getSessionMessages, updateSession } from "@/lib/api";
+import {
+  ChatMessage,
+  DebugEvent,
+  getSessionMessages,
+  listFocusAreas,
+  updateSession,
+  type ChatTopic,
+} from "@/lib/api";
 import { downloadChat } from "@/lib/downloadChat";
 import { ASK_SUGGESTION, recall, remember, STORAGE_KEYS } from "@/lib/firstRun";
 import { headerLabel, sessionTitle } from "@/lib/sessionChannel";
@@ -73,6 +80,11 @@ export default function HomePage() {
   // message to send from there.
   const [pendingFiles, setPendingFiles] = useState<File[] | undefined>(undefined);
   const [pendingFileNotes, setPendingFileNotes] = useState<string[]>([]);
+  // A new chat started from a focus area's page (`?new=1&area=<id>`): its
+  // first turn files it there, so that turn already reads the area.
+  const [pendingArea, setPendingArea] = useState<number | undefined>(undefined);
+  // The caller's focus areas, to name the one the open chat is in.
+  const [focusAreas, setFocusAreas] = useState<ChatTopic[]>([]);
 
   // Bumped by every navigation handler below. A session load that resolves
   // after the user has already moved on (new chat, briefing, a hand-off, or
@@ -82,6 +94,7 @@ export default function HomePage() {
 
   const handleSelectSession = useCallback(async (sessionId: string, find?: string, watch?: boolean) => {
     const gen = ++selectGenRef.current;
+    setPendingArea(undefined);
     try {
       const msgs = await getSessionMessages(sessionId);
       if (gen !== selectGenRef.current) return;
@@ -102,6 +115,7 @@ export default function HomePage() {
 
   const handleNewChat = useCallback(() => {
     selectGenRef.current++;
+    setPendingArea(undefined);
     setActiveWatch(false);
     setActiveSessionId(undefined);
     setActiveMessages([]);
@@ -129,6 +143,7 @@ export default function HomePage() {
   // before sending, or just hit send.
   const handleContinueFromBriefing = useCallback((prompt: string, memoryText?: string) => {
     selectGenRef.current++;
+    setPendingArea(undefined);
     setActiveWatch(false);
     setActiveSessionId(undefined);
     setActiveMessages([]);
@@ -154,6 +169,7 @@ export default function HomePage() {
   // brandmark/header — clicking it returns home from a chat session.
   const handleBackToBriefing = useCallback(() => {
     selectGenRef.current++;
+    setPendingArea(undefined);
     setActiveWatch(false);
     setActiveSessionId(undefined);
     setActiveMessages([]);
@@ -164,6 +180,23 @@ export default function HomePage() {
     setPendingFiles(undefined);
     setMobileNavOpen(false);
   }, []);
+
+  useEffect(() => {
+    let live = true;
+    listFocusAreas()
+      .then((list) => {
+        if (live) setFocusAreas(list);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [activeSessionId, pendingArea]);
+  // An open chat's own topic decides; the area it was started in counts only
+  // until the chat list has caught up with the new chat.
+  const openSession = activeSessionId ? sessions.find((s) => s.session_id === activeSessionId) : undefined;
+  const openTopicId = openSession ? openSession.topic_id ?? undefined : pendingArea;
+  const openArea = focusAreas.find((a) => a.id === openTopicId);
 
   const handleTurnComplete = useCallback((sessionId: string) => {
     // Only adopt a real id. A turn that ends without ever learning one (an
@@ -210,6 +243,8 @@ export default function HomePage() {
     }
     if (params.get("new") === "1") {
       handleNewChat();
+      const area = Number(params.get("area"));
+      if (Number.isInteger(area) && area > 0) setPendingArea(area);
       if (draftParam) {
         setPendingPrompt(draftParam.slice(0, MAX_DRAFT_PARAM_CHARS));
         setAutoSubmitPending(false);
@@ -455,6 +490,8 @@ export default function HomePage() {
               }}
               onTurnStart={() => setIsTurnInFlight(true)}
               shareRequest={shareRequest}
+              focusArea={openArea ? { id: openArea.id, name: openArea.name } : undefined}
+              startInFocusArea={activeSessionId ? undefined : pendingArea}
             />
           )}
         </div>

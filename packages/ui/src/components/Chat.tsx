@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
+import Link from "next/link";
 import Message from "./Message";
 import HeldStepsCard, { APPROVE_MESSAGE } from "./HeldStepsCard";
 import { APPROVED_MESSAGE } from "./ChatHeldActionCard";
@@ -140,6 +141,11 @@ interface ChatProps {
   // Open another of the caller's chats (one this chat's messages moved to,
   // or came from), and read the chat list again.
   onOpenChat?: (sessionId: string) => void;
+  // The focus area this chat is in, named on a line over it.
+  focusArea?: { id: number; name: string };
+  // A new chat started from a focus area's page: its first turn files it
+  // there (the server checks the area is the caller's).
+  startInFocusArea?: number;
 }
 
 // The browser's own highlight for found words, where it has one
@@ -169,7 +175,7 @@ function endsOnReply(messages: ChatMessage[] | undefined): boolean {
 const FALLBACK_SUBTITLE =
   "Pick up where we left off — decisions to revisit, drafts to push forward, people to pull in.";
 
-export default function Chat({ onDebugEvent, initialMessages, initialSessionId, initialInput, autoSubmitInitialInput, initialMemoryText, initialFiles, initialFileNotes, onTurnComplete, onTurnStart, initialFind, member, shareRequest, watch, onOpenChat }: ChatProps) {
+export default function Chat({ onDebugEvent, initialMessages, initialSessionId, initialInput, autoSubmitInitialInput, initialMemoryText, initialFiles, initialFileNotes, onTurnComplete, onTurnStart, initialFind, member, shareRequest, watch, onOpenChat, focusArea, startInFocusArea }: ChatProps) {
   const { data: session } = useSession();
   const firstName = session?.user?.name?.trim().split(/\s+/)[0];
   const executiveName = useExecutiveName();
@@ -831,6 +837,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
         signal,
         memoryText: turnMemoryText,
         approveCard,
+        focusAreaId: adoptedSessionIdRef.current ? undefined : startInFocusArea,
       })) {
         turnClock.markEvent();
         if (item.type === "debug_event") {
@@ -1404,6 +1411,23 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
             <Icon name="paperclip" size="w-5 h-5" className="text-accent" />
             Drop to add to your message
           </span>
+        </div>
+      )}
+      {focusArea && !member && (
+        <div className="border-b border-line bg-surface">
+          <div className="max-w-3xl mx-auto px-4 sm:px-6 py-1.5 text-sm text-fg-muted">
+            In{" "}
+            <Link href={`/chats/area/${focusArea.id}`} className="font-medium text-accent hover:underline">
+              {focusArea.name}
+            </Link>
+            {/* The server leaves the area's notes out of a chat someone else
+                can read, so the line doesn't promise them there. */}
+            <span className="text-fg-subtle">
+              {shared
+                ? " · its notes stay out of shared chats"
+                : " · its notes, documents and people are in mind here"}
+            </span>
+          </div>
         </div>
       )}
       {/* Who is in a shared chat, with Share (its owner) or Leave (the others). */}

@@ -81,6 +81,11 @@ class ChatRequest(BaseModel):
     # changed fields, as its Edit sends them.
     approve_card: int | None = Field(None, ge=1)
     approve_input: dict[str, Any] | None = None
+    # A new chat started inside one of the caller's focus areas (New chat
+    # on the area's page): it is filed there, so it reads the area's notes
+    # from its first turn. Ignored on a chat that already has a message, and
+    # when the area isn't the caller's.
+    focus_area_id: int | None = Field(None, ge=1)
 
 
 class BackgroundChatRequest(BaseModel):

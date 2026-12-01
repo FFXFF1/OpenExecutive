@@ -160,6 +160,54 @@ class ChatTopic(BaseModel):
     area: str | None = None
     # When its newest chat was last active.
     updated_at: str | None = None
+    # The caller made it a focus area: it stays with no chat in it, and its
+    # chats read its notes, documents and people.
+    focus: bool = False
+
+
+class FocusFile(BaseModel):
+    filename: str
+    # The document is no longer in the company's documents: the chats can't
+    # read it, so the page says so.
+    missing: bool = False
+
+
+class FocusPerson(BaseModel):
+    id: int
+    name: str
+    role: str | None = None
+
+
+class FocusArea(BaseModel):
+    """One of the caller's focus areas, as its page shows it."""
+
+    id: int
+    name: str
+    focus: bool
+    notes: str
+    files: list[FocusFile]
+    people: list[FocusPerson]
+    chat_count: int
+
+
+class FocusAreaCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=chat_topics.MAX_TOPIC_CHARS)
+    notes: str = Field(default="", max_length=chat_topics.MAX_NOTES_CHARS)
+
+
+class FocusAreaUpdate(BaseModel):
+    """Change one of the caller's focus areas. A field left out is left as
+    it is; ``files`` and ``people`` replace the whole list. ``focus`` false
+    makes it a plain topic again (its chats stay under it), true makes one of
+    their topics a focus area."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=chat_topics.MAX_TOPIC_CHARS)
+    # No length check here: notes joined in a merge can run over the limit,
+    # and a save that shortens them must go through (set_notes caps it).
+    notes: str | None = None
+    files: list[str] | None = None
+    people: list[int] | None = None
+    focus: bool | None = None
 
 
 class ChatTopics(BaseModel):
@@ -257,6 +305,108 @@ def update_topic(topic_id: int, body: TopicUpdate, request: Request) -> ChatTopi
         if t["id"] == topic_id:
             return ChatTopic(**t)
     raise HTTPException(status_code=404, detail="Topic not found")
+
+
+def _company_doc_names() -> set[str]:
+    from openexecutive.config import get_settings
+    from openexecutive.knowledge.loader import list_company_docs
+
+    docs_dir = get_settings().company_profile_path.parent / "docs"
+    return {str(d["filename"]) for d in list_company_docs(docs_dir)}
+
+
+def _focus_area_out(caller: int, topic_id: int) -> FocusArea:
+    area = chat_topics.focus_area(caller, topic_id)
+    if area is None:
+        raise HTTPException(status_code=404, detail="Focus area not found")
+    docs = _company_doc_names() if area["files"] else set()
+    people: list[FocusPerson] = []
+    for pid in area["people"]:
+        person = chat_topics.person_for(caller, pid)
+        if person is not None and person.id is not None:
+            people.append(FocusPerson(id=person.id, name=person.full_name, role=person.role or None))
+    return FocusArea(
+        id=area["id"],
+        name=area["name"],
+        focus=area["focus"],
+        notes=area["notes"],
+        files=[FocusFile(filename=f, missing=f not in docs) for f in area["files"]],
+        people=people,
+        chat_count=area["chat_count"],
+    )
+
+
+class FocusAreas(BaseModel):
+    areas: list[ChatTopic]
+
+
+@router.get("/sessions/focus-areas", response_model=FocusAreas, response_model_exclude_none=True)
+def list_focus_areas(request: Request) -> FocusAreas:
+    """The caller's focus areas, in the order of their Chats page (pinned,
+    then most recently active). Reading them files no older chat."""
+    caller = _resolve_caller_person_id(request)
+    if caller is None:
+        return FocusAreas(areas=[])
+    return FocusAreas(areas=[ChatTopic(**t) for t in chat_topics.list_topics(caller) if t.get("focus")])
+
+
+@router.post(
+    "/sessions/focus-areas",
+    response_model=FocusArea,
+    response_model_exclude_none=True,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_focus_area(body: FocusAreaCreate, request: Request) -> FocusArea:
+    """Make the caller a focus area. Their topic of the same name becomes
+    one, chats and all; otherwise a new, empty one is made."""
+    caller = _require_caller(request)
+    topic_id = chat_topics.make_focus_area(caller, _topic_name(body.name), body.notes)
+    return _focus_area_out(caller, topic_id)
+
+
+@router.get("/sessions/focus-areas/{topic_id}", response_model=FocusArea, response_model_exclude_none=True)
+def get_focus_area(topic_id: int, request: Request) -> FocusArea:
+    """One of the caller's focus areas (or topics) with its notes, documents
+    and people."""
+    return _focus_area_out(_require_caller(request), topic_id)
+
+
+@router.patch("/sessions/focus-areas/{topic_id}", response_model=FocusArea, response_model_exclude_none=True)
+def update_focus_area(topic_id: int, body: FocusAreaUpdate, request: Request) -> FocusArea:
+    """Change one of the caller's focus areas: its name (a name another of
+    their topics has joins the two), notes, documents, people (the team, and
+    for the principal their contacts too), or whether it is a focus area at
+    all."""
+    caller = _require_caller(request)
+    if chat_topics.owned_topic(caller, topic_id) is None:
+        raise HTTPException(status_code=404, detail="Focus area not found")
+    if body.files is not None:
+        docs = _company_doc_names()
+        # Only names being added: one already on the area may have left the
+        # company documents since, and the page sends it back as it is.
+        area = chat_topics.focus_area(caller, topic_id)
+        current = set(area["files"]) if area else set()
+        unknown = [f for f in body.files if f not in docs and f not in current]
+        if unknown:
+            raise HTTPException(status_code=422, detail=f"No company document named {unknown[0]}")
+    if body.people is not None:
+        for pid in body.people:
+            if chat_topics.person_for(caller, pid) is None:
+                raise HTTPException(status_code=422, detail="One of those people isn't on People")
+    # Checked before any write, so a bad name changes nothing.
+    name = _topic_name(body.name) if body.name is not None else None
+    if body.focus is not None:
+        chat_topics.set_focus(caller, topic_id, body.focus)
+    if body.notes is not None:
+        chat_topics.set_notes(caller, topic_id, body.notes)
+    if body.files is not None:
+        chat_topics.set_files(caller, topic_id, body.files)
+    if body.people is not None:
+        chat_topics.set_people(caller, topic_id, body.people)
+    if name is not None:
+        moved = chat_topics.rename_topic(caller, topic_id, name)
+        topic_id = moved if moved is not None else topic_id
+    return _focus_area_out(caller, topic_id)
 
 
 @router.post("/sessions/topic-areas/rename", status_code=status.HTTP_204_NO_CONTENT)

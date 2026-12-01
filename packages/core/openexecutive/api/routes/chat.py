@@ -1008,6 +1008,22 @@ async def _get_or_create_session(session_id: str | None, request: Request) -> An
     return session
 
 
+def _file_in_focus_area(session_id: str, owner: int, topic_id: int) -> None:
+    """File a new chat under the owner's focus area (left unfiled when the
+    area isn't theirs, or is gone). A failure never blocks the turn."""
+    from openexecutive.memory import chat_topics
+    from openexecutive.memory.session_store import get_session_owner
+
+    try:
+        if get_session_owner(session_id) != (True, owner):
+            return
+        area = chat_topics.owned_topic(owner, topic_id)
+        if area is not None and area["focus"]:
+            chat_topics.file_session(session_id, owner, topic_id=topic_id)
+    except Exception:
+        logger.exception("chat.focus_area_file_failed session_id=%s", session_id)
+
+
 def _carried_background(session_id: str) -> str:
     """What a chat moved out of another one carries over from it, as the
     Executive reads it: that chat's title and its short background. Empty
@@ -1211,6 +1227,7 @@ async def _run_chat_turn(
     title: str | None = None,
     notes_text: str | None = None,
     notes_context: str = "",
+    focus_area_id: int | None = None,
 ) -> StreamingResponse:
     """Shared streaming-chat handler for both the JSON and multipart routes.
 
@@ -1230,6 +1247,8 @@ async def _run_chat_turn(
     the chat list). `notes_text` is what chat notes read as the person's own
     words in place of theirs (`Session.notes_text`), and `notes_context`
     what they were answering, never their words (`Session.notes_context`).
+    `focus_area_id` files a new chat under one of the caller's focus areas
+    before its first turn runs, so that turn already reads the area.
     """
     from openexecutive.config import get_settings
     from openexecutive.knowledge.retriever import chat_builtin_results, retrieve
@@ -1525,6 +1544,8 @@ async def _run_chat_turn(
         )
     except Exception:  # pragma: no cover - DB write should not block the turn
         logger.exception("chat.session_persist_failed turn_id=%s", turn_id)
+    if focus_area_id is not None and is_first_turn and bind_owner and caller_person_id is not None:
+        await asyncio.to_thread(_file_in_focus_area, session.session_id, caller_person_id, focus_area_id)
     if host_call:
         # Now, not when the turn is saved: a turn from the person's own page
         # in this conversation, even one running alongside, is held too
@@ -2337,6 +2358,7 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
         approve_card=body.approve_card,
         approve_input=body.approve_input,
         notes_text=_app_seeded(body.memory_text),
+        focus_area_id=body.focus_area_id,
     )
 
 
@@ -2635,6 +2657,8 @@ async def chat_upload(
     # Size bound only — see the note on ChatRequest.client_turn_id for why the
     # format is checked by `_clean_client_turn_id` instead of rejected here.
     client_turn_id: str | None = Form(None, max_length=64),
+    # As on ChatRequest: a new chat started inside one of the caller's focus areas.
+    focus_area_id: int | None = Form(None, ge=1),
     files: list[UploadFile] = File(...),  # noqa: B008 — FastAPI multipart marker, mirrors the pattern for File parameters
 ) -> StreamingResponse:
     """Streaming chat turn with file/photo attachments.
@@ -2715,6 +2739,7 @@ async def chat_upload(
         # inlined document text — the open-loop pass skips turns carrying that.
         memory_text=words,
         turn_files=turn_files.collect(uploads),
+        focus_area_id=focus_area_id,
     )
 
 

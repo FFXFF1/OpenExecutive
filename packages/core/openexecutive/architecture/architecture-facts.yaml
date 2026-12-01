@@ -2725,6 +2725,19 @@ memory:
     renamed or ungrouped (area_kept) is left alone. The page bands topics by
     their last chat (this week, quiet a week, two weeks, a month or more),
     computed in the browser from updated_at, so it costs nothing server side.
+    Focus areas are topics the owner made one (chat_topics.focus), from New
+    focus area on Chats or a topic's menu. Why a topic and not a new object:
+    the naming call already files chats into topics, so listing focus areas
+    first in its names is all it takes for new chats about the matter to land
+    there, with Move to topic as the fix. A focus area stays with no chat and
+    holds the owner's notes, company documents by name (chat_topic_files) and
+    people (chat_topic_people; contacts for the principal alone, as People
+    shows them). Each turn in one of its chats reads a <focus_area> block in
+    the user turn, read fresh (the owner edits it as they go), never a
+    cached block. Privacy, not a gate: only the owner's own turn in a chat no
+    one else is in reads it, so the notes never reach a reader they weren't
+    written for. A new chat from the area's page sends focus_area_id with its
+    first turn and is filed before that turn runs.
   session_scoping: |
     Retired. Decisions are standing facts read by everyone's turns, so
     format_for_prompt ignores session_id and renders active initiatives only.

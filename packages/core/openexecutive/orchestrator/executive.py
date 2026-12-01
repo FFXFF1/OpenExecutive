@@ -567,6 +567,27 @@ def _drive_memory_block(session: Session, person_id: int | None) -> str:
         return ""
 
 
+def _focus_area_block(session: Session, person_id: int | None) -> str:
+    """The ``<focus_area>`` body for this turn, or "". Privacy: it is read
+    only in a conversation that is the area owner's own (``own_chat_person``:
+    their web chat nobody else is in, their own DM or call; never a channel,
+    a shared chat, a meeting, an email or a turn another app's page sent),
+    so their notes never reach a reply someone else reads. Elsewhere the turn
+    goes on without it, and a store failure never blocks it."""
+    from openexecutive.memory.chat_topics import focus_context
+    from openexecutive.orchestrator.fact_tools import own_chat_person
+
+    try:
+        if person_id is None or getattr(session, "from_host", False):
+            return ""
+        if own_chat_person(session) != person_id:
+            return ""
+        return focus_context(session.session_id, person_id)
+    except Exception:
+        logger.exception("chat_topics: failed to load focus area")
+        return ""
+
+
 def _current_time_block(now: datetime | None = None) -> str:
     """Render the body of a <current_time> hint: when this turn is, in the
     workspace's timezone (``get_user_timezone``, as the briefs use).
@@ -1237,6 +1258,7 @@ class Executive:
         lessons: str = "",
         worked_out: str = "",
         first_look: str = "",
+        focus_area: str | None = None,
     ) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = []
         history = session.get_recent_history()
@@ -1352,6 +1374,12 @@ class Executive:
             user_content_parts.append(
                 {"type": "text", "text": f"<page_context>\n{page_context_block}\n</page_context>"}
             )
+        # The focus area this chat is in (memory.chat_topics): the person's
+        # own notes for it, its documents and its people. Read fresh each turn
+        # (they edit it as they go), so the user turn, never a cached block.
+        focus = _focus_area_block(session, person_id) if focus_area is None else focus_area
+        if focus:
+            user_content_parts.append({"type": "text", "text": f"<focus_area>\n{focus}\n</focus_area>"})
         if retrieved_context:
             user_content_parts.append(
                 {
@@ -1599,6 +1627,8 @@ class Executive:
                     # Their own private decisions, in their own chat only.
                     reader=own_chat_person(session),
                 )
+            # A SQLite read: off the event loop, like the other context.
+            focus_area = await asyncio.to_thread(_focus_area_block, session, person_id)
             messages = self._build_messages(
                 session,
                 user_message,
@@ -1615,6 +1645,7 @@ class Executive:
                 lessons=lessons,
                 worked_out=worked_out,
                 first_look=await asyncio.to_thread(_first_look_block, session),
+                focus_area=focus_area,
             )
 
             _emit_memory_snapshot(
@@ -2026,6 +2057,7 @@ class Executive:
                 render_facts_for_prompt, query=_lookup_text(memory_text, user_message),
                 reader=own_chat_person(session),
             )
+        focus_area = await asyncio.to_thread(_focus_area_block, session, person_id)
         messages = self._build_messages(
             session,
             user_message,
@@ -2042,6 +2074,7 @@ class Executive:
             lessons=lessons,
             worked_out=worked_out,
             first_look=await asyncio.to_thread(_first_look_block, session),
+            focus_area=focus_area,
         )
 
         # ----- Phase 1: drafting -----------------------------------------
