@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from openexecutive.memory.company_profile import CompanyProfile
@@ -32,7 +32,7 @@ class Session:
     session_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     company_profile: CompanyProfile | None = None
     conversation_history: list[dict[str, Any]] = field(default_factory=list)
-    created_at: datetime = field(default_factory=datetime.utcnow)
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     # Mailbox message and thread ids this conversation was shown by a search
     # that left other teammates' mail out (or the inbound email it answers).
     # The model may reach the Executive's mailbox only by these

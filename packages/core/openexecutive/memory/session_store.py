@@ -71,6 +71,25 @@ def set_pinned(session_id: str, pinned: bool, db_path: Path = DB_PATH) -> bool:
         return cur.rowcount > 0
 
 
+
+def as_utc(value: Any) -> Any:
+    """A stored time as UTC with its offset. Times are stored in UTC, but a
+    chat's first row used to be written without an offset, which a browser
+    reads as its own local time. Anything else is returned as it is."""
+    if isinstance(value, str) and len(value) >= 19 and value[10:11] == "T":
+        tail = value[19:]
+        if not tail.endswith("Z") and "+" not in tail and "-" not in tail:
+            return value + "+00:00"
+    return value
+
+
+def _times_utc(item: dict[str, Any]) -> dict[str, Any]:
+    for key in ("created_at", "updated_at"):
+        if key in item:
+            item[key] = as_utc(item[key])
+    return item
+
+
 def update_session_timestamp(session_id: str, db_path: Path = DB_PATH) -> None:
     now = datetime.now(UTC).isoformat()
     with _get_conn(db_path) as conn:
@@ -337,10 +356,10 @@ def list_sessions(
     for row in rows:
         if not row["message_count"] and is_rolling(str(row["session_id"])):
             continue
-        item = {
+        item = _times_utc({
             k: row[k]
             for k in ("session_id", "title", "created_at", "updated_at", "message_count")
-        }
+        })
         if row["pinned_at"]:
             item["pinned_at"] = row["pinned_at"]
         if row["topic_id"] is not None:
@@ -562,11 +581,11 @@ def search_sessions(
                 continue
             if not row["match_count"] and not row["title_match"]:
                 continue
-            item = {
+            item = _times_utc({
                 k: row[k]
                 for k in ("session_id", "title", "created_at", "updated_at",
                           "message_count", "match_count")
-            }
+            })
             if row["topic_id"] is not None:
                 item["topic_id"] = row["topic_id"]
             item["snippet"] = None
@@ -753,7 +772,7 @@ def get_session_metadata(session_id: str, db_path: Path = DB_PATH) -> dict[str, 
         ).fetchone()
     if row is None:
         return None
-    meta = dict(row)
+    meta = _times_utc(dict(row))
     if not meta.get("pinned_at"):
         meta.pop("pinned_at", None)
     if meta.get("topic_id") is None:
@@ -1138,7 +1157,7 @@ def list_shared_with_person(person_id: int, db_path: Path = DB_PATH) -> list[dic
             """,
             (person_id,),
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [_times_utc(dict(r)) for r in rows]
 
 
 def export_rows(session_id: str, db_path: Path = DB_PATH) -> list[dict[str, Any]]:

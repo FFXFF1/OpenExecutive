@@ -38,16 +38,18 @@ _LEAD_HELP = ", ".join(f"{key} ({name})" for key, name in side_chats.LEADS.items
 START_SIDE_CHAT_TOOL: dict[str, Any] = {
     "name": START_SIDE_CHAT,
     "description": (
-        "Give a bigger piece of work its own side chat, so this main chat stays short. Use it "
-        "when an ask takes several steps or waits on someone (emails out and replies back, a "
-        "booking, quotes, a call, research across sources). Answer quick questions here "
-        "yourself instead. Two separate jobs get two side chats. The work starts in the side "
-        "chat as soon as your reply here is sent, as the person asking, and its updates come "
-        "back here as short lines. Set lead only when the work clearly belongs to one "
-        f"specialist's area: {_LEAD_HELP}. Leave it empty for anything else (errands, "
-        "bookings, general tasks): that is a regular chat with you. In your reply, say in "
-        "plain words what you started and who has it, for example \"I'm handing the move "
-        "to Finance\" or \"I'll do the flights in their own chat\"."
+        "Give a piece of work its own side chat, so this main chat stays short. Use it for "
+        "anything that takes several steps or waits on someone: a phone call, emails or texts "
+        "that need a reply, a booking, quotes, chasing someone, research across sources. Start "
+        "the side chat instead of doing that work here with your other tools: the side chat "
+        "has all of them and does the calling, sending and booking there. Answer quick "
+        "questions here yourself instead. Two separate jobs get two side chats. The work "
+        "starts in the side chat as soon as your reply here is sent, as the person asking, and "
+        "its updates come back here as short lines. Set lead only when the work clearly "
+        f"belongs to one specialist's area: {_LEAD_HELP}. Leave it empty for anything else "
+        "(calls, errands, bookings, general tasks): that is a regular chat with you. In your "
+        "reply, say in plain words what you started and who has it, for example \"I'm handing "
+        "the move to Finance\" or \"I'll do the flights in their own chat\"."
     ),
     "input_schema": {
         "type": "object",
@@ -351,12 +353,16 @@ def _main_block(main_session_id: str) -> str:
 
     parts = [
         "This is the person's main chat with you: the one place they talk to you. Keep it "
-        "short and on point. Answer quick questions here. Give bigger work (several steps, or "
-        f"waiting on someone) its own side chat with {START_SIDE_CHAT}; pass their decisions on "
-        f"to a side chat with {MESSAGE_SIDE_CHAT}; read one's detail with {READ_SIDE_CHAT}. "
-        "Side chats report back here as short lines. When they ask how things are going, "
-        "answer across <open_work> in a few lines. Consult specialists here as you always "
-        "do, several at once when a question spans areas.",
+        "short and on point. Answer quick questions here: facts, advice, a look at their "
+        "calendar, mail or notes. Anything that takes several steps or waits on someone (a "
+        "phone call, emails or texts that need a reply, a booking, quotes, chasing someone, "
+        f"research across sources) goes to a side chat with {START_SIDE_CHAT}, not here: "
+        "don't make the call, send the message or start the booking from this chat yourself. "
+        "Start it at once with what you know rather than asking first; the side chat asks for "
+        f"anything missing. Pass their decisions on to a side chat with {MESSAGE_SIDE_CHAT}; "
+        f"read one's detail with {READ_SIDE_CHAT}. Side chats report back here as short lines. "
+        "When they ask how things are going, answer across <open_work> in a few lines. Consult "
+        "specialists here as you always do, several at once when a question spans areas.",
     ]
     rows = side_chats.side_chats_of(main_session_id)
     if rows:
