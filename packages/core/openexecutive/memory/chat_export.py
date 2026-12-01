@@ -54,9 +54,11 @@ def _sources_block(sources: dict[str, Any] | None) -> list[str]:
     return ["", "Sources:", *lines]
 
 
-def to_markdown(meta: dict[str, Any], *, owner_person_id: int | None) -> str:
-    """The whole chat ``meta`` describes (a ``get_session_metadata`` row)."""
-    rows = export_rows(str(meta["session_id"]))
+def to_markdown(meta: dict[str, Any], *, owner_person_id: int | None, with_notes: bool = True) -> str:
+    """The whole chat ``meta`` describes (a ``get_session_metadata`` row).
+    ``with_notes`` False leaves out the lines its owner's side chats posted
+    (memory.side_chats), for anyone else in the chat."""
+    rows = [r for r in export_rows(str(meta["session_id"])) if with_notes or not r.get("note")]
     people = {
         int(r["sender_person_id"]) for r in rows if r["sender_person_id"] is not None
     }

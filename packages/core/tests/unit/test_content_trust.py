@@ -337,6 +337,7 @@ def test_a_copied_decision_renders_with_its_source(tmp_path: Path, monkeypatch: 
     any sender's words could be stored) are not the principal's word until
     they approve them, and then still read as mail."""
     import sqlite3
+    from datetime import UTC, datetime
 
     from openexecutive.memory import episodic, facts
 
@@ -351,7 +352,8 @@ def test_a_copied_decision_renders_with_its_source(tmp_path: Path, monkeypatch: 
         ):
             conn.execute(
                 "INSERT INTO decisions (timestamp, domain, summary, session_id) VALUES (?, ?, ?, ?)",
-                ("2026-11-01T00:00:00+00:00", domain, summary, session),
+                # Recent, so the block doesn't add a date to it.
+                (datetime.now(UTC).isoformat(), domain, summary, session),
             )
 
     facts.ensure_ready(db)

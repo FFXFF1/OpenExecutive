@@ -2680,6 +2680,29 @@ memory:
     a chat-app conversation's reply also lives in that app. The page asks
     first when the reply being redone already did something (action chips),
     since the new turn could do it again.
+  side_chats: |
+    One main chat per person, with side chats that report back
+    (memory/side_chats.py, orchestrator/side_chat_tools.py,
+    api/side_chat_runs.py, GET /sessions/main, PUT /sessions/main/so-far).
+    The main chat is named after the Executive and is where the person
+    talks. For a bigger ask (several steps, or waiting on someone) the
+    Executive calls start_side_chat; work clearly in one specialist's area
+    is led by that specialist, anything else is a regular chat with the
+    Executive. A lead says who is in charge, never who may help: the lead is
+    consulted first and others still join, and the main chat still consults
+    several specialists at once. The tools are offered only in the owner's
+    own web main chat and only queue (Session.side_chat_queue); after the
+    reply is saved the side chat is made, a line is posted in the main chat
+    (chat_messages.note) and its turn runs in the background as the person,
+    retrying while they already have three turns running. After each side
+    chat turn a fast-model call saves status (working / needs_you / done),
+    a one-line update and a short report; a step put on a card makes it
+    needs_you. The main chat's user turn carries a <side_work> block (open
+    work and the So far summary of talk that scrolled out of the history
+    window); a side chat's carries its lead and background. Never a cached
+    block. Side chats run under the person's role, Approvals level, Your
+    rules and In training, with no gate of their own; privacy only hides
+    them from everyone else.
   chat_branch: |
     A chat that changed topic can move on into a new chat
     (memory/chat_branch.py, the branch-offer / move / undo routes in

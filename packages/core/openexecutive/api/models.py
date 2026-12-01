@@ -305,6 +305,19 @@ class MovedOut(BaseModel):
     moved_at: str
 
 
+class SideChatState(BaseModel):
+    """Where a side chat stands, on the chat list."""
+
+    status: str
+    lead: str = ""
+    # The lead's plain name ("Finance"), "" for a regular chat.
+    lead_name: str = ""
+    line: str = ""
+    done_at: str | None = None
+    # The main chat it reports back to.
+    main_session_id: str | None = None
+
+
 class SessionSummary(BaseModel):
     session_id: str
     title: str
@@ -342,6 +355,11 @@ class SessionSummary(BaseModel):
     # whose messages went elsewhere says where (`moved_out`).
     carried_from: CarriedFrom | None = None
     moved_out: list[MovedOut] | None = None
+    # On the plain list: the caller's main chat (``main``), and a side chat it
+    # started (``side``: its status, lead and one-line update) — see
+    # ``memory.side_chats``. Absent on any other chat.
+    main: bool | None = None
+    side: SideChatState | None = None
 
 
 class TargetCustomerData(BaseModel):

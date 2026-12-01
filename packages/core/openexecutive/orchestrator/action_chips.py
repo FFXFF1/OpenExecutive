@@ -31,6 +31,10 @@ logger = logging.getLogger(__name__)
 # otherwise its execution won't surface a chip and the user loses the visible
 # trace of what the Executive did.
 SIDE_EFFECTING_TOOLS: frozenset[str] = frozenset({
+    # Side chats (side_chat_tools): starting one, or passing a message on,
+    # runs a turn as the person, so a Redo asks first.
+    "start_side_chat",
+    "message_side_chat",
     # Outbound channel sends
     "send_slack_dm",
     "send_discord_dm",
@@ -329,6 +333,13 @@ def summarize_action(
         fields = extensions.chip_fields(tool_name, tool_input, parsed)
         return {**payload, **fields} if fields is not None else None
 
+    if tool_name in ("start_side_chat", "message_side_chat"):
+        title = str((parsed or {}).get("title") or tool_input.get("title") or "a side chat")
+        side_id = (parsed or {}).get("side_chat") or tool_input.get("side_chat")
+        payload["summary"] = f"Started {title}" if tool_name == "start_side_chat" else f"Passed to {title}"
+        payload["target"] = title
+        payload["link"] = f"/?session={side_id}" if isinstance(side_id, str) and side_id else None
+        return payload
     if tool_name == "send_slack_dm":
         user_id = tool_input.get("user_id") or "a teammate"
         payload["summary"] = f"DM'd {user_id} on Slack"

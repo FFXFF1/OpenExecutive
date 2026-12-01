@@ -425,6 +425,8 @@ _KNOWN_READ_ONLY_TOOLS: frozenset[str] = frozenset({
     "find_in_app",
     # text_tools — the person's own texts (send_text is side-effecting)
     "read_texts",
+    # side_chat_tools — reading a side chat (starting one is side-effecting)
+    "read_side_chat",
 })
 
 
@@ -447,6 +449,7 @@ def _all_registered_tool_names() -> set[str]:
     from openexecutive.orchestrator.open_loop_tools import OPEN_LOOP_TOOL_HANDLERS
     from openexecutive.orchestrator.people_tools import PEOPLE_TOOL_HANDLERS
     from openexecutive.orchestrator.schedule_tools import SCHEDULE_TOOL_HANDLERS
+    from openexecutive.orchestrator.side_chat_tools import SIDE_CHAT_TOOL_HANDLERS
     from openexecutive.orchestrator.skills_tools import SKILL_TOOL_HANDLERS
     from openexecutive.orchestrator.text_tools import TEXT_TOOL_HANDLERS
     from openexecutive.orchestrator.workflow_authoring_tools import WORKFLOW_AUTHORING_TOOL_HANDLERS
@@ -472,6 +475,8 @@ def _all_registered_tool_names() -> set[str]:
         | set(DELEGATION_TOOL_HANDLERS)
         # Texts: from the person's own phone, through their browser.
         | set(TEXT_TOOL_HANDLERS)
+        # Side chats: offered per turn in a person's own main chat.
+        | set(SIDE_CHAT_TOOL_HANDLERS)
         # `create_alert` is in chat module rather than a HANDLERS dict.
         | {"create_alert"}
     )

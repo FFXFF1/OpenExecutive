@@ -52,6 +52,7 @@ from openexecutive.orchestrator import (
     levels,
     outside_content,
     reply_card_tools,
+    side_chat_tools,
     take_the_lead,
     tool_groups,
     tool_images,
@@ -1237,6 +1238,7 @@ class Executive:
         lessons: str = "",
         worked_out: str = "",
         first_look: str = "",
+        side_work: str = "",
     ) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = []
         history = session.get_recent_history()
@@ -1248,6 +1250,14 @@ class Executive:
             # other users of these messages (the committee revision) keep
             # the plain layout. A rolling marker on every history turn used
             # to claim a latent fifth, which Anthropic rejects outright.
+            if turn.get("note"):
+                # A line a side chat posted (memory.side_chats.post_note):
+                # the owner's alone, so a shared main chat's turns never
+                # read it; otherwise data about that chat, not something
+                # the Executive said.
+                if getattr(session, "shared_chat", False) or not isinstance(turn.get("content"), str):
+                    continue
+                turn = {**turn, "content": side_chat_tools.note_for_model(turn["content"])}
             prev = messages[-1] if messages else None
             if (
                 prev is not None
@@ -1302,6 +1312,13 @@ class Executive:
         if first_look:
             user_content_parts.append(
                 {"type": "text", "text": f"<first_look>\n{first_look}\n</first_look>"}
+            )
+        # A person's main chat and its side chats (side_chat_tools): the
+        # open-work board and the summary of older talk change with every
+        # report, so the user turn, never a cached block.
+        if side_work:
+            user_content_parts.append(
+                {"type": "text", "text": f"<side_work>\n{side_work}\n</side_work>"}
             )
 
         # Facts and corrections the principal asked to keep (memory/facts.py).
@@ -1615,6 +1632,7 @@ class Executive:
                 lessons=lessons,
                 worked_out=worked_out,
                 first_look=await asyncio.to_thread(_first_look_block, session),
+                side_work=await asyncio.to_thread(side_chat_tools.side_work_block, session),
             )
 
             _emit_memory_snapshot(
@@ -2042,6 +2060,7 @@ class Executive:
             lessons=lessons,
             worked_out=worked_out,
             first_look=await asyncio.to_thread(_first_look_block, session),
+            side_work=await asyncio.to_thread(side_chat_tools.side_work_block, session),
         )
 
         # ----- Phase 1: drafting -----------------------------------------
@@ -2595,6 +2614,11 @@ class Executive:
         if not mcp_client and not replaying and search_person(current_session.get()) is not None:
             delegation_tools = [*delegation_tools, *CHAT_SEARCH_TOOLS]
             turn_handlers = {**turn_handlers, **CHAT_SEARCH_TOOL_HANDLERS}
+        # A person's main chat: its side-chat tools join the same way, only
+        # in that chat's own turns (side_chat_tools).
+        if not mcp_client and side_chat_tools.offered(current_session.get()):
+            delegation_tools = [*delegation_tools, *side_chat_tools.SIDE_CHAT_TOOLS]
+            turn_handlers = {**turn_handlers, **side_chat_tools.SIDE_CHAT_TOOL_HANDLERS}
         # The inbox's work turn on a reply card (delegation.card_work):
         # update_reply_card hands back what it did, with Act as me's tools.
         if ghostwrite_offered and reply_card_tools.offered(current_session.get()):

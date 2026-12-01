@@ -1411,6 +1411,10 @@ async def _run_chat_turn(
     # Per turn: a button's turn says what of it, if anything, is their words.
     session.notes_text = notes_text
     session.notes_context = notes_context
+    # Per turn: side chats this turn hands on (side_chat_tools) run after its
+    # reply is saved; anything a failed turn queued is dropped, never run on
+    # someone else's next turn.
+    session.side_chat_queue = []
     # Per turn too: a host origin's page sent it, or wrote earlier in this
     # conversation (Session.from_host). Then it only reads and advises,
     # whichever page asks now: the host's lines stay in what the model reads.
@@ -1962,6 +1966,13 @@ async def _run_chat_turn(
                     "chat.turn_persisted turn_id=%s is_first_turn=%s disconnected=%s stopped=%s",
                     turn_id, is_first_turn, client_disconnected, stopped,
                 )
+                # A main chat that handed work on, or a side chat whose turn
+                # reports back to its main chat (memory.side_chats).
+                from openexecutive.api import side_chat_runs
+
+                # A turn the person stopped, or one that ran out of time, hands
+                # nothing on: its side chats never start.
+                side_chat_runs.after_turn(request, session, hand_on=not (stopped or timed_out))
 
                 # First-turn rename: replace the truncated-message
                 # placeholder set by create_session() with a Haiku-generated
