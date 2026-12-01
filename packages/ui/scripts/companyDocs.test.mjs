@@ -4,6 +4,7 @@ import {
   filterDocs,
   formatInterval,
   formatSize,
+  isBehind,
   mergeDocs,
 } from "../src/lib/companyDocs.ts";
 
@@ -83,6 +84,27 @@ test("sizes and intervals read naturally", () => {
   assert.equal(formatInterval(60), "every hour");
   assert.equal(formatInterval(120), "every 2 hours");
   assert.equal(formatInterval(15), "every 15 min");
+  assert.equal(formatInterval(1440), "once a day");
+  assert.equal(formatInterval(10080), "once a week");
+});
+
+test("a source is behind only once it has missed two intervals", () => {
+  const now = new Date("2026-12-01T16:00:00Z");
+  const src = (last_run, extra = {}) => ({
+    syncing: false, last_error: null, interval_minutes: 60, last_run, ...extra,
+  });
+  assert.equal(isBehind(src("2026-12-01T01:00:00Z"), now), true);
+  assert.equal(isBehind(src("2026-12-01T14:00:00Z"), now), false);
+  assert.equal(isBehind(src("2026-12-01T13:30:00Z"), now), true);
+  // Two intervals plus the 15-minute grace is still on time; a minute past is not.
+  assert.equal(isBehind(src("2026-12-01T13:45:00Z"), now), false);
+  assert.equal(isBehind(src("2026-12-01T13:44:00Z"), now), true);
+  // Daily: 15 hours is on schedule.
+  assert.equal(isBehind(src("2026-12-01T01:00:00Z", { interval_minutes: 1440 }), now), false);
+  // Syncing, failing or never synced: the line already says so.
+  assert.equal(isBehind(src("2026-12-01T01:00:00Z", { syncing: true }), now), false);
+  assert.equal(isBehind(src("2026-12-01T01:00:00Z", { last_error: "x" }), now), false);
+  assert.equal(isBehind(src(null), now), false);
 });
 
 test("drops count only on the panel's own DOM, not a side panel portal", async () => {

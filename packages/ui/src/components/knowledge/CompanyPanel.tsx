@@ -29,6 +29,7 @@ import {
   filterDocs,
   formatInterval,
   formatSize,
+  isBehind,
   mergeDocs,
   showEmptyDropBox,
   type DocRow,
@@ -449,13 +450,16 @@ function SourcesLine({
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm text-fg-muted">
         {connected.map((s) => {
+          const behind = isBehind(s);
           const dot = s.syncing
             ? "bg-accent animate-pulse"
             : s.last_error
               ? "bg-red-500"
-              : s.last_run
-                ? "bg-emerald-500"
-                : "bg-fg-subtle";
+              : behind
+                ? "bg-amber-500"
+                : s.last_run
+                  ? "bg-emerald-500"
+                  : "bg-fg-subtle";
           const when = s.syncing
             ? "syncing…"
             : s.last_run
@@ -486,6 +490,14 @@ function SourcesLine({
       </div>
       {connected.map((s) => {
         const message = messages[s.id];
+        if (!s.last_error && !message && isBehind(s)) {
+          return (
+            <p key={s.id} className="text-sm text-amber-600 dark:text-amber-400">
+              {s.label} is behind: it should sync {formatInterval(s.interval_minutes)}, but it last
+              synced {formatRelativeTime(s.last_run ?? "")}. Sync now to catch up.
+            </p>
+          );
+        }
         if (!s.last_error && !message) return null;
         return (
           <p key={s.id} className="text-sm text-red-500">
