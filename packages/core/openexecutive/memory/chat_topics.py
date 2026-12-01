@@ -344,7 +344,7 @@ def ungroup_topic(owner: int, topic_id: int, db_path: Path = DB_PATH) -> bool:
     return True
 
 
-def owner_only(session_id: str, owner: int, db_path: Path = DB_PATH) -> bool:
+def private_to_owner(session_id: str, owner: int, db_path: Path = DB_PATH) -> bool:
     """Whether only the owner has written in this chat and it is shared with
     no one, so a prompt may carry the owner's topic names and its title may
     show them: anyone else could steer the call into echoing them. A line a
@@ -601,7 +601,7 @@ def session_focus_area(session_id: str, db_path: Path = DB_PATH) -> dict[str, An
 def person_for(owner: int, person_id: int) -> Any:
     """A person on the owner's focus area, as the owner may see them: the
     team for anyone, contacts only for the principal, whose they are. None
-    for anyone else, or no such person. Fields only the principal sees (who
+    for anyone else, or no such person. Fields kept for the principal (who
     someone is to them, a person's private details) are left off for anyone
     else, as on People."""
     from openexecutive.people.models import as_seen_by
@@ -635,7 +635,7 @@ def focus_context(session_id: str, person_id: int | None, db_path: Path = DB_PAT
     if person_id is None:
         return ""
     area = session_focus_area(session_id, db_path)
-    if area is None or area["owner"] != person_id or not owner_only(session_id, person_id, db_path):
+    if area is None or area["owner"] != person_id or not private_to_owner(session_id, person_id, db_path):
         return ""
     lines = [
         f"This chat is in the person's focus area \"{_one_line(area['name'])}\": "

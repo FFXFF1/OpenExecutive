@@ -8960,7 +8960,7 @@ auth:
     session_store.own_messages_since (a scheduled follow-up's "since"
     block, which can stand it down), own_conversation_since (the
     end-of-day digest; whole host-written conversations) and
-    chat_topics.owner_only. A failed mark still holds the chat through the
+    chat_topics.private_to_owner. A failed mark still holds the chat through the
     in-process chat._host_sessions set. Suggested starter prompts skip
     host-written chats' titles (fail closed); the Markdown export labels
     host lines "(from another app's page)".

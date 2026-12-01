@@ -157,11 +157,11 @@ async def _title_and_topic(
     return parse_title_and_topic(raw)
 
 
-def _owner_only(session_id: str, owner: int) -> bool:
+def _private_to_owner(session_id: str, owner: int) -> bool:
     from openexecutive.api.routes.chat import _shared_space
 
     try:
-        return not _shared_space(session_id) and store.owner_only(session_id, owner)
+        return not _shared_space(session_id) and store.private_to_owner(session_id, owner)
     except Exception:
         logger.exception("name_chat: couldn't tell who wrote in the chat")
         return False
@@ -181,7 +181,7 @@ async def name_chat(session_id: str, user_msg: str, assistant_msg: str) -> str |
     except Exception:
         logger.exception("name_chat: couldn't read the chat's owner")
         owner = None
-    if owner is not None and not _owner_only(session_id, owner):
+    if owner is not None and not _private_to_owner(session_id, owner):
         # Someone else wrote here (a channel, a group, a shared chat): name it
         # without the owner's topics in the prompt, and leave filing to the
         # backfill, whose answer only the owner sees.
