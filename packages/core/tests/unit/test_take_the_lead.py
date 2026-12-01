@@ -3084,3 +3084,33 @@ def test_a_draft_to_one_person_names_them(monkeypatch: pytest.MonkeyPatch) -> No
     assert ttl.summarize("microsoft_365__create_draft_email", {"body": {
         "toRecipients": [{"emailAddress": {"address": "leo@northpeak.example"}}],
     }}, mcp=True) == "Draft an email to Leo Park"
+
+
+def test_a_held_follow_up_says_what_and_when(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A "Set a follow-up" card (and its push) read bare until opened."""
+    from openexecutive.orchestrator import take_the_lead as ttl
+
+    step = {"run_at": "2026-12-02T08:30", "channel": "email", "intent": "Remind Rufus about the visit.",
+            "title": "John's Atrium Health visit at 11am"}
+    assert ttl.summarize("schedule_followup", step) == "Follow up Dec 2, 8:30 AM: John's Atrium Health visit at 11am"
+    assert ttl.title("schedule_followup", step, private=True) == (
+        "Follow up Dec 2, 8:30 AM: John's Atrium Health visit at 11am"
+    )
+    assert ttl.summarize("schedule_followup", {"intent": "Chase the invoice"}) == "Follow up: Chase the invoice"
+    weekly = {**step, "repeat": "weekly@wed@08:30"}
+    assert ttl.summarize("schedule_followup", weekly).startswith("Follow up weekly from Dec 2, 8:30 AM:")
+    assert ttl.summarize("schedule_followup", {"intent": "Check in", "repeat": "every@1h"}) == (
+        "Follow up repeating: Check in"
+    )
+    # A time with an offset reads in the company's zone, as it will run.
+    from zoneinfo import ZoneInfo
+
+    from openexecutive.memory import workspace_settings
+
+    monkeypatch.setattr(workspace_settings, "get_user_timezone", lambda *a, **k: ZoneInfo("America/New_York"))
+    assert ttl.summarize("schedule_followup", {**step, "run_at": "2026-12-02T13:30:00Z"}).startswith(
+        "Follow up Dec 2, 8:30 AM:"
+    )
+    # The plain line on shared lists keeps the words out.
+    assert ttl.summarize("schedule_followup", step, quote=False) == "Set a follow-up"
+
