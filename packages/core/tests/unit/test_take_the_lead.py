@@ -3042,3 +3042,45 @@ def test_a_step_someone_asked_for_is_not_asked_again(owner: Any, monkeypatch: py
     assert ttl.still_waits(_held_payload(sam, "hi", source="scheduled"))
     assert ttl.still_waits(_held_payload(sam, "hi", asked_by_person_id=owner.id))
     assert ttl.still_waits({"tool": "message_person"})  # not a held step
+
+
+def test_a_held_step_is_named_in_plain_words_never_by_its_tool() -> None:
+    """A card (and the notification for it) says what the step does, not the
+    tool's raw name ("Modify gmail message labels")."""
+    from openexecutive.orchestrator import take_the_lead as ttl
+
+    assert ttl.summarize("google_workspace__modify_gmail_message_labels", {"message_id": "m1"}, mcp=True) == (
+        "Label an email"
+    )
+    assert ttl.summarize("schedule_followup", {}, quote=False) == "Set a follow-up"
+    assert ttl.summarize("draft_artifact", {"title": "Q3 launch plan"}) == "Draft Q3 launch plan"
+    # The plain line (shared lists) keeps the title out.
+    assert ttl.summarize("draft_artifact", {"title": "Q3 launch plan"}, quote=False) == "Save a draft"
+    assert ttl.summarize("draft_artifact", {}, quote=False) == "Save a draft"
+    assert ttl.summarize(
+        "google_workspace__draft_gmail_message", {"to": "leo@northpeak.example"}, mcp=True, quote=False,
+    ) == "Draft an email"
+    # A tool with no plain name yet still reads as words.
+    assert ttl.summarize("microsoft_365__flag-mail-message", {}, mcp=True) == "Flag mail message"
+
+
+def test_a_draft_to_one_person_names_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With quote on, a draft to one person names them from People, else by
+    address, for Gmail's "to" and Outlook's "toRecipients" alike."""
+    from openexecutive.orchestrator import take_the_lead as ttl
+
+    monkeypatch.setattr(ttl, "_names_of", lambda emails: ["Leo Park"] if emails == ["leo@northpeak.example"] else [])
+    gmail = "google_workspace__draft_gmail_message"
+    outlook = "microsoft_365__create-draft-email"
+    assert ttl.summarize(gmail, {"to": "Leo@Northpeak.example"}, mcp=True) == "Draft an email to Leo Park"
+    assert ttl.summarize(gmail, {"to": ["ann@else.example"]}, mcp=True) == "Draft an email to ann@else.example"
+    assert ttl.summarize(gmail, {"to": ["a@x.example", "b@x.example"]}, mcp=True) == "Draft an email"
+    # Outlook's create-draft-email nests the message under "body".
+    assert ttl.summarize(outlook, {"body": {
+        "subject": "Q3", "toRecipients": [{"emailAddress": {"address": "leo@northpeak.example"}}],
+    }}, mcp=True) == "Draft an email to Leo Park"
+    assert ttl.summarize(outlook, {"body": {"subject": "Q3"}}, mcp=True) == "Draft an email"
+    # However a proxy spells the name.
+    assert ttl.summarize("microsoft_365__create_draft_email", {"body": {
+        "toRecipients": [{"emailAddress": {"address": "leo@northpeak.example"}}],
+    }}, mcp=True) == "Draft an email to Leo Park"

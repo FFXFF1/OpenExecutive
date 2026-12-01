@@ -116,7 +116,7 @@ _WHY: dict[str, str] = {
     MAIL_SHARED: "it posts to everyone or changes People right after reading your own mail",
     PRIVATE: "it came from mail that's private to you",
     SHARED: "someone who may not be on your team wrote in this chat",
-    READ_ONLY: "it was asked from a page in another app or a run queued for someone else",
+    READ_ONLY: "it was asked from somewhere set to only read and advise",
     NOT_OWNER: "it changes how your Executive is set up",
     UNATTENDED: "it came up while nobody was chatting",
     STRANGER: "someone outside your team asked for it",

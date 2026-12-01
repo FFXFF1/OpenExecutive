@@ -2138,6 +2138,43 @@ def _connected_label(tool: str, tool_input: dict[str, Any], *, recipient: bool) 
     return f"{verb} {what} ({app})" if app else f"{verb} {what}"
 
 
+def _plain_step(tool: str) -> str:
+    """A step's name in plain words where one is known
+    (``outside_content.step_words``' list), so a card never shows a tool's
+    raw name ("Modify gmail message labels"). "" when none is."""
+    from openexecutive.orchestrator.outside_content import STEP_WORDS
+
+    return STEP_WORDS.get(tool, "")
+
+
+# Saving a draft email, which sends nothing: "Draft an email to Leo Park".
+_DRAFT_TOOLS = frozenset({"google_workspace__draft_gmail_message", "microsoft_365__create_draft_email"})
+
+
+def _draft_label(tool: str, tool_input: dict[str, Any], *, recipient: bool) -> str | None:
+    """"Draft an email to Leo Park" for a draft to one person (their name
+    from People, else the address) on the approval card, "Draft an email"
+    otherwise. None when it isn't a draft."""
+    from openexecutive.orchestrator.mcp_gateway import _normalize_tool_name
+
+    if _normalize_tool_name(str(tool or "")) not in _DRAFT_TOOLS:
+        return None
+    if not recipient:
+        return "Draft an email"
+    from openexecutive.orchestrator.mcp_gateway import _norm_key
+
+    # The same reading as a send's (Outlook nests its recipients under "body").
+    try:
+        parsed = _mail_addresses(tool_input, _norm_key)
+        found = sorted(parsed) if parsed is not None else []
+        names = _names_of(found) if len(found) == 1 else []
+    except Exception:
+        return "Draft an email"
+    if len(found) != 1:
+        return "Draft an email"
+    return f"Draft an email to {names[0] if names else found[0]}"
+
+
 _BROWSER_LABELS = {
     "browser_click": "Click",
     "browser_click_at": "Click",
@@ -2151,14 +2188,20 @@ def summarize(tool: str, tool_input: dict[str, Any], *, mcp: bool = False, quote
     """One plain line saying what the action does; ``quote`` adds the start
     of what it says and, for a share, who it's shared with (the approval
     card has them, the activity feed doesn't)."""
-    label = _TOOL_LABELS.get(tool) or tool.replace("_", " ").strip().capitalize()
+    label = _TOOL_LABELS.get(tool) or _plain_step(tool) or tool.replace("_", " ").strip().capitalize()
     if mcp:
         bare = tool.split("__", 1)[-1]
         label = (
             _mail_label(tool, tool_input, recipient=quote)
+            or _draft_label(tool, tool_input, recipient=quote)
             or _connected_label(tool, tool_input, recipient=quote)
-            or bare.replace("_", " ").strip().capitalize()
+            or _plain_step(tool)
+            or bare.replace("_", " ").replace("-", " ").strip().capitalize()
         )
+    # Its title only where the step is quoted (the approver's own card): the
+    # plain line shows on shared lists.
+    if quote and tool == "draft_artifact" and isinstance(tool_input.get("title"), str) and tool_input["title"].strip():
+        label = f"Draft {' '.join(tool_input['title'].split())[:120]}"
     if tool == "message_person":
         try:
             from openexecutive.people.store import get_person

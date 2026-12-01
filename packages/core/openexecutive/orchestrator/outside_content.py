@@ -449,7 +449,7 @@ def pending_held_tools(session: Any) -> tuple[str, ...]:
 # Held steps as a person reads them (``step_words``). Only these names are
 # shown: a gateway tool name is whatever the model asked for, and text read
 # from outside can steer it, so an unknown one gets its app's generic label.
-_STEP_WORDS: dict[str, str] = {
+STEP_WORDS: dict[str, str] = {
     "upsert_person": "Add or change a contact",
     "read_document": "Open a link",
     "run_executive_research": "Search the web",
@@ -464,6 +464,11 @@ _STEP_WORDS: dict[str, str] = {
     "send_company_broadcast": "Post to everyone",
     "google_workspace__send_gmail_message": "Send an email",
     "google_workspace__draft_gmail_message": "Draft an email",
+    "google_workspace__modify_gmail_message_labels": "Label an email",
+    "google_workspace__batch_modify_gmail_message_labels": "Label emails",
+    "microsoft_365__create-draft-email": "Draft an email",
+    "microsoft_365__move-mail-message": "Move an email",
+    "draft_artifact": "Save a draft",
     "google_workspace__modify_sheet_values": "Change a sheet",
     "google_workspace__create_spreadsheet": "Create a sheet",
     "google_workspace__create_doc": "Create a doc",
@@ -485,12 +490,12 @@ _APP_STEP_WORDS: dict[str, str] = {
 
 
 def step_words(label: str) -> str:
-    """A held step's name as a person reads it (``_STEP_WORDS``), else its
+    """A held step's name as a person reads it (``STEP_WORDS``), else its
     app's generic label, else "A connected-app step". Never the raw name:
     that could carry words planted in what the turn read."""
     label = str(label or "").strip()
-    if label in _STEP_WORDS:
-        return _STEP_WORDS[label]
+    if label in STEP_WORDS:
+        return STEP_WORDS[label]
     app, sep, _ = label.partition("__")
     if sep:
         return _APP_STEP_WORDS.get(app, "A connected-app step")

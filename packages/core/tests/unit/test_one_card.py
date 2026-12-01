@@ -61,13 +61,13 @@ def _note(
 
 
 def _approve(tool: str = "google_workspace__send_gmail_message", tool_input: dict[str, Any] | None = None,
-             *, reader: int | None = OWNER) -> tuple[int, int]:
+             *, reader: int | None = OWNER, mcp: bool = True) -> tuple[int, int]:
     decision_id = ledger.create_decision_instance(
         decision_class="take_the_lead_action", department="executive", originating_session_id=None,
         proposed_payload={"tool": tool, "input": tool_input or {}}, idempotency_key=None,
         gate_mode="propose", approver_person_id=reader, confidence=None,
     )
-    thread, step = one_card.held_topic(tool, [tool_input or {}], mcp=True)
+    thread, step = one_card.held_topic(tool, [tool_input or {}], mcp=mcp)
     with one_card.about(thread=thread, step=step):
         alert_id = alerts_store.insert_alert(
             source=ledger.DECISION_ALERT_SOURCE, external_id=ledger.decision_alert_external_id(decision_id),
@@ -192,6 +192,24 @@ def test_a_newer_reply_on_the_same_thread_replaces_the_one_waiting() -> None:
     other_card, other = _approve(tool_input={**reply, "to": "leo@northpeak.example"})
     assert ledger.get_decision_instance(new).status == ledger.STATUS_PROPOSED  # type: ignore[union-attr]
     assert _get(other_card).status == "unread"
+
+
+def _speaker_turn(person_id: int | None) -> Any:
+    session = Session(session_id="sms:1:+15550100", origin_channel="sms")
+    session.caller_person_id = person_id
+    return session
+
+
+def test_two_texts_to_one_number_asked_by_one_person_stay_two_cards() -> None:
+    """Two texts to the same person are often two messages ("running late",
+    then the address): each keeps its own yes."""
+    token = current_session.set(_speaker_turn(OWNER))
+    try:
+        first, _ = _approve("send_text", {"to": "+1 555 0100", "text": "Running late"}, mcp=False)
+        second, _ = _approve("send_text", {"to": "+15550100", "text": "12 Main St"}, mcp=False)
+    finally:
+        current_session.reset(token)
+    assert _get(first).status == "unread" and _get(second).status == "unread"
 
 
 def test_two_different_steps_from_one_turn_are_two_approve_cards() -> None:
