@@ -134,6 +134,8 @@ test("describeCadence", () => {
   assert.equal(describeCadence(null), "Only when you run it");
   assert.equal(describeCadence("daily@07:30"), "Every day at 7:30 AM");
   assert.equal(describeCadence("quarterly@05-10:00"), "Quarterly on day 5 at 10:00 AM");
+  assert.equal(describeCadence("every@1h"), "Every hour");
+  assert.equal(describeCadence("every@30m"), "Every 30 minutes");
   assert.equal(describeCadence("weekly@mon@14:00"), "Every Monday at 2:00 PM");
 });
 

@@ -43,6 +43,11 @@ class WeekOut(BaseModel):
     because_count: int
     because: str
     items: list[WaitedOut]
+    # The same, split by side: As you (your mailbox) and As me (its own name).
+    went_as_you: int = 0
+    went_as_me: int = 0
+    waited_as_you: int = 0
+    waited_as_me: int = 0
 
 
 class OfferOut(BaseModel):
@@ -111,6 +116,8 @@ def _summary(person: Any | None, owner: bool) -> SummaryOut:
             days=go_on_its_own.DAYS, went=week.went, waited=week.waited, approved=week.approved,
             declined=week.declined, because_count=week.because_count, because=week.because,
             items=[WaitedOut(at=i.at, side=i.side, label=i.label, why=i.why, outcome=i.outcome) for i in week.items],
+            went_as_you=week.went_as_you, went_as_me=week.went_as_me,
+            waited_as_you=week.waited_as_you, waited_as_me=week.waited_as_me,
         ),
         offers=[
             OfferOut(

@@ -1,6 +1,6 @@
 "use client";
 
-// Home's "I could also" (core briefing/take_on.py): a few real steps the
+// Home's Ideas (core briefing/take_on.py): a few real steps the
 // Executive offers to take next (TakeOnOffer.tsx), and See all for the rest.
 // With nothing in it, Home leaves the section out; See all says so. On Home
 // "Already on my own" is handed up (onOwn) to show under What I'm doing.
@@ -72,7 +72,7 @@ export default function TakeOn({
     <section id={TAKE_ON_ID} aria-labelledby="sec-take-on" className="mb-8 scroll-mt-4">
       <div className="mb-3 flex items-baseline gap-3">
         <h2 id="sec-take-on" className="text-lg font-semibold text-fg">
-          I could also
+          Ideas
         </h2>
         {offers.length > shown.length && (
           <Link href="/take-on" className="ml-auto text-sm font-medium text-accent hover:underline">

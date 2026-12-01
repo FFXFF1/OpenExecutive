@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import re
@@ -232,7 +233,7 @@ def _prune(conn: sqlite3.Connection, person_id: int | None) -> None:
     cutoff = _iso(_now() - timedelta(days=KEEP_DAYS))
     who, args = ("person_id=? AND ", (person_id,)) if person_id is not None else ("", ())
     conn.execute(f"DELETE FROM {TEXTS_TABLE} WHERE {who}at < ?", (*args, cutoff))
-    conn.execute(f"DELETE FROM {TEXT_SENDS_TABLE} WHERE {who}created_at < ?", (*args, cutoff))
+    conn.execute(f"DELETE FROM {TEXT_SENDS_TABLE} WHERE {who}{_DUE} < ?", (*args, cutoff))  # noqa: S608
     conn.execute(
         f"DELETE FROM {TEXT_CONVERSATIONS_TABLE} WHERE {who}updated_at < ? AND id NOT IN "
         f"(SELECT conversation_id FROM {TEXTS_TABLE}) AND id NOT IN "
@@ -409,12 +410,14 @@ def _echo_of(conn: sqlite3.Connection, person_id: int, conversation_id: str, tex
     # Only a send of the last few minutes (since the browser took it or said
     # how it went, as it can wait in the queue), in this conversation, or one
     # to a new number still on its way or unsure: a reply an hour later in the same
-    # words is someone's reply.
+    # words is someone's reply. One booked for later is no send yet: its
+    # minutes start when it is due.
     rows = conn.execute(
         f"SELECT id, text, conversation_id, to_number, status FROM {TEXT_SENDS_TABLE} WHERE person_id=? AND status<>? "
-        "AND echoed=0 AND COALESCE(done_at, created_at) >= ? AND (conversation_id=? OR (conversation_id IS NULL AND status IN (?, ?, ?))) "
+        "AND echoed=0 AND COALESCE(done_at, send_at, created_at) >= ? AND (send_at IS NULL OR send_at <= ?) "
+        "AND (conversation_id=? OR (conversation_id IS NULL AND status IN (?, ?, ?))) "
         "ORDER BY id",
-        (person_id, FAILED, _iso(now - _ECHO_WITHIN), conversation_id, PENDING, HANDED, UNSURE),
+        (person_id, FAILED, _iso(now - _ECHO_WITHIN), _iso(now), conversation_id, PENDING, HANDED, UNSURE),
     ).fetchall()
     bare = _LEADING_WHO.sub("", text, count=1)
     same = [r for r in rows if _same_words(r["text"], text) or _same_words(r["text"], bare)]
@@ -534,14 +537,20 @@ class Send:
     error: str
     created_at: str
     tell_session: str | None = None
+    # When it is booked to go (ISO, UTC), or None to go now.
+    send_at: str | None = None
 
 
 def _send(row: sqlite3.Row) -> Send:
     return Send(
         id=row["id"], person_id=row["person_id"], conversation_id=row["conversation_id"],
         to_number=row["to_number"], text=row["text"], status=row["status"], error=row["error"],
-        created_at=row["created_at"], tell_session=row["tell_session"],
+        created_at=row["created_at"], tell_session=row["tell_session"], send_at=row["send_at"],
     )
+
+
+# When a send is due: when it was booked for, or when it was queued.
+_DUE = "COALESCE(send_at, created_at)"
 
 
 def tell_later(send_id: int, session_id: str, *, db_path: Path | None = None) -> None:
@@ -563,6 +572,21 @@ def link_log(send_id: int, log_id: int, *, db_path: Path | None = None) -> None:
         row = conn.execute(f"SELECT * FROM {TEXT_SENDS_TABLE} WHERE id=?", (send_id,)).fetchone()
     if row is not None and row["status"] in SETTLED:
         _settle_log(row, db_path)
+
+
+def booked_for(log_ids: list[int], *, db_path: Path | None = None) -> dict[int, datetime]:
+    """Of these log rows, the ones whose text is booked for later and hasn't
+    gone: its log row's id → when it goes."""
+    if not log_ids:
+        return {}
+    marks = ",".join("?" * len(log_ids))
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT log_id, send_at FROM {TEXT_SENDS_TABLE} "  # noqa: S608
+            f"WHERE log_id IN ({marks}) AND status=? AND send_at > ?",
+            (*log_ids, PENDING, _iso(_now())),
+        ).fetchall()
+    return {int(r["log_id"]): datetime.fromisoformat(str(r["send_at"])) for r in rows}
 
 
 def _settle_log(row: sqlite3.Row, db_path: Path | None = None) -> None:
@@ -654,10 +678,31 @@ def _tell(send: Send, *, db_path: Path | None = None) -> None:
         from openexecutive.memory.session_store import save_message, update_session_timestamp
 
         path = db_path or episodic.DB_PATH
-        save_message(send.tell_session, "assistant", outcome_words(send, send_who(send, db_path=db_path)), db_path=path)
+        who = send_who(send, db_path=db_path)
+        save_message(
+            send.tell_session, "assistant", outcome_words(send, who), db_path=path,
+            action_chips=_outcome_chips(send, who),
+        )
         update_session_timestamp(send.tell_session, db_path=path)
     except Exception:
         logging.getLogger(__name__).exception("texts: couldn't say how send %s went", send.id)
+
+
+def _outcome_chips(send: Send, who: str) -> str:
+    """The chip on the line saying how a send went, as the chat saves chips
+    (``action_chips.summarize_action``'s words), with the send's id, as the
+    chip that said it was on its way has. One that didn't go is marked
+    ``failed``: the chat shows no chip for it, as a failed step has none,
+    and a page following the send reads it."""
+    if send.status == SENT:
+        chip: dict[str, Any] = {"summary": f"Texted {who}"}
+    elif send.status == UNSURE:
+        chip = {"summary": f"Not sure the text to {who} went", "unsure": True}
+    else:
+        chip = {"summary": f"Text to {who} didn't go", "failed": True}
+    return json.dumps([
+        {"type": "action_taken", "tool": "send_text", "target": who, "link": "/texts", "send_id": send.id, **chip},
+    ])
 
 
 def _tell_on_card(send: Send, *, db_path: Path | None = None) -> None:
@@ -683,20 +728,25 @@ def _tell_on_card(send: Send, *, db_path: Path | None = None) -> None:
 
 def queue_send(
     person_id: int, text: str, *, conversation_id: str | None = None, to_number: str = "",
-    asked_in: str | None = None, db_path: Path | None = None,
+    asked_in: str | None = None, send_at: datetime | None = None, db_path: Path | None = None,
 ) -> Send:
     """A text for their browser to send: in one of their conversations, or to
     a number (a new conversation). ``asked_in`` is the chat whose person asked
-    for it, when one did (``errand_sent``)."""
+    for it, when one did (``errand_sent``). ``send_at``: booked for then
+    (``booked``), not handed to the browser before."""
     if not conversation_id and not digits(to_number):
         raise ValueError("a send needs a conversation or a number")
+    now = _now()
+    later = send_at is not None and send_at > now
     with _connect(db_path) as conn:
         cur = conn.execute(
             f"INSERT INTO {TEXT_SENDS_TABLE} "
-            "(person_id, conversation_id, to_number, text, status, created_at, asked_in) VALUES (?,?,?,?,?,?,?)",
+            "(person_id, conversation_id, to_number, text, status, created_at, asked_in, send_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
             (
                 person_id, conversation_id or None, "" if conversation_id else _clip(to_number, 40),
-                _clip(text, MAX_SEND), PENDING, _iso(_now()), asked_in or None,
+                _clip(text, MAX_SEND), PENDING, _iso(now), asked_in or None,
+                _iso(send_at) if later and send_at is not None else None,
             ),
         )
         row = conn.execute(f"SELECT * FROM {TEXT_SENDS_TABLE} WHERE id=?", (cur.lastrowid,)).fetchone()
@@ -714,8 +764,9 @@ def _expire(person_id: int, db_path: Path | None) -> None:
             # late in the hour still gets time to finish).
             (HANDED, 2 * SEND_WITHIN, UNSURE, "Chrome never said whether it went"),
         ):
+            # Counted from when it was due: one booked for later has its hour then.
             late = conn.execute(
-                f"SELECT id FROM {TEXT_SENDS_TABLE} WHERE person_id=? AND status=? AND created_at < ?",
+                f"SELECT id FROM {TEXT_SENDS_TABLE} WHERE person_id=? AND status=? AND {_DUE} < ?",  # noqa: S608
                 (person_id, waiting, _iso(_now() - within)),
             ).fetchall()
             for r in late:
@@ -750,19 +801,36 @@ def expire_all(*, db_path: Path | None = None) -> None:
         logging.getLogger(__name__).exception("texts: expiring sends failed")
 
 
-def expire_later() -> None:
+# The looks set for each booked send (``expire_later``'s ``send_id``): moving
+# it again replaces them, so a send never holds more than its own two.
+_booked_looks: dict[int, list[asyncio.TimerHandle]] = {}
+
+
+def expire_later(due: datetime | None = None, *, send_id: int | None = None) -> None:
     """Look for overdue sends once each could be due (``SEND_WITHIN`` for one
-    never taken, twice that for one taken and never answered), in this
-    process. A restart looks at start (``tidy``). Never raises."""
+    never taken, twice that for one taken and never answered), counted from
+    ``due`` (a booked send's time, given with its ``send_id``; now when
+    None), in this process. A restart looks at start (``tidy``). Never
+    raises."""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
+    wait = max(0.0, (due - _now()).total_seconds()) if due is not None else 0.0
+    if send_id is not None:
+        for handle in _booked_looks.pop(send_id, []):
+            handle.cancel()
+    handles: list[asyncio.TimerHandle] = []
+
+    def look(last: bool) -> None:
+        if last and send_id is not None and _booked_looks.get(send_id) is handles:
+            del _booked_looks[send_id]  # its looks are spent: nothing left to hold
+        loop.run_in_executor(None, lambda: expire_all())
+
     for after in (SEND_WITHIN, 2 * SEND_WITHIN):
-        loop.call_later(
-            after.total_seconds() + 60,
-            lambda: loop.run_in_executor(None, lambda: expire_all()),
-        )
+        handles.append(loop.call_later(wait + after.total_seconds() + 60, look, after == 2 * SEND_WITHIN))
+    if send_id is not None:
+        _booked_looks[send_id] = handles
 
 
 def take_send(person_id: int, *, db_path: Path | None = None) -> tuple[Send, str] | None:
@@ -774,15 +842,18 @@ def take_send(person_id: int, *, db_path: Path | None = None) -> tuple[Send, str
         rows = conn.execute(
             f"SELECT s.*, c.key AS conv_key FROM {TEXT_SENDS_TABLE} s "
             f"LEFT JOIN {TEXT_CONVERSATIONS_TABLE} c ON c.id = s.conversation_id "
-            "WHERE s.person_id=? AND s.status=? ORDER BY s.id LIMIT 5",
-            (person_id, PENDING),
+            # Not before a booked one's time.
+            "WHERE s.person_id=? AND s.status=? AND (s.send_at IS NULL OR s.send_at <= ?) ORDER BY s.id LIMIT 5",
+            (person_id, PENDING, _iso(_now())),
         ).fetchall()
         for r in rows:
             # Claimed on its own: two of the person's browsers asking at once
-            # never both get the same send.
+            # never both get the same send. Still due: one moved later just
+            # now stays put.
             cur = conn.execute(
-                f"UPDATE {TEXT_SENDS_TABLE} SET status=?, done_at=? WHERE id=? AND status=?",
-                (HANDED, _iso(datetime.now(UTC)), r["id"], PENDING),
+                f"UPDATE {TEXT_SENDS_TABLE} SET status=?, done_at=? WHERE id=? AND status=? "  # noqa: S608
+                "AND (send_at IS NULL OR send_at <= ?)",
+                (HANDED, _iso(datetime.now(UTC)), r["id"], PENDING, _iso(_now())),
             )
             if cur.rowcount == 1:
                 return _send(r), str(r["conv_key"] or "")
@@ -913,13 +984,105 @@ def last_send_id(person_id: int, *, db_path: Path | None = None) -> int:
 
 
 def on_its_way(conversation_id: str, *, db_path: Path | None = None) -> list[str]:
-    """The words of sends in this conversation the browser hasn't sent yet."""
+    """The words of sends in this conversation the browser hasn't sent yet.
+    A text booked for later isn't one until its time: it isn't a reply."""
     with _connect(db_path) as conn:
         rows = conn.execute(
-            f"SELECT text FROM {TEXT_SENDS_TABLE} WHERE conversation_id=? AND status IN (?, ?) ORDER BY id",
-            (conversation_id, PENDING, HANDED),
+            f"SELECT text FROM {TEXT_SENDS_TABLE} WHERE conversation_id=? AND status IN (?, ?) "  # noqa: S608
+            "AND (send_at IS NULL OR send_at <= ?) ORDER BY id",
+            (conversation_id, PENDING, HANDED, _iso(_now())),
         ).fetchall()
     return [str(r["text"]) for r in rows]
+
+
+def booked(person_id: int, *, db_path: Path | None = None) -> list[Send]:
+    """The person's texts booked for later that haven't gone yet, soonest
+    first: the Texts page's Coming up."""
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM {TEXT_SENDS_TABLE} WHERE person_id=? AND status=? AND send_at > ? "  # noqa: S608
+            "ORDER BY send_at, id",
+            (person_id, PENDING, _iso(_now())),
+        ).fetchall()
+    return [_send(r) for r in rows]
+
+
+def move_send(person_id: int, send_id: int, at: datetime, *, db_path: Path | None = None) -> Send | None:
+    """Book one of the person's booked texts that hasn't gone for ``at``
+    instead (now or earlier: it goes now). None when it isn't theirs, wasn't
+    booked or has gone."""
+    now = _now()
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            f"UPDATE {TEXT_SENDS_TABLE} SET send_at=? WHERE id=? AND person_id=? AND status=? "  # noqa: S608
+            "AND send_at IS NOT NULL",
+            (_iso(at if at > now else now), send_id, person_id, PENDING),
+        )
+        if cur.rowcount != 1:
+            return None
+        row = conn.execute(f"SELECT * FROM {TEXT_SENDS_TABLE} WHERE id=?", (send_id,)).fetchone()  # noqa: S608
+    return _send(row)
+
+
+def moved(person_id: int, send: Send) -> None:
+    """After ``move_send``, on the event loop (not in a worker thread, where
+    there is no loop to time its looks on): its looks for being overdue count
+    from its new time, and one moved to now goes now."""
+    due = datetime.fromisoformat(send.send_at) if send.send_at else None
+    if due is None or due <= _now():
+        wake(person_id)
+        due = None
+    expire_later(due, send_id=send.id)
+
+
+def booked_to_look_at(*, db_path: Path | None = None) -> list[tuple[int, datetime]]:
+    """Each booked text still to go whose overdue looks a new process must
+    time (``look_after_start``): its id and time. That includes one whose time
+    came while it was down but whose looks haven't all run out. Off the loop."""
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT id, send_at FROM {TEXT_SENDS_TABLE} WHERE status IN (?, ?) AND send_at > ?",  # noqa: S608
+            (PENDING, HANDED, _iso(_now() - 2 * SEND_WITHIN)),
+        ).fetchall()
+    return [(int(r["id"]), datetime.fromisoformat(str(r["send_at"]))) for r in rows]
+
+
+def look_after_start(booked_sends: list[tuple[int, datetime]]) -> None:
+    """At start, on the event loop: time the overdue looks of each booked
+    text still to go (``booked_to_look_at``), which the last process held and
+    this one doesn't (``tidy`` only looks at what is overdue already)."""
+    for send_id, at in booked_sends:
+        expire_later(at, send_id=send_id)
+
+
+def forget_looks(send_id: int) -> None:
+    """A booked text cancelled: its looks for being overdue aren't needed.
+    On the event loop."""
+    for handle in _booked_looks.pop(send_id, []):
+        handle.cancel()
+
+
+# A booked text cancelled from the Texts page: why it didn't go.
+CANCELLED = "You cancelled it before it went."
+
+
+def cancel_send(person_id: int, send_id: int, *, db_path: Path | None = None) -> bool:
+    """Cancel one of the person's booked texts that hasn't gone: it never
+    goes, and its log row says it didn't. Nobody is told; they did it.
+    Its time becomes now, so the list shows the cancel when it happened.
+    False when it isn't theirs, wasn't booked or has gone."""
+    now = _iso(_now())
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            f"UPDATE {TEXT_SENDS_TABLE} SET status=?, error=?, done_at=?, send_at=? "  # noqa: S608
+            "WHERE id=? AND person_id=? AND status=? AND send_at IS NOT NULL",
+            (FAILED, CANCELLED, now, now, send_id, person_id, PENDING),
+        )
+        if cur.rowcount != 1:
+            return False
+        row = conn.execute(f"SELECT * FROM {TEXT_SENDS_TABLE} WHERE id=?", (send_id,)).fetchone()  # noqa: S608
+    _settle_log(row, db_path)
+    return True
 
 
 def get_send(send_id: int, *, db_path: Path | None = None) -> Send | None:
@@ -974,27 +1137,35 @@ def _status(send_status: str | None) -> str:
     return "sending" if send_status in (PENDING, HANDED) else send_status
 
 
+def _due(row: sqlite3.Row) -> str:
+    """When a send went or goes: a booked one's time, else when it was made."""
+    return str(row["send_at"] or row["created_at"])
+
+
 def threads(person_id: int, *, limit: int = 50, per: int = 20, db_path: Path | None = None) -> list[Thread]:
     """The person's own conversations for the Texts page, latest first. Each
     one's status comes from its latest send, and once that send is newer
     than the Executive's line on it (a card they approved later), the line
     says how that send went. A send to a new number shows as its own row
     until the browser says which conversation it went to, or a conversation
-    with that number is there: then it counts as that conversation's."""
+    with that number is there: then it counts as that conversation's. A send
+    booked for later isn't here until its time (``booked``)."""
     out: list[Thread] = []
+    now = _iso(_now())
     with _connect(db_path) as conn:
         # Latest by whatever happened last: a text in, a send, or a note.
         convs = conn.execute(
             f"SELECT c.* FROM {TEXT_CONVERSATIONS_TABLE} c WHERE c.person_id=? ORDER BY MAX("
             "c.updated_at, COALESCE(c.note_at, ''), "
-            f"COALESCE((SELECT MAX(s.created_at) FROM {TEXT_SENDS_TABLE} s WHERE s.conversation_id=c.id), '')"
+            f"COALESCE((SELECT MAX(COALESCE(s.send_at, s.created_at)) FROM {TEXT_SENDS_TABLE} s WHERE s.conversation_id=c.id "
+            "AND (s.send_at IS NULL OR s.send_at <= ?)), '')"
             ") DESC LIMIT ?",
-            (person_id, limit),
+            (person_id, now, limit),
         ).fetchall()
         loose = conn.execute(
             f"SELECT * FROM {TEXT_SENDS_TABLE} WHERE person_id=? AND conversation_id IS NULL "
-            "ORDER BY id DESC LIMIT ?",
-            (person_id, limit),
+            "AND (send_at IS NULL OR send_at <= ?) ORDER BY COALESCE(send_at, created_at) DESC, id DESC LIMIT ?",
+            (person_id, now, limit),
         ).fetchall()
         # A send to a number with a conversation here belongs to it.
         by_number: dict[str, sqlite3.Row] = {}
@@ -1013,20 +1184,22 @@ def threads(person_id: int, *, limit: int = 50, per: int = 20, db_path: Path | N
         for c in convs:
             last = conn.execute(
                 f"SELECT * FROM {TEXT_SENDS_TABLE} WHERE person_id=? AND conversation_id=? "
-                "ORDER BY id DESC LIMIT 1",
-                (person_id, c["id"]),
+                # The latest to go: a booked one goes after sends made later.
+                "AND (send_at IS NULL OR send_at <= ?) ORDER BY COALESCE(send_at, created_at) DESC, id DESC LIMIT 1",
+                (person_id, c["id"], now),
             ).fetchone()
             for r in folded.get(str(c["id"]), []):
-                if last is None or int(r["id"]) > int(last["id"]):
+                if last is None or (_due(r), int(r["id"])) > (_due(last), int(last["id"])):
                     last = r
             rows = conn.execute(
                 f"SELECT * FROM {TEXTS_TABLE} WHERE person_id=? AND conversation_id=? ORDER BY at DESC, id DESC LIMIT ?",
                 (person_id, c["id"], per),
             ).fetchall()
             note, note_at = str(c["note"] or ""), str(c["note_at"] or "")
-            at = max(str(c["updated_at"] or ""), str(last["created_at"]) if last else "", note_at)
+            # A booked one is dated when it went, not when it was booked.
+            at = max(str(c["updated_at"] or ""), _due(last) if last else "", note_at)
             who = _conversation(c).who
-            if last is not None and note and str(last["created_at"]) > note_at:
+            if last is not None and note and _due(last) > note_at:
                 # Its line was written before this send (it waited on a card):
                 # say how the send went instead, once it has.
                 send = _send(last)
@@ -1041,9 +1214,9 @@ def threads(person_id: int, *, limit: int = 50, per: int = 20, db_path: Path | N
     for r in alone:
         out.append(Thread(
             id=f"send-{r['id']}", who=str(r["to_number"] or "someone"), number=str(r["to_number"] or ""),
-            is_group=False, at=str(r["created_at"]), note="", status=_status(str(r["status"])),
+            is_group=False, at=str(r["send_at"] or r["created_at"]), note="", status=_status(str(r["status"])),
             texts=[Text(id=0, conversation_id="", sender="", text=str(r["text"]), outgoing=True,
-                        at=str(r["created_at"]))],
+                        at=str(r["send_at"] or r["created_at"]))],
         ))
     out.sort(key=lambda t: t.at, reverse=True)
     return out[:limit]

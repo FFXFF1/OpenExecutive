@@ -32,6 +32,7 @@ NOW = datetime(2026, 10, 15, 15, 0, tzinfo=UTC)
 OWNER = {"x-caller-email": "olivia@co.example"}
 TEAMMATE = {"x-caller-email": "ben@co.example"}
 REFUND = "What is our refund policy for annual plans?"
+APP_READ = [("consult_specialist", "billing analysis"), ("call_tool", "2 paid subscriptions")]
 
 
 @pytest.fixture(autouse=True)
@@ -267,6 +268,106 @@ def test_a_covered_answer_with_no_document_leaves_the_line(
                    person_id=tid, calls=[], now=NOW)
     _review(db, [{"turn": 1, "verdict": "fine", "question": REFUND, "answer": "covered"}], monkeypatch)
     assert len(kg.list_open(db_path=db)) == 1
+
+
+def test_a_question_the_same_chat_answered_later_is_not_listed(
+    db: Path, roster: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It couldn't reach the app at first, then answered once it was back."""
+    pid = roster.principal.id
+    subs = "How many paid subscriptions do we have according to the billing app?"
+    cr.record_turn(subs, "I can't reach the billing app right now.", session=_web(pid),
+                   person_id=pid, calls=[], now=NOW)
+    cr.record_turn("check again, it should be connected", "It shows 2 paid subscriptions.",
+                   session=_web(pid), person_id=pid, calls=APP_READ, now=NOW + timedelta(minutes=1))
+    _review(db, [
+        {"turn": 1, "verdict": "fine", "question": subs, "answer": "not_known"},
+        {"turn": 2, "verdict": "fine", "question": subs, "answer": "covered"},
+    ], monkeypatch)
+    assert kg.list_open(db_path=db) == []
+
+
+def test_an_answer_later_in_the_chat_takes_it_off_in_a_later_review(
+    db: Path, roster: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat went quiet while the app was away, so each turn is its own review."""
+    pid = roster.principal.id
+    subs = "How many paid subscriptions do we have according to the billing app?"
+    cr.record_turn(subs, "I can't reach the billing app right now.", session=_web(pid),
+                   person_id=pid, calls=[], now=NOW)
+    _review(db, [{"turn": 1, "verdict": "fine", "question": subs, "answer": "not_known"}], monkeypatch)
+    assert len(kg.list_open(db_path=db)) == 1
+    # Another chat's answer from the app alone doesn't close it.
+    cr.record_turn("check again, it should be connected", "It shows 2 paid subscriptions.",
+                   session=_web(pid, session_id="s-2"), person_id=pid, calls=APP_READ, now=NOW + timedelta(hours=2))
+    monkeypatch.setattr(providers, "get_provider", lambda _model: _Provider(
+        [{"turn": 1, "verdict": "fine", "question": subs, "answer": "covered"}]))
+    asyncio.run(cr.run_scheduled("s-2", NOW + timedelta(hours=3), db_path=db))
+    assert len(kg.list_open(db_path=db)) == 1
+    cr.record_turn("check again, it should be connected", "It shows 2 paid subscriptions.",
+                   session=_web(pid), person_id=pid, calls=APP_READ, now=NOW + timedelta(hours=2))
+    monkeypatch.setattr(providers, "get_provider", lambda _model: _Provider(
+        [{"turn": 1, "verdict": "fine", "question": subs, "answer": "covered"}]))
+    asyncio.run(cr.run_scheduled("s-1", NOW + timedelta(hours=3), db_path=db))
+    assert kg.list_open(db_path=db) == []
+
+
+def test_a_later_reply_that_only_echoed_the_asker_leaves_it_listed(
+    db: Path, roster: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = roster.principal.id
+    cr.record_turn(REFUND, "I don't know.", session=_web(pid), person_id=pid, calls=[], now=NOW)
+    cr.record_turn("it's 30 days, right?", "Yes, 30 days.", session=_web(pid), person_id=pid,
+                   calls=[("consult_specialist", "Most plans refund within 30 days."), ("web_search", "30 days")],
+                   now=NOW + timedelta(minutes=1))
+    _review(db, [
+        {"turn": 1, "verdict": "fine", "question": REFUND, "answer": "not_known"},
+        {"turn": 2, "verdict": "fine", "question": REFUND, "answer": "covered"},
+        {"turn": 9, "verdict": "fine", "question": REFUND, "answer": "covered"},
+    ], monkeypatch)
+    assert len(kg.list_open(db_path=db)) == 1
+
+
+def test_a_later_reply_whose_app_call_failed_leaves_it_listed(
+    db: Path, roster: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = roster.principal.id
+    subs = "How many paid subscriptions do we have according to the billing app?"
+    cr.record_turn(subs, "I can't reach the billing app right now.", session=_web(pid),
+                   person_id=pid, calls=[], now=NOW)
+    cr.record_turn("check again, I think it's 2", "Yes, 2.", session=_web(pid), person_id=pid,
+                   calls=[("load_mcp_server", "ok"), ("call_tool", '{"error": "connection refused"}'),
+                          ("call_tool", '{"status": "waiting_for_approval", "card": 4}'),
+                          ("call_tool", '{"isError": true, "content": []}')],
+                   now=NOW + timedelta(minutes=1))
+    _review(db, [
+        {"turn": 1, "verdict": "fine", "question": subs, "answer": "not_known"},
+        {"turn": 2, "verdict": "fine", "question": subs, "answer": "covered"},
+    ], monkeypatch)
+    assert len(kg.list_open(db_path=db)) == 1
+
+
+def test_an_answer_given_before_the_question_was_missed_still_lists_it(
+    db: Path, roster: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a later answer counts: one earlier didn't help the ask after it."""
+    pid = roster.principal.id
+    cr.record_turn(REFUND, "Annual plans are refundable within 30 days.", session=_web(pid),
+                   person_id=pid, calls=[], now=NOW)
+    cr.record_turn(REFUND, "I don't know.", session=_web(pid), person_id=pid, calls=[],
+                   now=NOW + timedelta(minutes=1))
+    _review(db, [
+        {"turn": 1, "verdict": "fine", "question": REFUND, "answer": "covered"},
+        {"turn": 2, "verdict": "fine", "question": REFUND, "answer": "not_known"},
+    ], monkeypatch)
+    assert len(kg.list_open(db_path=db)) == 1
+
+
+def test_the_grader_leaves_connected_app_records_out() -> None:
+    assert "connected app" in cr._GRADE_SYSTEM and "a connected app it read" in cr._GRADE_SYSTEM
+    # A specialist's general answer is no source: it stays a guess.
+    assert "playbook's general answer (what most companies do) is still a guess" in " ".join(
+        cr._GRADE_SYSTEM.split())
 
 
 def test_the_grader_is_asked_for_the_question_and_document_cause() -> None:

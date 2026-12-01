@@ -91,6 +91,10 @@ class BackgroundChatRequest(BaseModel):
 
     message: str = Field(..., min_length=1, max_length=32000)
     memory_text: str | None = Field(None, min_length=1, max_length=2000)
+    # Carry on in this chat of the caller's (an answer to what its last reply
+    # asked) instead of a new one. An id the caller can't write in starts a
+    # new chat, as /chat does; the response says which chat it is.
+    session_id: str | None = Field(None, min_length=1, max_length=200)
 
 
 class BackgroundChatResponse(BaseModel):
@@ -278,6 +282,42 @@ class SkillSearchResponse(BaseModel):
     results: list[SkillSearchHit]
 
 
+class CarriedFrom(BaseModel):
+    """The chat this one was moved out of: its id and title (both absent
+    once it is deleted), the background carried over, and the move's id
+    for Undo."""
+
+    move_id: int
+    session_id: str | None = None
+    title: str | None = None
+    summary: str = ""
+
+
+class MovedOut(BaseModel):
+    """Messages this chat moved into a new chat: shown after the reply
+    ``after_message_id``, with the new chat's id and title."""
+
+    move_id: int
+    session_id: str
+    title: str
+    after_message_id: int
+    message_count: int
+    moved_at: str
+
+
+class SideChatState(BaseModel):
+    """Where a side chat stands, on the chat list."""
+
+    status: str
+    lead: str = ""
+    # The lead's plain name ("Finance"), "" for a regular chat.
+    lead_name: str = ""
+    line: str = ""
+    done_at: str | None = None
+    # The main chat it reports back to.
+    main_session_id: str | None = None
+
+
 class SessionSummary(BaseModel):
     session_id: str
     title: str
@@ -291,6 +331,9 @@ class SessionSummary(BaseModel):
     # Set on the plain list: the chat's last message as one line, "You: "
     # before the person's own words, for a list that says what each chat is.
     preview: str | None = None
+    # On the plain list: how many of the Executive's messages came since the
+    # caller last opened it (a report back, a background turn); absent when none.
+    unread: int | None = None
     # When its owner pinned it to the top of their list; absent when not.
     pinned_at: str | None = None
     # The owner's topic this chat is filed under (`GET /sessions/topics`);
@@ -303,6 +346,20 @@ class SessionSummary(BaseModel):
     shared_with_you: bool | None = None
     shared_by: str | None = None
     shared_at: str | None = None
+    # Set when the chat is read by id (`GET /sessions/{id}`): whether a turn
+    # is answering in it now. A chat with nothing saved and no turn running
+    # lost its turn before it was saved (a restart), so it isn't still working.
+    answering: bool | None = None
+    # Read by id, a chat moved out of another when the talk changed topic
+    # (memory.chat_branch) says where it came from (`carried_from`), and one
+    # whose messages went elsewhere says where (`moved_out`).
+    carried_from: CarriedFrom | None = None
+    moved_out: list[MovedOut] | None = None
+    # On the plain list: the caller's main chat (``main``), and a side chat it
+    # started (``side``: its status, lead and one-line update) — see
+    # ``memory.side_chats``. Absent on any other chat.
+    main: bool | None = None
+    side: SideChatState | None = None
 
 
 class TargetCustomerData(BaseModel):

@@ -69,6 +69,10 @@ export default function HomePage() {
   // Briefing handoffs auto-send pendingPrompt; a `?draft=` deep link only
   // pre-fills it, since the text comes from a URL the user didn't type.
   const [autoSubmitPending, setAutoSubmitPending] = useState(true);
+  // Files dropped or pasted on Home's ask box, added to the new chat's
+  // message to send from there.
+  const [pendingFiles, setPendingFiles] = useState<File[] | undefined>(undefined);
+  const [pendingFileNotes, setPendingFileNotes] = useState<string[]>([]);
 
   // Bumped by every navigation handler below. A session load that resolves
   // after the user has already moved on (new chat, briefing, a hand-off, or
@@ -90,6 +94,7 @@ export default function HomePage() {
       setMode("chat");
       setPendingPrompt(undefined);
       setPendingMemoryText(undefined);
+    setPendingFiles(undefined);
     } catch {
       // ignore — session may not exist yet
     }
@@ -107,6 +112,7 @@ export default function HomePage() {
     setMode("chat");
     setPendingPrompt(undefined);
     setPendingMemoryText(undefined);
+    setPendingFiles(undefined);
   }, []);
 
   // The getting-started checklist's Ask: a new chat with its suggested
@@ -130,8 +136,19 @@ export default function HomePage() {
     setMode("chat");
     setPendingPrompt(prompt);
     setPendingMemoryText(memoryText);
+    setPendingFiles(undefined);
     setAutoSubmitPending(true);
   }, []);
+
+  // A screenshot dropped or pasted on Home's ask box: a new chat with it
+  // added and the words typed so far, not sent until the person sends it.
+  const handleAttachFromHome = useCallback((files: File[], text: string, notes: string[]) => {
+    handleNewChat();
+    setPendingPrompt(text || undefined);
+    setAutoSubmitPending(false);
+    setPendingFiles(files);
+    setPendingFileNotes(notes);
+  }, [handleNewChat]);
 
   // Reset to the briefing view from anywhere. Used by the sidebar
   // brandmark/header — clicking it returns home from a chat session.
@@ -144,6 +161,7 @@ export default function HomePage() {
     setMode("briefing");
     setPendingPrompt(undefined);
     setPendingMemoryText(undefined);
+    setPendingFiles(undefined);
     setMobileNavOpen(false);
   }, []);
 
@@ -402,6 +420,7 @@ export default function HomePage() {
           {mode === "briefing" ? (
             <Briefing
               onContinue={handleContinueFromBriefing}
+              onAttach={handleAttachFromHome}
               onOpenChat={(id, watch) => void handleSelectSession(id, undefined, watch)}
               showHeader
               firstName={firstName ?? undefined}
@@ -427,7 +446,13 @@ export default function HomePage() {
               // clears autoSubmitPending, so it only pre-fills.
               autoSubmitInitialInput={Boolean(pendingPrompt) && autoSubmitPending}
               initialMemoryText={pendingMemoryText}
+              initialFiles={pendingFiles}
+              initialFileNotes={pendingFiles ? pendingFileNotes : undefined}
               onTurnComplete={handleTurnComplete}
+              onOpenChat={(id) => {
+                refreshSessions();
+                void handleSelectSession(id);
+              }}
               onTurnStart={() => setIsTurnInFlight(true)}
               shareRequest={shareRequest}
             />

@@ -127,9 +127,31 @@ def test_the_jr_errand_leaves_no_note(roster: SimpleNamespace, model: dict[str, 
     assert h.list_notes(roster.principal) == []
 
 
+SAM_ERRAND = "Call him to get the arrival times. His phone number is 407-555-0164, and his name is Sam."
+
+
+def test_a_fact_stated_in_an_errand_is_kept(roster: SimpleNamespace, model: dict[str, Any]) -> None:
+    """The call is not a note; the number they gave while asking is."""
+    model["notes"] = [
+        {"kind": "asked", "summary": "Asked to call Sam for the arrival times.",
+         "quote": "Call him to get the arrival times"},
+        {"kind": "shared", "summary": "Said Sam's phone number is 407-555-0164.",
+         "quote": "His phone number is 407-555-0164, and his name is Sam"},
+    ]
+    assert len(_chat(roster.principal, SAM_ERRAND)) == 1
+    [kept] = h.list_notes(roster.principal)
+    assert kept.kind == "shared" and "407-555-0164" in kept.summary
+
+
+def test_the_prompt_keeps_facts_inside_an_errand() -> None:
+    prompt = hc.CHAT_PROMPT
+    assert "A fact they state while asking for an errand is still theirs" in prompt
+    assert "the call is not a note" in prompt
+
+
 def test_the_prompt_says_an_errand_is_not_a_note() -> None:
     prompt = hc.CHAT_PROMPT
-    assert "anything they ask the assistant to do, even when it reaches someone else" in prompt
+    assert "anything they ask the assistant to do, even when it" in prompt
     assert "name each one" in prompt and '"he" or "him"' in prompt
     assert "they themselves asked" in prompt
 

@@ -46,8 +46,8 @@ _ALWAYS: dict[str, tuple[str, str]] = {
     "principal_weekly_review": ("Weekly review", "every week"),
 }
 _DEPT_CHECK_IN = "dept_cadence"
-# Delegate's As me block, where standing work is given and stopped.
-_AS_ME_HREF = "/delegate#as-me"
+# Handled → Standing work, where standing work is given and stopped.
+_STANDING_HREF = "/delegate#standing"
 
 
 class ScheduleItem(BaseModel):
@@ -76,7 +76,13 @@ class ScheduleResponse(BaseModel):
 
 def _cadence_words(spec: str | None) -> str:
     """A cadence spec (``daily@09:00``, ``weekly@mon@09:00``,
-    ``quarterly@01-09:00``) as "every day", "every week", "every quarter"."""
+    ``quarterly@01-09:00``, ``every@1h``) as "every day", "every week",
+    "every quarter", "every hour"."""
+    from openexecutive.departments.cadence import every_minutes, every_words
+
+    step = every_minutes(spec or "")
+    if step is not None:
+        return every_words(step)
     head = (spec or "").split("@", 1)[0].strip().lower()
     return {"daily": "every day", "weekly": "every week", "quarterly": "every quarter"}.get(head, "")
 
@@ -94,7 +100,7 @@ def _follow_ups_and_standing(request: Request, caller: int | None) -> list[Sched
             detail=line.detail,
             at=line.at,
             cadence="",
-            href=_AS_ME_HREF if standing else None,
+            href=_STANDING_HREF if standing else None,
             stop_key=line.key,
         ))
     return items

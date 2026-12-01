@@ -355,7 +355,7 @@ def test_a_held_cards_top_says_who_it_waits_on_who_started_it_and_why_it_waits(m
     assert card_details.top(lead, approver_id=12, viewer_id=1) == {
         "waiting_on": "Alex", "started": "I started this",
         "waits": "It waits because it's about money. It's on Alex's list.", "title": "",
-        "because": "it's about money",
+        "because": "it's about money", "stack": "", "says": "", "quick": "",
     }
     # Alex reads their own card.
     assert card_details.top(lead, approver_id=12, viewer_id=12)["waiting_on"] == ""
@@ -461,3 +461,49 @@ def test_a_list_of_people_with_one_not_on_people_still_shows_everyone(monkeypatc
     monkeypatch.setattr(card_details, "_names", lambda value: "Annamarie Braden" if value == 4 else None)
     shown = card_details.plain("create_calendar_event", {"title": "Sync", "attendee_person_ids": [4, 99]})
     assert {"field": "With", "value": "Annamarie Braden, someone not on People"} in shown
+
+
+def test_a_held_text_or_email_says_its_stack_and_its_words_in_one_line() -> None:
+    text = {"tool": "send_text", "input": {"to": "+15550100", "text": "Not sure,\n let me check."}}
+    assert card_details.stack_of(text) == ("text", "Not sure, let me check.")
+    mail = {"tool": "google_workspace__send_gmail_message", "input": {"to": "a@b.c", "body": "x" * 400}}
+    stack, says = card_details.stack_of(mail)
+    assert stack == "email" and len(says) == card_details.SAYS_MAX and says.endswith("…")
+    outlook = {"tool": "microsoft_365__send-mail", "input": {"body": {"message": {
+        "subject": "Hi", "body": {"contentType": "Text", "content": "Thursday works."}}}}}
+    assert card_details.stack_of(outlook) == ("email", "Thursday works.")
+    # Anything else, and a card holding several steps, is in no stack.
+    assert card_details.stack_of({"tool": "create_task", "input": {"title": "x"}}) == ("", "")
+    many = {"tool": "send_text", "input": {"text": "a"}, "steps": [{"text": "a"}, {"text": "b"}]}
+    assert card_details.stack_of(many) == ("", "")
+    assert card_details.stack_of({"tool": "send_text"}) == ("", "")
+    html = {"tool": "send_gmail_message", "input": {"body": "<p>Thursday works.</p>", "body_format": "html"}}
+    assert card_details.stack_of(html) == ("email", "Thursday works.")
+    outlook_html = {
+        "tool": "microsoft_365__send-mail",
+        "input": {"body": {"message": {"body": {"contentType": "html", "content": "<p>Thursday works.</p>"}}}},
+    }
+    assert card_details.stack_of(outlook_html) == ("email", "Thursday works.")
+    # The line says what Approve would send once something was said on the card.
+    changed = {**text, "said_input": {"text": "Running 20 min late"}}
+    assert card_details.stack_of(changed) == ("text", "Running 20 min late")
+    top = card_details.top(text, approver_id=None, viewer_id=None)
+    assert (top["stack"], top["says"]) == ("text", "Not sure, let me check.")
+
+
+def test_only_a_text_the_row_shows_whole_may_be_done_from_the_row() -> None:
+    text = {"tool": "send_text", "to_words": "Dana", "input": {"to": "+15550100", "text": "On my way."}}
+    assert card_details.quick_on_row(text, "text", "On my way.", "Text Dana")
+    # Cut short, no title, a "next time" offer on its card, or an email: open the card.
+    long = {"tool": "send_text", "input": {"text": "x" * 400}}
+    assert not card_details.quick_on_row(long, *card_details.stack_of(long), "Text Dana")
+    assert not card_details.quick_on_row(text, "text", "On my way.", "")
+    assert not card_details.quick_on_row({**text, "offers": [{"kind": "allow"}]}, "text", "On my way.", "Text Dana")
+    # Who it's to must be named in the title, not a bare "Send a text".
+    nobody = {"tool": "send_text", "input": {"conversation_id": "c9", "text": "On my way."}}
+    assert not card_details.quick_on_row(nobody, "text", "On my way.", "Send a text")
+    assert not card_details.quick_on_row(text, "text", "On my way.", "Send a text")
+    said = {**text, "said_input": {"text": "Running 20 min late"}}
+    assert not card_details.quick_on_row(said, "text", "On my way.", "Text Dana")
+    mail = {"tool": "send_gmail_message", "input": {"to": "a@b.c", "body": "Hi"}}
+    assert not card_details.quick_on_row(mail, "email", "Hi", "Email Dana")

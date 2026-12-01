@@ -22,6 +22,7 @@ import asyncio
 import json
 import logging
 import re
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -122,13 +123,29 @@ def _me(request: Request) -> Me:
     return Me(email, person_id, principal)
 
 
-def _out(o: take_on.Offer) -> OfferOut:
+def _names(me: Me) -> tuple[str, ...]:
+    """The reader's own names, so an offer says "you" where it named them."""
+    from openexecutive.people import you
+
+    try:
+        return you.names_for(me.person_id)
+    except Exception:
+        logger.warning("take_on: couldn't read the reader's names", exc_info=True)
+        return ()
+
+
+def _out(o: take_on.Offer, names: tuple[str, ...] = ()) -> OfferOut:
+    """One offer as its reader reads it: their own name in its title, how it
+    went and what was done reads "you" ("I called Quentin for you")."""
+    from openexecutive.people import you
+
     return OfferOut(
-        key=o.key, kind=o.kind, kind_label=take_on.KIND_LABEL.get(o.kind, ""), title=o.title,
+        key=o.key, kind=o.kind, kind_label=take_on.KIND_LABEL.get(o.kind, ""),
+        title=you.title_to_reader(o.title, names),
         source=o.source, source_detail=o.source_detail,
         preview=[PreviewLine(label=a, value=b) for a, b in o.preview],
-        status=o.status, outcome=o.outcome,
-        done=[DoneLine(text=t, link=u) for t, u in o.done],
+        status=o.status, outcome=you.to_reader(o.outcome, names),
+        done=[DoneLine(text=you.title_to_reader(t, names), link=u) for t, u in o.done],
         session_id=o.session_id, decision_id=o.decision_id, changed=o.changed, said=o.said,
     )
 
@@ -192,13 +209,97 @@ def _settle_cards(me: Me, offers: list[take_on.Offer]) -> None:
             take_on.finish(me.email, o.key, "failed", outcome=o.outcome, decision_id=o.decision_id, from_card=was)
 
 
-def _offers(me: Me) -> list[take_on.Offer]:
+def _done_chips(replies: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """What the replies' chips say was done. A chip that failed (a text that
+    didn't go, texts._tell), can't say whether it went (a text not
+    confirmed, ``unsure``) or is still on its way (``pending``, its outcome
+    comes later in the same chat) is not something done: a run that ends on
+    one reads as asked back, and its chat settles it."""
+    return [
+        (str(chip["summary"]), str(chip.get("link") or ""))
+        for m in replies
+        for chip in m.get("actions") or []
+        if isinstance(chip, dict) and chip.get("summary") and not chip.get("failed")
+        and not chip.get("unsure") and not chip.get("pending")
+    ]
+
+
+def _still_coming(replies: list[dict[str, Any]]) -> bool:
+    """A chip whose outcome comes later in the same chat: on its way
+    (``pending``) or not yet confirmed (``unsure``)."""
+    return any(
+        isinstance(chip, dict) and not chip.get("failed") and (chip.get("pending") or chip.get("unsure"))
+        for m in replies
+        for chip in m.get("actions") or []
+    )
+
+
+def _open_end(replies: list[dict[str, Any]]) -> bool:
+    """The newest reply with chips says it failed, or that its outcome comes
+    later (a text on its way, not confirmed): not done, whatever came before,
+    and words after it don't change that."""
+    last = next((r for r in reversed(replies) if r.get("actions")), {})
+    chips = last.get("actions") or []
+    return any(isinstance(c, dict) and c.get("failed") for c in chips) or _still_coming([last])
+
+
+def _settle_asked(me: Me, offers: list[take_on.Offer]) -> None:
+    """An offer whose run asked something back, or said it started something
+    that reports later (a call placed, a text on its way), follows its chat.
+    When the Executive says more there: with something done (its chips) and
+    no new question, the step is done and leaves the list for Done for you;
+    otherwise (a new question, or words
+    only: how a call went, or that it didn't happen) the card shows what was
+    said in place of "Calling … now", with Start again and Hide."""
+    from openexecutive.memory import episodic
+    from openexecutive.memory.session_store import replies_after
+    from openexecutive.workflows.run_outcome import first_sentence
+
+    for o in offers:
+        if o.status != "asked" or not o.session_id or not o.finished_at:
+            continue
+        try:
+            replies = replies_after(o.session_id, o.finished_at, episodic._resolve_db_path(None))
+        except Exception:
+            logger.warning("take_on: couldn't read the run's chat", exc_info=True)
+            continue
+        if not replies:
+            continue
+        did = _done_chips(replies)
+        question = _asked_back(replies)
+        outcome = question or first_sentence(str(replies[-1].get("content") or "")) or o.outcome
+        if question or _open_end(replies) or not did:
+            # A new question, an outcome still open (on its way, or it
+            # didn't go), or words alone, which can't tell "it went" from "it
+            # didn't" nor that nothing is still on its way: the card shows
+            # what the chat said, with Start again and Hide.
+            # What it did meanwhile stays with it, for when it is done.
+            kept = [*o.done, *did]
+            # The newest reply read is where the next read starts, so a reply
+            # saved meanwhile is still read.
+            if take_on.finish(me.email, o.key, "asked", outcome=outcome, done=kept, decision_id=o.decision_id,
+                              from_asked=o.finished_at, at=str(replies[-1].get("at") or "") or None):
+                o.outcome, o.done = outcome, kept
+            continue
+        done = [*o.done, *did]
+        if take_on.finish(me.email, o.key, "done", outcome=outcome, done=done, decision_id=o.decision_id,
+                          from_asked=o.finished_at):
+            # Its source isn't told it was taken up: a chip in this chat
+            # says something was done, not that it was this offer's step.
+            o.status, o.outcome, o.done = "done", outcome, done
+
+
+def _offers(me: Me, *, settle_asked: bool = False) -> list[take_on.Offer]:
     # Someone signed in who isn't on People has no list of their own, here
     # as on ``GET /take-on``, so a source is never read for no one.
     if me.person_id is None:
         return []
     offers = take_on.offers_for(me.email, me.person_id, principal=me.principal)
     _settle_cards(me, offers)
+    if settle_asked:
+        # Only when the list is read: a button pressed on a card acts on the
+        # card as shown (a Hide keeps its reason).
+        _settle_asked(me, offers)
     # A finished step leaves the list: Done for you shows it (today.py).
     return [o for o in offers if o.status not in ("skipped", "done")]
 
@@ -212,7 +313,7 @@ def _read_list(me: Me) -> tuple[list[take_on.Offer], list[str], bool, bool] | No
     # no list, and no pass over the company's goals and team for them.
     if me.person_id is None or not take_on.who(me.email):
         return None
-    offers = _offers(me)
+    offers = _offers(me, settle_asked=True)
     own = take_on_maker.on_its_own(take_on_maker.person_for(me.person_id, me.principal)).lines()
     # Fewer than Home's few left to offer: top the list up.
     short = sum(1 for o in offers if not o.status) < HOME_MAX
@@ -231,8 +332,9 @@ async def get_offers(request: Request) -> OffersOut:
     started = take_on_maker.schedule(
         me.email, me.person_id, principal=me.principal, short=short, may_be_due=may_be_due,
     )
+    names = await asyncio.to_thread(_names, me)
     return OffersOut(
-        offers=[_out(o) for o in offers], making=started or take_on_maker.making(me.email), on_its_own=own,
+        offers=[_out(o, names) for o in offers], making=started or take_on_maker.making(me.email), on_its_own=own,
     )
 
 
@@ -329,17 +431,16 @@ def _what_came_of_it(me: Me, offer: take_on.Offer, session_id: str, answered: bo
     from openexecutive.workflows.run_outcome import first_sentence
 
     key = offer.key
+    # Taken before the read: an asked step's chat is read on from here, so a
+    # reply saved while this runs (a text confirming) is still read.
+    read_from = datetime.now(UTC).isoformat()
     try:
         replies = [m for m in load_messages(session_id) if m.get("role") == "assistant"]
     except Exception:
         logger.warning("take_on: couldn't read the run", exc_info=True)
         replies = []
     said = (first_sentence(str(replies[-1].get("content") or "")) or "") if replies else ""
-    done: list[tuple[str, str]] = []
-    for m in replies:
-        for chip in m.get("actions") or []:
-            if isinstance(chip, dict) and chip.get("summary"):
-                done.append((str(chip["summary"]), str(chip.get("link") or "")))
+    done = _done_chips(replies)
     try:
         cards = dl.cards_for_session(session_id)
     except Exception:
@@ -353,6 +454,12 @@ def _what_came_of_it(me: Me, offer: take_on.Offer, session_id: str, answered: bo
         follow = next((i for i, st in cards.items() if st in dl.OPEN_STATUSES), list(cards)[-1])
         status, wrote = "card", take_on.finish(me.email, key, "card", outcome=said, done=done,
                                                decision_id=follow, from_run=run)
+    elif done and _still_coming(replies):
+        # It did something and also started something whose outcome comes
+        # later (a text on its way): what it did is kept, and its chat
+        # settles it.
+        status, wrote = "asked", take_on.finish(me.email, key, "asked", outcome=said or "It answered in the chat.",
+                                                done=done, from_run=run, at=read_from)
     elif done:
         # What it did shows, even from a turn cut off at its deadline.
         status, wrote = "done", take_on.finish(me.email, key, "done", outcome=said, done=done, from_run=run)
@@ -360,12 +467,16 @@ def _what_came_of_it(me: Me, offer: take_on.Offer, session_id: str, answered: bo
         # A doc answered in words is the doc: what it said shows, and See
         # how opens the chat.
         status, wrote = "done", take_on.finish(me.email, key, "done", outcome=said, from_run=run)
-    elif answered:
+    elif answered or _still_coming(replies):
         # It did nothing: asked one thing back, or said why not (nothing
         # sent, nothing set up). The offer stays, with that, until they
-        # answer in the chat or start it again.
+        # answer in the chat or start it again. Or it started something
+        # whose outcome comes later (a text on its way), even in a turn cut
+        # off after: its chat settles it, and it's never offered as Try
+        # again, which would send it twice.
         status, wrote = "asked", take_on.finish(
-            me.email, key, "asked", outcome=_asked_back(replies) or said or "It answered in the chat.", from_run=run)
+            me.email, key, "asked", outcome=_asked_back(replies) or said or "It answered in the chat.", from_run=run,
+            at=read_from)
     else:
         status, wrote = "failed", take_on.finish(me.email, key, "failed",
                                                  outcome=said or "It stopped before it finished.", from_run=run)
@@ -404,6 +515,9 @@ async def do_it(key: str, request: Request) -> OfferOut:
     try:
         session_id = await start_background_turn(
             request, message=take_on.DO_PREFIX + take_on.ask_text(offer), memory_text=offer.title, on_finished=_finished,
+            # The offer is the Executive's words: nothing in it is noted as theirs.
+            notes_text="",
+            title=take_on.chat_title(offer),
         )
     except HTTPException as exc:
         await asyncio.to_thread(take_on.finish, me.email, key, "failed", outcome=str(exc.detail),
@@ -423,7 +537,7 @@ async def do_it(key: str, request: Request) -> OfferOut:
     run["session_id"] = session_id
     await asyncio.to_thread(take_on.set_session, me.email, key, session_id)
     offer.status, offer.session_id = "working", session_id
-    return _out(offer)
+    return _out(offer, await asyncio.to_thread(_names, me))
 
 
 SAY_SYSTEM = (
@@ -489,7 +603,7 @@ async def say(key: str, body: SayIn, request: Request) -> OfferOut:
             raise HTTPException(status_code=422, detail="I couldn't turn that into one step. Try saying it another way.")
         new = checked[0]
         if await asyncio.to_thread(take_on.change, me.email, offer, new.title, new.preview, said, kind=new.kind):
-            return _out(await asyncio.to_thread(_find, me, key))
+            return _out(await asyncio.to_thread(_find, me, key), await asyncio.to_thread(_names, me))
     # Started already, here or on another screen while it was being
     # rewritten: the step runs as it was.
     raise HTTPException(status_code=409, detail="I've already started on this one.")
@@ -500,7 +614,7 @@ def undo(key: str, request: Request) -> OfferOut:
     me = _me(request)
     offer = _find(me, key)
     take_on.undo_change(me.email, offer.key)
-    return _out(_find(me, key))
+    return _out(_find(me, key), _names(me))
 
 
 @router.post("/take-on/{key}/hide", status_code=204)

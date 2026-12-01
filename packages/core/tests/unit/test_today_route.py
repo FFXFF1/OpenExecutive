@@ -3190,7 +3190,8 @@ def test_a_teammate_sees_the_teams_work_in_done_for_you_as_activity_shows_it(
         r for r in client.get("/today", headers={"x-caller-email": "sam@example.com"}).json()["done_for_you"]
         if "Launch notes" in r["title"]
     ]
-    assert [r["title"] for r in mailed] == ["Emailed Riley Park and Sam Reyes: Launch notes"]
+    # Sam reads "you" for themselves (people.you).
+    assert [r["title"] for r in mailed] == ["Emailed Riley Park and you: Launch notes"]
     jordan = client.get("/today", headers={"x-caller-email": "jordan@example.com"}).json()["done_for_you"]
     titles = {r["title"] for r in jordan}
     assert "Emailed Riley Park: Pricing for Q3" in titles
@@ -3235,7 +3236,8 @@ def test_an_email_it_sent_on_its_own_names_who_and_what_in_done_for_you(
     led = sorted(i["summary"] for i in feed if i["kind"] == "took_the_lead")
     # The team's feed names teammates only: a contact or an outside address
     # is "Sent an email", and the subject is never in it.
-    assert led == ["Emailed Jordan", "Sent an email", "Sent an email"]
+    # A row naming the reader says "you" to them (people.you).
+    assert led == ["Emailed you", "Sent an email", "Sent an email"]
     assert all("mail_subject" not in i and "mail_to" not in i for i in feed)
     assert all(i["target"] is None for i in feed if i["summary"] == "Sent an email")
 
@@ -3586,3 +3588,26 @@ def test_a_teammates_broken_mailbox_is_on_their_home(tmp_path: Path, monkeypatch
     assert [r["key"] for r in sams] == ["reconnect:mailbox"]
     owners = client.get("/today", headers={"x-caller-email": "jordan@example.com"}).json()["waiting_elsewhere"]
     assert [r["key"] for r in owners][:1] == ["reconnect:google_workspace"]
+
+
+def test_a_card_that_names_the_reader_says_you_only_to_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """people.you on Home: the card is stored with the name; the person it
+    names reads "you", anyone else reads the name."""
+    db = tmp_path / "you.db"
+    _setup_isolated_db(db, monkeypatch)
+    people_store.upsert_person(full_name="Jordan", is_principal=True, email="jordan@example.com", db_path=db)
+    people_store.upsert_person(full_name="Sam Reyes", email="sam@example.com", db_path=db)
+    alert_store.insert_alert(
+        source="system", external_id="you-1", severity="low",
+        headline="Sam Reyes called Jordan", body="Sam Reyes called Jordan about the lease.", db_path=db,
+    )
+
+    def headline(email: str, path: str = "/today") -> str:
+        proposals = _make_client().get(path, headers={"x-caller-email": email}).json()["proposals"]
+        return str(next(p["headline"] for p in proposals if "called" in p["headline"]))
+
+    assert headline("jordan@example.com") == "Sam Reyes called you"
+    assert headline("jordan@example.com", "/morning-brief") == "Sam Reyes called you"
+    assert alert_store.list_alerts(db_path=db)[0].headline == "Sam Reyes called Jordan"

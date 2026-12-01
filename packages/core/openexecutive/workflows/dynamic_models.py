@@ -427,7 +427,7 @@ def validate_definition(defn: DynamicWorkflowDef) -> list[str]:
         if _parse_cadence_spec(defn.cadence, datetime.now(UTC)) is None:
             errors.append(
                 f"cadence {defn.cadence!r} is not a valid spec "
-                "(daily@HH:MM / weekly@DOW@HH:MM / quarterly@DD-HH:MM)"
+                "(daily@HH:MM / weekly@DOW@HH:MM / quarterly@DD-HH:MM / every@Nm / every@Nh)"
             )
         if defn.cadence_person_id is None:
             errors.append("cadence requires cadence_person_id (who receives the artifact)")

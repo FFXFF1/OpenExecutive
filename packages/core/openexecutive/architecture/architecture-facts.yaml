@@ -143,6 +143,7 @@ system:
     - An email from the team or the principal that got no reply becomes a Needs you card, with no model in the loop. The MCP gateway marks on the conversation who each accepted send reached (Session.mail_sent_to for Gmail send_gmail_message to/cc and Outlook send-mail recipients; Session.mail_replied_ids for the message an Outlook reply-mail-message / reply-all-mail-message answered). After the turn, email_poller._note_reply_outcome checks the sender's addresses and the message id; with no reply it files integrations.unanswered_mail's card (source unanswered_email, high, private:principal, routed to the principal), one per thread with repeats folded into its occurrence count, resolved by a later turn that replies. Only mail Gmail proved is the principal's (Session.email_authenticated) carries its subject and what the Executive wrote; a teammate's card names who is waiting, never their subject or text; mail only claiming a team address says it could not be proven. A plain-text Error tool result is not counted as a send. Contacts and senders off the team are skipped. Why — Needs you shows alerts only, alerts depended on the model calling create_alert, and turns that ended without a send (a refused tool, an answer only written) left the sender waiting while only the brief, which reads the inbound log, said so.
     - A teammate's own conversations with the Executive are private to them too. Every audit row of a turn a non-principal team member speaks on a verified surface, or by email Gmail authenticated as theirs, carries private_to_person (people_tools.teammate_turn_owner via audit_row_owner; the pre-bind rows via rows_for_person in audit_rows_on_senders_turn, the web chat route and the email poller). An unproven sender keeps the ordinary rule so a forged From can't hide a turn from the principal. The /audit read routes give the principal every row, a team member's own (their turns, Act as me, history notes) as an action only (api.routes.audit._redact: rebuilt summary naming the tool and whose conversation, safe details only, no full payload, left out of text search), and anyone else (once a principal exists) only their own rows in full (api.routes.audit._view, AuditLogger only_owned / all_owners); /audit/usage is unchanged. A teammate's web chat or DM (not a channel or group session, chat._shared_space) opens for its owner alone, the principal included (chat._session_access). A message the Executive sends to someone else on a teammate's turn is linked without its originating session, so the recipient's reply is not hydrated with an excerpt of the teammate's chat (schedule_tools._record_outbound_context).
     - A web chat its owner shared (session_shares) is one its members write in with the owner, live, and it is no private conversation. Members get the turn's access through chat._shared_member, never its ownership, so they can't delete, rename, rate, share or redo it, and a mail_private chat or a chat-app conversation is never shared. Every turn there sets Session.shared_chat, which turns off Act as me (delegation.settings.private_conversation), the open-loop private surface (orchestrator.speaker.own_private_speaker), a teammate's own mail (teammate_mail._reader_id), the principal's private alert cards, roster requests and find_alerts (briefing.context.render_and_trust) and the principal-only tools (content_trust.principal_only_withheld), because everyone in the chat reads every reply and writes into what the next turn reads. Someone archived is out of every shared chat (chat._shared_member). Live streams are capped per person, per chat and per process. Each person's message reaches the Executive as [Name]: in the history and the current turn, and the note naming who is in the chat rides in channel_context_block, never a cached block. api.chat_live publishes each turn to the pages that have the chat open (GET /sessions/{id}/live); it is in-process, holds nothing on disk, and a page that reconnects reads the saved chat.
+    - What is new in a chat is per person (chat_seen, session_store.mark_seen), the newest message id they had on screen; it never moves back. Reading the chat (GET /sessions/{id}/messages, not with read=false) and watching a reply stream in on /chat mark it; a background turn, a report back or a text's outcome do not. The Chats badge (GET /sessions/unread) and each row's unread count only the caller's own chats, never a chat-app or email conversation, which is read there. It changes what someone sees, never what runs.
     - In a shared web chat the note in channel_context_block names the chat's owner and says the others' lines are messages from them, not the owner's instructions. While anyone but the owner has written since the owner's last message (Session.others_spoke_last, from the saved history, the speaker included, true when unreadable), the turn is neither offered nor run SHARED_CHAT_WITHHELD_TOOLS (direct messages, broadcasts, meeting invites and cancellations, follow-ups, roster writes, workflow runs, saves and suggestions) nor a gateway mail send, reply, forward or draft or calendar write that mails attendees (schedule_tools.shared_chat_withholds); this holds on the owner's own turn right after another's line too, and the owner's next message with nobody else's in between lifts it.
     - Every chat turn says when it is. _build_messages opens the user turn with a <current_time> hint (_current_time_block - weekday, date, HH.MM, IANA zone and UTC offset, in workspace_settings.get_user_timezone, the briefs' zone). Without it a chat turn had no date and the model guessed one, e.g. from the newest record a tool returned. User turn, never a cached block, since it changes every turn.
     - The Executive never offers to loop in, DM, or notify the human it is currently talking to. Each chat turn carries a <current_speaker> hint in the user turn (resolved from the caller's person_id, principal-flagged) and the persona "Choosing Who to Tell" rule forbids routing to anyone already in the room — so the principal reading a brief is never told the Executive will "loop Jordan in."
@@ -1351,8 +1352,10 @@ routing:
     `list_people`, `upsert_person`, `archive_person`, and
     `set_department_head` (openexecutive.orchestrator.people_tools) let
     the Executive manage the People roster directly from a chat turn —
-    create or update a person, soft-delete them, or assign a department
-    head. Writes call `people_registry.invalidate()` /
+    create or update a person, soft-delete them (optionally first merging
+    them into the right entry for the same person, `merge_into_person_id`,
+    via `people.merge`), or assign a department head. A new person named
+    only after their address ("q117" for q117@) is bad input. Writes call `people_registry.invalidate()` /
     `departments.registry.invalidate()` so subsequent reads see the new
     state, and `set_department_head` also calls
     `ensure_head_persona_override` so the head-voice plumbing fires.
@@ -2677,6 +2680,51 @@ memory:
     a chat-app conversation's reply also lives in that app. The page asks
     first when the reply being redone already did something (action chips),
     since the new turn could do it again.
+  side_chats: |
+    One main chat per person, with side chats that report back
+    (memory/side_chats.py, orchestrator/side_chat_tools.py,
+    api/side_chat_runs.py, GET /sessions/main, PUT /sessions/main/so-far).
+    The main chat is named after the Executive and is where the person
+    talks. For a bigger ask (several steps, or waiting on someone) the
+    Executive calls start_side_chat; work clearly in one specialist's area
+    is led by that specialist, anything else is a regular chat with the
+    Executive. A lead says who is in charge, never who may help: the lead is
+    consulted first and others still join, and the main chat still consults
+    several specialists at once. The tools are offered only in the owner's
+    own web main chat and only queue (Session.side_chat_queue); after the
+    reply is saved the side chat is made, a line is posted in the main chat
+    (chat_messages.note) and its turn runs in the background as the person,
+    retrying while they already have three turns running. After each side
+    chat turn a fast-model call saves status (working / needs_you / done),
+    a one-line update and a short report; a step put on a card makes it
+    needs_you. The main chat's user turn carries a <side_work> block (open
+    work and the So far summary of talk that scrolled out of the history
+    window); a side chat's carries its lead and background. Never a cached
+    block. Side chats run under the person's role, Approvals level, Your
+    rules and In training, with no gate of their own; privacy only hides
+    them from everyone else.
+  chat_branch: |
+    A chat that changed topic can move on into a new chat
+    (memory/chat_branch.py, the branch-offer / move / undo routes in
+    api/routes/sessions.py). Under the latest reply the web chat asks once
+    per topic, never on a chat's first turn, when one fast-model call per
+    reply (cached, and saved with the reply) says the latest message is a
+    clearly new subject that stands on its own; Keep here closes it. Any of
+    the owner's messages can also be moved from its menu. A move takes the
+    turn and everything after it, row ids kept, into a new chat whose shares
+    are the old chat's, records a chat_moves row and leaves a Moved to note
+    in the old chat. The chat's kept files (conversation_files) are copied
+    over, mail marks kept, what other stores keep per turn (booked texts, review
+    turns, knowledge-gap and repeat asks) follows them (Drive-read memory
+    is copied), and a member shared on one side only sees the
+    background, not the other chat's id or title.
+    A move from an earlier point carries an earlier move's note along;
+    Undo brings back the notes of moves made out of the chat it removes. The new chat keeps up to three lines of background
+    from the earlier messages; the Executive reads it before the first
+    message while the chat's start is in the history window
+    (Session.carried_background), in the user turn, never a cached block.
+    Undo puts the rows back while the new chat holds only what moved. Web
+    chats only, like Try again, and the owner's alone, like rename.
   chat_topics: |
     The Chats page groups a person's own chats by date or by topic
     (memory/chat_topics.py, utils/chat_topics.py). Topics are per owner
@@ -2810,7 +2858,7 @@ memory:
         (their own mailbox, sign-off, how they work) private to them
         (`private_to_person_id` = the verified speaker), read only on their own
         turns and Memory page, and on every email written as them
-        (`render_facts_for_draft(reader=)`, matching or not). A teammate retire guards ownership in
+        (`render_facts_for_draft(reader=)`, matching or not; never one a background pass wrote, facts.BACKGROUND_SOURCES). A teammate retire guards ownership in
         the UPDATE (`retire_fact(teammate_id=)`: role teammate, their id, not
         approved). `approve_fact` / `decline_fact` remain only for decisions
         copied in from mail or a chat app (`_copy_old_decisions`), which wait
@@ -3150,7 +3198,10 @@ memory:
       (delegation.settings.private_conversation), so Act as me and
       recall_history may be offered there. Never another person's words, never the reply,
       never a turn that touched the speaker's mailbox.
-    - Paced: messages under MIN_CHARS (40) are skipped and each person gets at
+    - Paced: messages under MIN_CHARS (12) are skipped, so are questions under
+      SHORT_CHARS (40) and so are short thanks or yes replies with no figure and
+      the browser card's own go-ahead (history_chat.worth_a_pass, APP_SAYS,
+      checked against the UI constant by a test), and each person gets at
       most MAX_PASSES_PER_DAY (40) passes a day, counted in the company DB
       (history_chat_passes, history.take_pass) so the cap holds across
       workers and restarts. CHAT_PROMPT says requests to the assistant, questions and
@@ -3163,6 +3214,22 @@ memory:
       summary naming the assistant, an asked note whose quote opens with a
       request verb or "can you", a summary with he/him or she/her both,
       which reads two ways). Rufus saw such a note, garbled, on 2026-11-28.
+      A fact stated while asking is still a note ("his number is ..., his
+      name is Sam" is shared): CHAT_PROMPT says so.
+    - A button that starts a turn for the person speaks for them, so it says
+      what of it is their words (Session.notes_text, passed through
+      chat.start_background_turn): Do it (take_on) and Approve (alerts) pass
+      "", so nothing of the app's message or the Executive's offer is noted;
+      an answered card passes the answer alone, never the card's question.
+      The question goes as Session.notes_context (card talk: the headline),
+      shown to the pass in an <answering> block so a short answer ("the
+      8th") means something; it may lend the summary plain words but is
+      never quoted and gives no number, name or date (_unsaid on their words
+      alone); such a note is kept at medium trust.
+      A /chat or /chat/background request with memory_text (a briefing
+      hand-off seeds the Executive's own card) passes "" too (chat._app_seeded).
+      It only narrows: when the caller passed "" (host page, mailbox turn,
+      replay) nothing is noted, whatever notes_text says.
     - What came back is kept instead: memory.history_heard.note_heard writes
       one note, kind heard, from what the other side said (the words of a
       text that answers one a chat asked for, until one answer is kept (history.heard_since), texts.errand_sent and
@@ -3235,6 +3302,19 @@ memory:
       never a teammate's notes. A run that used any is private_to_principal
       (the run history keeps PRIVATE_RUN_ARTIFACT) and the note ids with
       their state enter the fingerprint.
+    - First look (briefing.first_look) learns from a person's own mail once,
+      the first time they turn Act as me on with their mailbox connected (and,
+      once, for anyone who already had it on when it shipped): their
+      own sent words from 90 days and their calendar (30 back, 14 ahead, read in three windows so the event cap never cuts what is ahead), one
+      background-model call, up to 5 card lines and 6 more. A dated promise
+      quoted word for word from their sent words becomes a private open loop;
+      repeated work becomes a take-on workflow offer. Home shows the caller's
+      own card (GET /today first_look; POST /today/first-look/dismiss keeps the
+      lines, /forget drops them; GET /today/first-look feeds Memory's From
+      your email). Order-like lines are dropped. The lines reach only the person's own
+      conversation as a <first_look> user-turn block. Reading is not a step:
+      nothing holds or asks. Once per person; not connected yet retries hourly,
+      a failure after 6h, 3 tries at most.
     - The first week (briefing.first_week, seven days from the principal's
       People row) gives the briefs a GETTING STARTED block so a new install
       is never "quiet": goal rows or, while there are none (setup saves
@@ -4366,7 +4446,9 @@ departments:
   cadence: |
     openexecutive.departments.cadence — supports `daily@HH:MM`,
     `weekly@DOW@HH:MM` or `weekly@DOW-HH:MM` (DOW is a 3-letter day,
-    e.g. `weekly@thu@09:00`), and `quarterly@DD-HH:MM`. Times are UTC.
+    e.g. `weekly@thu@09:00`), `quarterly@DD-HH:MM`, and `every@Nm` /
+    `every@Nh` for any interval (`every@1h` is hourly, on the hour). Times
+    are UTC.
     `PATCH /departments/{slug}` rejects a spec that does not parse (bad
     format, unknown DOW, out-of-range time) with a 422 naming the valid
     formats (`is_valid_cadence_spec`); an empty spec means no cadence
@@ -4853,7 +4935,27 @@ people:
     archives an add or restores the old value if unchanged since; undo and
     dismiss block (email, field, value) in contact_keeper_blocks so it is
     never proposed again. A chat add (people_tools.handle_upsert_person) is
-    recorded with reason asked so it has an Undo. Routes /contacts/* answer
+    recorded with reason asked so it has an Undo. A call the principal had
+    the Executive make (note_call, for a phone integration to call once the
+    call connects) keeps the number: a new contact (reason called) under the
+    name they called them by (clean_call_name drops "(Olivia's son)" and
+    ", Fabrikam"), with that number as its mobile, or the mobile of the one
+    contact who already goes by that name and has no phone (a suggestion
+    whatever the switch when only the first name matched; a teammate's
+    name changes no one: their record is theirs). Why the number
+    is the key: such a contact has no address, so the change row keeps
+    "tel:" and the number's last ten digits where an address goes, and
+    Undo and Not now block that number. A number anyone on People has
+    (archived too), an archived person of that name, two people of that
+    name, and a teammate's call add nothing.
+    note_told keeps what the principal told the Executive in their own words
+    (reason told; the caller checks the words): a number as a call, an
+    address only for someone new (an address is how mail finds a person, so
+    it is never put on someone already there), and a relation ("son") as the
+    empty or keeper-set relationship (people.relationship, beside role and
+    company) of the one contact of that name; a signature's role never
+    replaces it.
+    Routes /contacts/* answer
     caller_is_principal only (404 otherwise). /today/activity gives the
     principal one contacts_kept row per day with changes.
     people.contact_notes keeps what the Executive remembers about each
@@ -5832,9 +5934,11 @@ chat:
     excluded) or the reply, and the lesson deny patterns and non-Latin check
     refuse links, handles, markup, instruction and approval talk. Withheld
     from unattended, private-to-principal and MCP-client turns; private
-    dispatch row. The tool description asks for only lasting numbers about
-    the business (its own prices, plans, targets, terms, a customer's or deal's
-    numbers, ids it was issued); shopping and web-search lookups and live
+    dispatch row. The tool description asks for only lasting numbers they
+    will need again: about the business (its own prices, plans, targets, terms,
+    a customer's or deal's numbers, ids it was issued) or, with life personal,
+    their own life (their own plan, account, loan or statement); one-off
+    shopping and web-search lookups and live
     counts it would look up again (sign-ups, a waitlist, open issues, stars)
     are left out, since they filled the list with noise. Same subject (stem
     key) replaces, and so does the same value under another name for it
@@ -5848,6 +5952,13 @@ chat:
     or from_host. A mail turn's figures are marked private and stay theirs.
     GET / DELETE /memories/worked-out (api/routes/worked_out.py), the
     caller's own only.
+    Work and Personal: each figure has a life column (work, the default, or
+    personal), added in place on an older table. keep_figure takes life, and
+    a lasting number from the person's own life (their own plan, household,
+    health, family or travel) is kept as personal rather than dropped; one-off
+    lookups still keep nothing. The Memories page shows the two as sections
+    (lib/figureSections.ts) and PATCH takes life to move one. Rufus asked on
+    2026-11-29 that personal figures get their own section, not be deleted.
     Never the app's own status: what the Executive tracks itself (follow-ups
     people owe, reminders, watchlist, goals, roster) changes hourly and is
     always read live, so a count of it is no figure about the person. Tools
@@ -5903,8 +6014,10 @@ chat:
     and whether the reply knew it (covered / not_known). Questions it could
     not answer (memory/knowledge_gaps.py): a not_known question backed by
     half its content words in their message, whose reply's saved sources name
-    no company document, from a turn not private to its person, goes on
-    knowledge_gaps; a matching question from the same person is kept as
+    no company document, from a turn not private to its person, and that no
+    later turn of the same chat answered (covered), goes on knowledge_gaps
+    (a figure in a connected app, e.g. payments or a CRM, is a live record,
+    not a question); a matching question from the same person is kept as
     another ask on their line (knowledge_gap_asks); a covered answer to that person that drew on a company document,
     a document added, a taught answer (a standing fact) or a dismiss closes
     it. The principal sees each open line built only from its asks in chats
@@ -5935,7 +6048,9 @@ chat:
     (_LESSON_DENY) or non-Latin letters, re-checked with its length (8-240 chars) on every render. The review's audit row lists each refused learn/fix and why
     (refused: tool + check wording or reason code, never their text).
     Stored in chat_review_lessons (shared is legacy, always 0); chat_review_lesson_uses
-    records which turn id, and whose, saw which lesson. Reaches a turn by keyword match (two shared content words
+    records which turn id, and whose, saw which lesson, and the verdict that turn was
+    then graded (kept there for lessons.went_right, the Learning card's "replies that went right
+    with a lesson", since the review prunes fine turns after a week). Reaches a turn by keyword match (two shared content words
     between lesson+quote and the message, or the name the lesson defines, like
     "Atlas means ..." or "your name is R2", written mid-sentence in the message;
     no vector index): the Executive's
@@ -5998,7 +6113,7 @@ chat:
     prompt change or a person approving it; the counters are the check that
     it helped.
   module: openexecutive.api.routes.chat
-  endpoint: POST /chat — server-sent events stream of the live turn. POST /chat/stop halts one mid-flight. POST /chat/add hands it a message the person typed while it works. POST /chat/hand-over (I'll finish it) asks it to stop working and write up what it has; the loop takes it at its next step, runs no more tools, and the reply is the write-up. POST /chat/background starts a new chat the server answers to the end with no reader (202 + session_id; the caller request is wrapped so is_disconnected is always false, the stream is drained by a task kept in _background_tasks; at most 3 per owner key in _background_counts, claimed before the first await so a burst cannot pass together, else 429).
+  endpoint: POST /chat — server-sent events stream of the live turn. POST /chat/stop halts one mid-flight. POST /chat/add hands it a message the person typed while it works. POST /chat/hand-over (I'll finish it) asks it to stop working and write up what it has; the loop takes it at its next step, runs no more tools, and the reply is the write-up. POST /chat/background starts a new chat the server answers to the end with no reader (202 + session_id; the caller request is wrapped so is_disconnected is always false, the stream is drained by a task kept in _background_tasks; at most 3 per owner key in _background_counts, claimed before the first await so a burst cannot pass together, else 429). An optional session_id carries on in the caller's own chat (or one shared with them, _turn_access); any other id gets a fresh chat minted there, and the response names the chat used. The Texts page's Text someone uses it so the ask runs without leaving the page (components/lists/PageAsks.tsx).
   sse_event_types:
     - "chunk — one text delta from the assistant response stream. Fields: type, content, session_id."
     - "thinking — keepalive emitted at the start of EVERY tool-use round, not just specialist ones. Fields: type, session_id. It carries no tool information, so the UI uses it purely as an in-flight boolean and takes the wording from the `activity` event that immediately precedes it. It used to be the sole driver of a hardcoded 'Consulting specialists…' string, which is why an MCP or calendar round looked like a specialist fan-out."
@@ -6012,7 +6127,7 @@ chat:
     - "form_patch — emitted when the Executive calls `propose_form_values` (Ask OE panel form-fill tier). Fields: type, form_id, fields (name → proposed value map), rationale, iteration. The panel applies the values into the registered on-screen form as highlighted suggestions; nothing is saved server-side and the user submits through the form's normal Save. NOT persisted with the assistant message (same deferred-persistence bucket as the action-chip note below predating chip persistence) — reopening a panel session loses the proposal cards, though values already applied to a form are unaffected."
     - "stopped — the user halted the turn via POST /chat/stop. Carries type + session_id. ALWAYS followed by `done` over the same still-open stream: the server winds the turn down and reports, rather than the connection simply dying, so a consumer's state machine reaches its normal terminal state and there is no abort path to special-case. Deliberately NOT an `error` — a stop is a user decision, not a failure — so a consumer that ignores the event degrades to 'the turn ended normally', which is the safe reading. Whatever the Executive produced before the stop is persisted and flagged (chat_messages.stopped)."
     - "sources — sent by the route once per turn after the reply, also when it was stopped or timed out, before the stopped / error / done frames; only when the reply has text and the turn looked at something or had to leave an area out. Fields: type, session_id, sources ([{kind: company|knowledge|notion|research|document|web, title, url: http(s), /artifacts/<id> for a document, or null}], ≤12, ≤6 web, cited pages first), unavailable ([area], e.g. \"finance\" — never a specialist name). Persisted as chat_messages.sources; see routing.answer_sources."
-    - "timeline — what the turn has done so far, sent whole by the route each time a tool round, a show_progress call or an action chip changes it (orchestrator/turn_timeline.TurnTimeline). Fields: type, session_id, task, seconds, done, steps ([{label, kind: look|work|do, at (seconds into the turn), state: done|current|waits|tried|stopped (stopped: the step running when the turn was stopped or timed out), detail (what it read, e.g. \"4 emails\"), found (lines from show_progress), card_id (the approval card a waiting step is on), icon (what it touched, orchestrator/step_icons.ICONS: mail, calendar, web, page, click, doc, person, chat, phone, memory, think, task, workflow, card, app), site (the website a browser step that ran was on: the page the browser reported after the step, posted by browser/tools as a step_site event on turn_live that the route keeps off the client stream, never the address the model asked for, and kept by the rounds after it on that page; sent only on done or current steps; the chat shows that site's favicon from GET /favicon/{site} on the step that opened it, which fetches server-side through fetch_bounded, every address and redirect https on a public name with no port (fetch_bounded's hop_ok), one lookup per person and site, four at once, 20s each, 32 waiting in all and 12 per person at most, cached per person; a step's line names the site only once the browser reports the step ran there)}]), reads ([\"4 emails\", \"Your calendar\"]). The last one (done: true) follows the reply and its sources event, and is persisted as chat_messages.steps and returned as steps on GET /sessions/{id}/messages. Steps held for an outside read are added as waiting. It records only; it decides nothing."
+    - "timeline — what the turn has done so far, sent whole by the route each time a tool round, a show_progress call or an action chip changes it (orchestrator/turn_timeline.TurnTimeline). Fields: type, session_id, task, seconds, done, steps ([{label, kind: look|work|do, at (seconds into the turn), state: done|current|waits|tried|stopped (stopped: the step running when the turn was stopped or timed out), detail (what it read, e.g. \"4 emails\"), found (lines from show_progress), card_id (the approval card a waiting step is on), icon (what it touched, orchestrator/step_icons.ICONS: mail, calendar, web, page, click, doc, person, chat, phone, memory, think, task, workflow, card, app), site (the website a browser step that ran was on: the page the browser reported after the step, posted by browser/tools as a step_site event on turn_live that the route keeps off the client stream, never the address the model asked for, and kept by the rounds after it on that page; sent only on done or current steps; or the connected app a step reached (an activity's site: step_icons.app_site for a gateway server it knows, like stripe__* -> stripe.com, or an extension tool's ExtraTool.site; that step's icon is app); the chat shows that site's favicon from GET /favicon/{site} on the step that opened it or the app step, and on the reply's chip while that step runs, which fetches server-side through fetch_bounded, every address and redirect https on a public name with no port (fetch_bounded's hop_ok), one lookup per person and site, four at once, 20s each, 32 waiting in all and 12 per person at most, cached per person; a step's line names the site only once the browser reports the step ran there)}]), reads ([\"4 emails\", \"Your calendar\"]). The last one (done: true) follows the reply and its sources event, and is persisted as chat_messages.steps and returned as steps on GET /sessions/{id}/messages. Steps held for an outside read are added as waiting. It records only; it decides nothing."
     - "message_added — the running turn took messages the person sent while it worked (POST /chat/add). Fields: type, ids (the client-minted message ids). Emitted by the agent loop at the step boundary where it took them. A message the client queued that no `message_added` names was never seen, and the client sends it as the next turn."
     - "hand_over — a step in the person's browser only they can do (browser_hand_over), asked in their own chat before the round runs (browser/tools.hand_over_asks). Fields: type, session_id, id (the hand-over's id, reserved by browser.handover.reserve), text, detail, done_label, stop_label, all the server's words. The web chat shows it under the live line with Done and Stop (POST /browser/hand-over/{id}) until the next activity or reply text; its Needs you card waits CARD_AFTER_S and goes out only if this is unanswered. Never saved, never sent to others in a shared chat."
     - "handing_over — the running turn took an I'll finish it request (POST /chat/hand-over). Fields: type. Emitted by the agent loop at the step boundary; it runs no tool after it, and its reply is a write-up of what it found and did so far."
@@ -12991,7 +13106,12 @@ delegation:
     OK gives them nothing they lack, and their texts stay off other lists.
     A send waits for the browser (long-poll
     GET /delegation/texts/next, at most 20 s); untaken in an hour it fails
-    with a reason and the chat is told. Never claims sent before Google
+    with a reason and the chat is told. A text booked for later (send_text
+    at, ISO 8601 with offset, up to 30 days ahead; Rufus 2026-11-28 wanted
+    Texts to schedule like Calls) keeps send_at: not handed out before then,
+    its hour counts from then, hidden from the Texts list until it goes, and
+    listed, moved or cancelled under Coming up (GET/PUT/DELETE
+    /delegation/texts/booked); its Take the lead row is "sending" until it goes. Never claims sent before Google
     Messages shows it. A turn no chat shows (new texts, an approved card)
     tells a text that didn't go on a card of the person's own (source texts,
     a personal source). A turn that read mail never reads texts

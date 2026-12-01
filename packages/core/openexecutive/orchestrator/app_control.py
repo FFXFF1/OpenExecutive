@@ -57,6 +57,12 @@ APP_TOOL_NAMES: frozenset[str] = frozenset({FIND_IN_APP, DO_IN_APP, OPEN_IN_APP}
 
 # The decision class a card is stored as (api.routes.decisions).
 DECISION_CLASS = "app_action"
+# Why a card was closed when it couldn't be kept with its person, or put on
+# Needs you: it never reached anyone (go_on_its_own leaves it out of "waited").
+NOT_KEPT = "not_kept_with_person"
+NOT_ON_NEEDS_YOU = "not_on_needs_you"
+# Either way the card never reached anyone.
+NEVER_SHOWN = frozenset({NOT_KEPT, NOT_ON_NEEDS_YOU})
 # A card not answered in this long is stale: what it named may have changed.
 CARD_LIFETIME = timedelta(days=1)
 # What "this" means for a chat: the conversation the person is in.
@@ -633,7 +639,7 @@ def _leave_card(
     )
     if not own_chat.keep_with(decision_id, person_id):
         # Not kept to its person, it would show to everyone: never left so.
-        close_externally(decision_id, reason="not_kept_with_person")
+        close_externally(decision_id, reason=NOT_KEPT)
         raise RuntimeError(f"couldn't keep card {decision_id} with its person")
     if not shown_here(session):
         first, _, rest = card.partition("\n")
@@ -644,7 +650,7 @@ def _leave_card(
             )
         except Exception:
             logger.exception("app_control: couldn't put card %d on Needs you", decision_id)
-            close_externally(decision_id, reason="not_on_needs_you")
+            close_externally(decision_id, reason=NOT_ON_NEEDS_YOU)
             raise
     return decision_id
 

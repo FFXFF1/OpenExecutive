@@ -435,6 +435,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from openexecutive.delegation import texts as _texts
     try:
         await asyncio.to_thread(_texts.tidy)
+        # A booked text still to go gets its overdue looks back (timed on the loop).
+        _texts.look_after_start(await asyncio.to_thread(_texts.booked_to_look_at))
     except Exception:
         logging.getLogger("openexecutive").exception("texts tidy failed")
 

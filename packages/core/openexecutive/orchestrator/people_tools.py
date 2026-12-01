@@ -96,8 +96,20 @@ UPSERT_PERSON_TOOL: dict[str, Any] = {
             "role": {
                 "type": "string",
                 "description": (
-                    "Role/title (e.g. 'Head of Marketing', 'Bookkeeper'); for a "
-                    "contact, their role and company (e.g. 'CFO, Acme Corp')."
+                    "Role/title only (e.g. 'Head of Marketing', 'CFO'). Put the "
+                    "company in company and who they are to the principal in "
+                    "relationship, not here."
+                ),
+            },
+            "company": {
+                "type": "string",
+                "description": "Where they work (e.g. 'Acme Corp'). Omit on an update to keep it.",
+            },
+            "relationship": {
+                "type": "string",
+                "description": (
+                    "Who they are to the principal, in a word or two (e.g. 'Wife', "
+                    "'Son', 'Accountant', 'Investor'). Omit on an update to keep it."
                 ),
             },
             "department_slugs": {
@@ -188,14 +200,21 @@ UPSERT_PERSON_TOOL: dict[str, Any] = {
 ARCHIVE_PERSON_TOOL: dict[str, Any] = {
     "name": "archive_person",
     "description": (
-        "Soft-delete a person from the roster by id. Reversible by an admin "
-        "via direct DB edit; the person stops appearing in normal listings "
-        "and approval lookups. Use when someone leaves the company."
+        "Delete a person from People by id: they stop appearing in listings "
+        "and approval lookups and are never added again. Use when someone "
+        "leaves the company, or an entry is wrong. When the entry is the same "
+        "person as someone else on People (\"q117\" kept from Quinton's "
+        "address), pass merge_into_person_id: their addresses, contact details "
+        "and any role, company or relationship the other lacks move there first."
     ),
     "input_schema": {
         "type": "object",
         "properties": {
-            "person_id": {"type": "integer", "description": "Id of the person to archive."},
+            "person_id": {"type": "integer", "description": "Id of the person to delete."},
+            "merge_into_person_id": {
+                "type": "integer",
+                "description": "Id of the right entry for the same person, to keep what this one knows.",
+            },
         },
         "required": ["person_id"],
     },
@@ -875,6 +894,18 @@ def is_principal_on_verified_surface(session: Any) -> bool:
         return False
 
 
+def relationship_shown_now() -> bool:
+    """Whether who someone is to the principal (``relationship``, their own
+    words) may show on this turn: the principal's own verified turn only,
+    as the People page shows it to them alone. Fails closed."""
+    from openexecutive.orchestrator.schedule_tools import current_session
+
+    try:
+        return is_principal_on_verified_surface(current_session.get())
+    except Exception:
+        return False
+
+
 def teammate_on_verified_surface(session: Any) -> Any:
     """The rostered teammate talking, when this turn is one a teammate may act
     in on their own account (record an attributed fact, assign a task): a team
@@ -946,6 +977,7 @@ async def handle_list_people(tool_input: dict[str, Any]) -> str:
     # contact's person_id to invite or message them then). Anyone else gets the
     # team exactly as if no contact existed — same rows, same count.
     include_contacts = contacts_reachable_now()
+    show_relationship = relationship_shown_now()
     try:
         people = people_store.list_people(
             include_archived=include_archived, include_contacts=include_contacts
@@ -967,6 +999,8 @@ async def handle_list_people(tool_input: dict[str, Any]) -> str:
             "person_id": p.id,
             "full_name": p.full_name,
             "role": p.role,
+            **({"company": p.company} if p.company else {}),
+            **({"relationship": p.relationship} if p.relationship and show_relationship else {}),
             "is_principal": p.is_principal,
             "kind": p.kind,
             "email": p.email,
@@ -1070,6 +1104,10 @@ def _is_store_refusal(exc: BaseException) -> bool:
     return type(exc) is ValueError or isinstance(
         exc, (people_store.AddressInUseError, people_store.PrincipalContactError)
     )
+
+
+def _one_line(raw: Any, limit: int) -> str:
+    return " ".join(str(raw or "").split())[:limit]
 
 
 async def handle_upsert_person(tool_input: dict[str, Any]) -> str:
@@ -1206,6 +1244,13 @@ async def handle_upsert_person(tool_input: dict[str, Any]) -> str:
             if not value:
                 return _bad(f"details: that doesn't look like a {detail_kind}")
             details.append(ContactDetail(kind=detail_kind, value=value))  # type: ignore[arg-type]
+    from openexecutive.people.merge import handle_name
+
+    if existing is None and handle_name(full_name, tool_input.get("email")):
+        return _bad(
+            f"{full_name!r} is the start of their email address, not their name: "
+            "use their real name (from the conversation or their mail), or ask who it is"
+        )
     kwargs: dict[str, Any] = {
         "full_name": full_name,
         "role": str(tool_input.get("role", "") or ""),
@@ -1241,6 +1286,12 @@ async def handle_upsert_person(tool_input: dict[str, Any]) -> str:
             people_store.set_person_emails(new_id, aliases, source="chat_tool")
         if details is not None:
             people_store.set_person_details(new_id, details, source="chat_tool")
+        if "company" in tool_input or "relationship" in tool_input:
+            people_store.update_person(
+                new_id,
+                company=_one_line(tool_input["company"], 200) if "company" in tool_input else None,
+                relationship=_one_line(tool_input["relationship"], 80) if "relationship" in tool_input else None,
+            )
     except Exception as exc:
         if _is_store_refusal(exc):
             # A rule the store explains (address already on someone, bad
@@ -1311,6 +1362,34 @@ async def handle_archive_person(tool_input: dict[str, Any]) -> str:
     except (KeyError, TypeError, ValueError) as exc:
         _audit("archive_person", "write", False, f"archive_person bad input: {exc}", {"error": str(exc)[:300]})
         return json.dumps({"error": f"bad arguments: {exc}"})
+
+    into = tool_input.get("merge_into_person_id")
+    if into is not None:
+        from openexecutive.people.merge import MergeError, merge_into
+
+        try:
+            into_id = int(into)
+            merged = merge_into(person_id, into_id)
+        except (TypeError, ValueError, MergeError) as exc:
+            _audit("archive_person", "write", False, f"archive_person merge id={person_id}: {exc}", {"error": str(exc)[:300]})
+            return json.dumps({"error": str(exc)})
+        except Exception as exc:
+            logger.exception("archive_person: merge failed")
+            _audit("archive_person", "write", False, f"archive_person merge FAILED id={person_id}: {exc}", {"error": str(exc)[:300]})
+            return json.dumps({"error": str(exc)})
+        people_registry.invalidate()
+        # As for a new address on upsert: nothing reaches it until the next turn.
+        _hold_until_next_turn(into_id)
+        # An address it moved may answer a pending roster request.
+        from openexecutive.integrations.roster_intake import after_roster_write
+
+        after_roster_write()
+        _audit(
+            "archive_person", "write", True,
+            f"archive_person id={person_id} merged into {into_id}",
+            {"person_id": person_id, "merged_into": into_id, "archived": True},
+        )
+        return json.dumps({"status": "merged", "person_id": person_id, "into": into_id, "full_name": merged.full_name})
 
     try:
         archived = people_store.archive_person(person_id)

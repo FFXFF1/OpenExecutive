@@ -392,6 +392,32 @@ def test_a_role_from_an_authenticated_signature_and_its_undo(owner: int, monkeyp
     assert changes.is_blocked("leo@contoso.example", "role", "VP Finance, Contoso")
 
 
+def test_a_told_relationship_and_a_signature_role_sit_side_by_side(
+    owner: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pid = people_store.upsert_person(full_name="Dana Books", email="dana@books.example", kind="contact")
+    keeper.note_told(owner, "Dana Books", relation="accountant")
+    assert people_store.get_person(pid).relationship == "Accountant"
+
+    async def role(message: Any, *, model: str | None = None) -> keeper.Signature:
+        return keeper.Signature(role="Partner, Smith CPA")
+
+    monkeypatch.setattr(keeper, "read_signature", role)
+    box = FakeMailbox()
+    box.latest = {
+        "dana@books.example": MailMessage(
+            id="in1", thread_id="t", from_addr="dana@books.example", from_name="Dana Books",
+            text="Thanks\nDana Books\nPartner, Smith CPA", sender_authenticated=True,
+        ),
+    }
+    _run(box)
+    person = people_store.get_person(pid)
+    assert (person.role, person.relationship) == ("Partner, Smith CPA", "Accountant")
+    keeper.note_told(owner, "Dana Books", relation="business partner")
+    person = people_store.get_person(pid)
+    assert (person.role, person.relationship) == ("Partner, Smith CPA", "Business partner")
+
+
 def test_an_unauthenticated_sender_changes_nothing(owner: int, monkeypatch: pytest.MonkeyPatch) -> None:
     pid = people_store.upsert_person(full_name="Leo", email="leo@contoso.example", kind="contact")
 
@@ -1211,3 +1237,19 @@ def test_the_principal_edits_or_removes_a_note_and_the_keeper_keeps_their_words(
     box.sent.append(new)
     _run(box)
     assert len(written) == asked + 1
+
+
+def test_a_name_that_is_only_the_address_is_no_name() -> None:
+    """A mail app that writes "q117" for q117@home.example gives no name, so no
+    contact called q117 is added (Quinton was, from his own number)."""
+    assert keeper.Seen(names=["q117"]).name("q117@home.example") == ""
+    assert keeper.Seen(names=["q117", "Quinton Johnson"]).name("q117@home.example") == "Quinton Johnson"
+    assert keeper.Seen(names=["Priya Shah"]).name("priya.shah@example.com") == "Priya Shah"
+
+
+def test_a_told_address_is_not_kept_under_a_name_that_only_spells_it(owner: int) -> None:
+    # "q117" for q117@ is the start of the address, not a name.
+    assert keeper._keep_address("q117", "q117@home.example") is False
+    assert people_store.find_person_by_address("q117@home.example", include_contacts=True) is None
+    # A real name for the same kind of address is kept.
+    assert keeper._keep_address("John", "john@x.example") is True

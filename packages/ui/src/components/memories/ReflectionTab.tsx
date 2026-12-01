@@ -15,7 +15,7 @@ import {
   type ReflectionReplay,
   type ReflectionState,
 } from "@/lib/api";
-import { DeferredForget, learningStats, nowRight, toggleAll, unhelpfulLessonIds } from "@/lib/learning";
+import { DeferredForget, learningStats, nowRight, thirdStat, toggleAll, unhelpfulLessonIds } from "@/lib/learning";
 
 import { EmptyState, STAT_VALUE_TONE, formatDate, formatRunAt, type StatTone } from "./shared";
 import { PageSpinner } from "@/components/ui/Spinner";
@@ -106,6 +106,13 @@ export default function ReflectionTab() {
     };
   }, [queue]);
 
+  // "Now gets right" shows only once the nightly recheck has closed a miss:
+  // an empty tab with a 0 reads as getting nothing right. Until then the
+  // screen is the lessons alone (also after forgetting the last one).
+  const hasFixed =
+    state != null && nowRight(state.misses.filter((m) => !hidden.has(`m:${m.id}`))).length > 0;
+  const activeView: View = hasFixed ? view : "lessons";
+
   const pick = useCallback((next: View) => {
     setView(next);
     setSelected(new Set());
@@ -114,11 +121,11 @@ export default function ReflectionTab() {
 
   const forgetSelected = useCallback(() => {
     if (selected.size === 0) return;
-    const items = [...selected].map((id) => ({ view, id }));
+    const items = [...selected].map((id) => ({ view: activeView, id }));
     setHidden((h) => new Set([...h, ...items.map(keyOf)]));
     setSelected(new Set());
     const n = items.length;
-    setToast(view === "misses" ? `Forgot ${n}.` : `Stopped saying ${n === 1 ? "it" : n}.`);
+    setToast(activeView === "misses" ? `Forgot ${n}.` : `Stopped saying ${n === 1 ? "it" : n}.`);
     queue.hold(items, (sent, failedSends) => {
       if (!mounted.current) return;
       // Drop the toast unless a newer forget is waiting, then reload.
@@ -129,7 +136,7 @@ export default function ReflectionTab() {
         setHidden((h) => new Set([...h].filter((k) => !done.has(k))));
       });
     });
-  }, [queue, refresh, selected, view]);
+  }, [activeView, queue, refresh, selected]);
 
   const undo = useCallback(() => {
     const back = new Set(queue.undo().map(keyOf));
@@ -152,8 +159,8 @@ export default function ReflectionTab() {
   const lessons = state.lessons.filter((l) => !hidden.has(`l:${l.id}`));
   const live = lessons.filter((l) => l.retired_at === null);
   const retired = lessons.filter((l) => l.retired_at !== null);
-  const shownIds = view === "misses" ? misses.map((m) => m.id) : live.map((l) => l.id);
-  const quick = view === "misses" ? [] : unhelpfulLessonIds(live);
+  const shownIds = activeView === "misses" ? misses.map((m) => m.id) : live.map((l) => l.id);
+  const quick = activeView === "misses" ? [] : unhelpfulLessonIds(live);
   const allSelected = shownIds.length > 0 && shownIds.every((id) => selected.has(id));
   const toggle = (id: number) =>
     setSelected((s) => {
@@ -172,22 +179,24 @@ export default function ReflectionTab() {
 
   return (
     <div className="space-y-5">
-      <GettingBetter lessons={lessons} misses={misses} replay={replay} />
+      <GettingBetter lessons={lessons} misses={misses} replay={replay} wentRight={state.went_right ?? 0} />
 
-      <SectionTabs<View>
-        label="Show"
-        idBase={tabsId}
-        active={view}
-        onChange={pick}
-        tabs={[
-          { id: "lessons", label: "What I learned", count: live.length },
-          { id: "misses", label: "Now gets right", count: misses.length },
-        ]}
-      />
+      {hasFixed && (
+        <SectionTabs<View>
+          label="Show"
+          idBase={tabsId}
+          active={activeView}
+          onChange={pick}
+          tabs={[
+            { id: "lessons", label: "What I learned", count: live.length },
+            { id: "misses", label: "Now gets right", count: misses.length },
+          ]}
+        />
+      )}
 
-      <Card {...sectionPanelProps(tabsId, view)}>
-        {shownIds.length === 0 && (view === "misses" || retired.length === 0) ? (
-          <EmptyState message={view === "misses" ? EMPTY_FIXED : EMPTY_LESSONS} />
+      <Card {...(hasFixed ? sectionPanelProps(tabsId, activeView) : {})}>
+        {shownIds.length === 0 && (activeView === "misses" || retired.length === 0) ? (
+          <EmptyState message={activeView === "misses" ? EMPTY_FIXED : EMPTY_LESSONS} />
         ) : (
           <>
             {shownIds.length > 0 && (
@@ -212,7 +221,7 @@ export default function ReflectionTab() {
                 )}
               </div>
             )}
-            {view === "misses" && (
+            {activeView === "misses" && (
               <div className="pb-2">
                 {misses.map((m, i) => (
                   <FixedRow
@@ -228,7 +237,7 @@ export default function ReflectionTab() {
                 ))}
               </div>
             )}
-            {view === "lessons" && (
+            {activeView === "lessons" && (
               <div className="pb-2">
                 {live.length > 0 && seesEveryone && (
                   <p className="text-sm text-fg-muted pt-3">
@@ -304,7 +313,7 @@ export default function ReflectionTab() {
                 Cancel
               </Button>
               <Button variant="danger" size="sm" onClick={forgetSelected}>
-                {view === "misses" ? `Forget ${selected.size}` : `Stop saying ${selected.size}`}
+                {activeView === "misses" ? `Forget ${selected.size}` : `Stop saying ${selected.size}`}
               </Button>
             </div>
           )}
@@ -358,23 +367,34 @@ function GettingBetter({
   lessons,
   misses,
   replay,
+  wentRight,
 }: {
   lessons: ReflectionLesson[];
   misses: ReflectionMiss[];
   replay: ReflectionReplay;
+  wentRight: number;
 }) {
   const [how, setHow] = useState(false);
-  const stats = learningStats(lessons, misses);
+  const stats = learningStats(lessons, misses, wentRight);
   const lastRun = replay.last_run_at ? formatRunAt(replay.last_run_at).absolute : null;
   const numbers: { value: string; label: string; tone: StatTone }[] = [
     { value: String(stats.lessons), label: stats.lessons === 1 ? "lesson in use" : "lessons in use", tone: "accent" },
     { value: String(stats.uses), label: stats.uses === 1 ? "time used in a chat" : "times used in chats", tone: "default" },
-    {
-      value: String(stats.nowRight),
-      label: stats.nowRight === 1 ? "thing I now get right" : "things I now get right",
-      tone: stats.nowRight > 0 ? "emerald" : "default",
-    },
   ];
+  const third = thirdStat(stats);
+  if (third?.kind === "now_right") {
+    numbers.push({
+      value: String(third.value),
+      label: third.value === 1 ? "thing I now get right" : "things I now get right",
+      tone: "emerald",
+    });
+  } else if (third?.kind === "went_right") {
+    numbers.push({
+      value: String(third.value),
+      label: third.value === 1 ? "reply that went right with a lesson" : "replies that went right with a lesson",
+      tone: "emerald",
+    });
+  }
   return (
     <section aria-labelledby="learning-getting-better" className="rounded-2xl border border-line bg-surface-elevated p-4 sm:p-6">
       <div className="flex items-center justify-between gap-3 mb-3">
@@ -391,7 +411,7 @@ function GettingBetter({
           <Icon name="chevron-right" size="w-4 h-4" className={how ? "rotate-90" : ""} />
         </button>
       </div>
-      <dl className="grid grid-cols-3 gap-4 sm:gap-6">
+      <dl className={`grid ${numbers.length === 3 ? "grid-cols-3" : "grid-cols-2"} gap-4 sm:gap-6`}>
         {numbers.map((n) => (
           <div key={n.label} className="min-w-0 flex flex-col-reverse">
             <dt className="text-sm text-fg-muted mt-1">{n.label}</dt>

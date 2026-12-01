@@ -297,3 +297,24 @@ def test_list_sessions_preview_reads_only_the_start_of_a_long_message(db: Path) 
     preview = list_sessions(OWNER, db_path=db)[0]["preview"]
     assert preview.startswith("Summary first.")
     assert len(preview) <= 121
+
+
+def test_replies_after_reads_only_the_executives_later_messages(db: Path) -> None:
+    from datetime import UTC, datetime
+
+    from openexecutive.memory.session_store import replies_after
+
+    create_session("s-late", "Call Quentin", "2024-01-01T00:00:00", caller_person_id=OWNER, db_path=db)
+    save_message("s-late", "user", "Call Quentin", db_path=db)
+    save_message("s-late", "assistant", "Calling Quentin now.", db_path=db)
+    since = datetime.now(UTC).isoformat()
+    save_message("s-late", "user", "Thanks", db_path=db)
+    save_message("s-late", "assistant", "I called Quentin: they arrive on the 23rd.",
+                 action_chips='[{"summary": "Called Quentin", "link": "/calls"}]', db_path=db)
+    # A reply stopped part-way isn't read, nor its chips.
+    save_message("s-late", "assistant", "Texting Quentin",
+                 action_chips='[{"summary": "Texted Quentin"}]', stopped=True, db_path=db)
+    (got,) = replies_after("s-late", since, db)
+    assert got["content"] == "I called Quentin: they arrive on the 23rd."
+    assert got["actions"] == [{"summary": "Called Quentin", "link": "/calls"}] and got["at"] > since
+    assert replies_after("s-other", since, db) == []

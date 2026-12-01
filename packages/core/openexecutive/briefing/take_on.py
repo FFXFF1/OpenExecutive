@@ -307,6 +307,17 @@ def clean_preview(items: Any) -> list[tuple[str, str]]:
     return out
 
 
+_OFFER_OPENING = re.compile(r"^(?:I can|I could|I[’']ll|I will|Want me to)\s+", re.IGNORECASE)
+
+
+def chat_title(offer: Offer) -> str:
+    """What the chat Do it starts is called until its answer names it: the
+    step itself ("Write a one-page summary…"), not the go-ahead it is sent
+    with (``DO_PREFIX``)."""
+    words = _OFFER_OPENING.sub("", offer.title.strip()).rstrip("?.! ")
+    return (words[:1].upper() + words[1:]) or offer.title
+
+
 def about(title: str, preview: list[tuple[str, str]] | None = None) -> str:
     """What an offer is about, in words: its title and what it touches."""
     return " ".join([title, *(value for _, value in preview or [])])
@@ -447,7 +458,13 @@ _DAYS = {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday
 
 def cadence_words(cadence: str) -> str:
     """"every Monday at 8 AM" for ``weekly@mon@13:00`` (UTC), in the
-    company's time; "on a schedule" when unreadable."""
+    company's time; "every hour" for ``every@1h``; "on a schedule" when
+    unreadable."""
+    from openexecutive.departments.cadence import every_minutes, every_words
+
+    step = every_minutes(cadence)
+    if step is not None:
+        return every_words(step)
     parts = cadence.split("@")
     m = re.fullmatch(r"(\d{1,2}):(\d{2})", parts[-1] if parts else "")
     if not m or parts[0] not in ("daily", "weekly") or (parts[0] == "weekly" and len(parts) != 3):
@@ -724,6 +741,7 @@ def _apply(offer: Offer, state: sqlite3.Row | None, now: datetime) -> Offer | No
     offer.done = _done_list(state["done"])
     offer.session_id = state["session_id"]
     offer.decision_id = state["decision_id"]
+    offer.finished_at = state["finished_at"] or ""
     if not status and offer.origin == "made" and seen and now - seen > timedelta(days=KEEP_DAYS):
         return None
     return offer
@@ -927,6 +945,8 @@ def finish(
     decision_id: int | None = None,
     from_card: int | None = None,
     from_run: str | None = None,
+    from_asked: str | None = None,
+    at: str | None = None,
     db_path: Path | None = None,
 ) -> bool:
     """What came of Do it: done (with what it did), on a card for them
@@ -935,7 +955,11 @@ def finish(
     card, so two readers settling the same card write it once. With
     ``from_run`` (the run's ``started_at``), only while that run is still the
     one working, so a run that ran late and was started again can't write
-    over the new one. Returns whether a row changed. Never raises."""
+    over the new one. With ``from_asked`` (the asked run's ``finished_at``),
+    only while that run is still waiting on what it asked back, so what the
+    chat said next settles it once. ``at`` is the finish time to record,
+    else now.
+    Returns whether a row changed. Never raises."""
     where = "WHERE person = ? AND key = ?"
     args: list[Any] = [who(email), key]
     if from_card is not None:
@@ -944,13 +968,16 @@ def finish(
     if from_run is not None:
         where += " AND status = 'working' AND started_at = ?"
         args.append(from_run)
+    if from_asked is not None:
+        where += " AND status = 'asked' AND finished_at = ?"
+        args.append(from_asked)
     try:
         with _connect(db_path) as conn:
             cur = conn.execute(
                 f"UPDATE {STATE_TABLE} SET status = ?, outcome = ?, done = ?, decision_id = ?, finished_at = ? "  # noqa: S608
                 + where,
                 (status, line(outcome, 300), json.dumps([[line(t, 160), _link(u)] for t, u in (done or [])][:4]),
-                 decision_id, _now().isoformat(), *args),
+                 decision_id, at or _now().isoformat(), *args),
             )
             return cur.rowcount > 0
     except (sqlite3.Error, OSError):

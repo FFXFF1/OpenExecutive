@@ -52,6 +52,7 @@ from openexecutive.orchestrator import (
     levels,
     outside_content,
     reply_card_tools,
+    side_chat_tools,
     take_the_lead,
     tool_groups,
     tool_images,
@@ -786,6 +787,19 @@ def _speaker_text(memory_text: str | None, user_message: str) -> str:
     return memory_text if memory_text is not None else user_message
 
 
+def _first_look_block(session: Session) -> str:
+    """What First look learned from this person's own mail
+    (``briefing.first_look``): only in their own conversation, since it came
+    from their private mailbox. Never raises."""
+    try:
+        from openexecutive.briefing.first_look import block_for
+
+        return block_for(own_chat_person(session))
+    except Exception:
+        logger.warning("first look block failed", exc_info=True)
+        return ""
+
+
 def _turn_lessons(session: Session, person_id: int | None, text: str) -> str:
     """The ``<lessons>`` body for this turn (``memory.lessons``), counted
     under the surface the turn is on: the session's ``memory_surface`` when
@@ -1223,6 +1237,8 @@ class Executive:
         standing_facts: str = "",
         lessons: str = "",
         worked_out: str = "",
+        first_look: str = "",
+        side_work: str = "",
     ) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = []
         history = session.get_recent_history()
@@ -1234,6 +1250,14 @@ class Executive:
             # other users of these messages (the committee revision) keep
             # the plain layout. A rolling marker on every history turn used
             # to claim a latent fifth, which Anthropic rejects outright.
+            if turn.get("note"):
+                # A line a side chat posted (memory.side_chats.post_note):
+                # the owner's alone, so a shared main chat's turns never
+                # read it; otherwise data about that chat, not something
+                # the Executive said.
+                if getattr(session, "shared_chat", False) or not isinstance(turn.get("content"), str):
+                    continue
+                turn = {**turn, "content": side_chat_tools.note_for_model(turn["content"])}
             prev = messages[-1] if messages else None
             if (
                 prev is not None
@@ -1281,6 +1305,20 @@ class Executive:
         if worked_out:
             user_content_parts.append(
                 {"type": "text", "text": f"<worked_out>\n{worked_out}\n</worked_out>"}
+            )
+        # What First look learned from this person's own mail when they
+        # connected it (briefing.first_look): their own conversation only,
+        # in the user turn.
+        if first_look:
+            user_content_parts.append(
+                {"type": "text", "text": f"<first_look>\n{first_look}\n</first_look>"}
+            )
+        # A person's main chat and its side chats (side_chat_tools): the
+        # open-work board and the summary of older talk change with every
+        # report, so the user turn, never a cached block.
+        if side_work:
+            user_content_parts.append(
+                {"type": "text", "text": f"<side_work>\n{side_work}\n</side_work>"}
             )
 
         # Facts and corrections the principal asked to keep (memory/facts.py).
@@ -1593,6 +1631,8 @@ class Executive:
                 standing_facts=standing_facts,
                 lessons=lessons,
                 worked_out=worked_out,
+                first_look=await asyncio.to_thread(_first_look_block, session),
+                side_work=await asyncio.to_thread(side_chat_tools.side_work_block, session),
             )
 
             _emit_memory_snapshot(
@@ -1772,7 +1812,10 @@ class Executive:
             # A turn that touched their mailbox notes their own words too:
             # notes are theirs alone (memory.history), and own_text is what
             # they typed, never the mail or the draft.
-            schedule_chat_notes(speaker_text or mail_words, session=session, person_id=person_id)
+            schedule_chat_notes(
+                speaker_text or mail_words, session=session, person_id=person_id,
+                added=inbox.taken_texts() if inbox is not None else (),
+            )
 
             # Kept for the conversation review once the chat goes quiet
             # (memory.chat_review): a verified speaker's own words, the reply
@@ -2016,6 +2059,8 @@ class Executive:
             standing_facts=standing_facts,
             lessons=lessons,
             worked_out=worked_out,
+            first_look=await asyncio.to_thread(_first_look_block, session),
+            side_work=await asyncio.to_thread(side_chat_tools.side_work_block, session),
         )
 
         # ----- Phase 1: drafting -----------------------------------------
@@ -2368,7 +2413,10 @@ class Executive:
             # Always in the loop — see stream_chat.
             from openexecutive.memory.history_chat import schedule_chat_notes
 
-            schedule_chat_notes(speaker_text or mail_words, session=session, person_id=person_id)
+            schedule_chat_notes(
+                speaker_text or mail_words, session=session, person_id=person_id,
+                added=inbox.taken_texts() if inbox is not None else (),
+            )
 
             # Conversation review — see stream_chat.
             from openexecutive.memory.chat_review import record_turn
@@ -2566,6 +2614,11 @@ class Executive:
         if not mcp_client and not replaying and search_person(current_session.get()) is not None:
             delegation_tools = [*delegation_tools, *CHAT_SEARCH_TOOLS]
             turn_handlers = {**turn_handlers, **CHAT_SEARCH_TOOL_HANDLERS}
+        # A person's main chat: its side-chat tools join the same way, only
+        # in that chat's own turns (side_chat_tools).
+        if not mcp_client and side_chat_tools.offered(current_session.get()):
+            delegation_tools = [*delegation_tools, *side_chat_tools.SIDE_CHAT_TOOLS]
+            turn_handlers = {**turn_handlers, **side_chat_tools.SIDE_CHAT_TOOL_HANDLERS}
         # The inbox's work turn on a reply card (delegation.card_work):
         # update_reply_card hands back what it did, with Act as me's tools.
         if ghostwrite_offered and reply_card_tools.offered(current_session.get()):
@@ -2618,6 +2671,9 @@ class Executive:
         fanout_hinted = False
         # Shallow copy — the caller owns every dict up to this index.
         caller_message_count = len(current_messages)
+        # The last round paused on a long web search and was sent back as it
+        # is (pause_turn), so the next round continues the same turn.
+        carried_pause = False
         # The end of the text this turn has streamed so far, across rounds:
         # a round's text after an earlier round's (the model's words before a
         # tool call, then its answer) starts a new paragraph, so the two
@@ -2809,6 +2865,19 @@ class Executive:
             # sees it with the turn's other calls.
             claim_calls.extend(web_searches.searched(response_content))
             searches_used += web_searches.searches_run(response_content)
+            # A search the round stopped before its result came back is sent
+            # back only to carry on a paused round (pause_turn); anywhere
+            # else the API refuses the next request over it.
+            if carried_pause:
+                # This round carries on a paused one: one assistant turn
+                # between them, so a search the pause left open and this
+                # round finished pairs up, and one still open goes below.
+                # (A new list: the request just sent keeps what it sent.)
+                response_content = [*current_messages[-1]["content"], *response_content]
+                current_messages = current_messages[:-1]
+                carried_pause = False
+            paused_round = response_content
+            response_content = web_searches.answered(response_content)
 
             if web_search_queries:
                 session_id = getattr(current_session.get(), "session_id", None)
@@ -2894,7 +2963,7 @@ class Executive:
                     run_on = bool(full_text)
                     continue
             if (
-                final_msg.stop_reason == "pause_turn" and response_content and pauses < MAX_PAUSES
+                final_msg.stop_reason == "pause_turn" and paused_round and pauses < MAX_PAUSES
                 and not repeating and not handing_over
             ):
                 # A long web search paused the round (the API's pause_turn):
@@ -2903,13 +2972,19 @@ class Executive:
                 # turn's searches, it is told to write up instead.
                 pauses += 1
                 logger.info("round %d paused by a long web search; carrying on (%d)", iteration, pauses)
-                current_messages.append({"role": "assistant", "content": response_content})
                 if web_search_tool is not None and web_searches.spent(searches_used):
+                    # A note follows, so the round no longer carries on: its
+                    # unfinished search goes.
+                    if response_content:
+                        current_messages.append({"role": "assistant", "content": response_content})
                     current_messages.append(
                         {"role": "user", "content": [{"type": "text", "text": web_searches.SEARCHES_OVER_NOTE}]},
                     )
                     repeating = True
                     write_up_empty = web_searches.SEARCHES_EMPTY_REPLY
+                else:
+                    current_messages.append({"role": "assistant", "content": paused_round})
+                    carried_pause = True
                 run_on = bool(full_text)
                 continue
             if final_msg.stop_reason != "tool_use" and not cut_off:
@@ -3290,6 +3365,8 @@ class Executive:
                     # The step was writing something long, not the call's own
                     # kind of work (which never ran).
                     activity = {**(activity or fallback_activity(iteration=iteration)), "label": CUT_OFF_LABEL}
+                    # The call never ran: it reached no app.
+                    activity.pop("site", None)
             except Exception:
                 logger.warning(
                     "activity_label_failed iteration=%d", iteration, exc_info=True

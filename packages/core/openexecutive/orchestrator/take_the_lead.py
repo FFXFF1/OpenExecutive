@@ -831,6 +831,22 @@ def _rule_targets(tool: str, tool_input: dict[str, Any]) -> tuple[list[str], lis
     company meets a meeting with them too. Someone the People list doesn't
     have counts as someone new."""
     addresses, names = _targets(tool, tool_input)
+    into = tool_input.get("merge_into_person_id") if tool == "archive_person" else None
+    if into is not None and into != "":
+        # A merge gives the other person the entry's addresses: a rule
+        # naming them sees it too.
+        from openexecutive.people import store
+
+        try:
+            other = store.get_person(int(into))
+        except (TypeError, ValueError):
+            other = None
+        if other is None:
+            addresses.append(f"unknown-person:{into}")
+        else:
+            addresses.extend(a for a in [other.email, *other.email_aliases] if a)
+            if other.full_name:
+                names.append(other.full_name)
     if tool not in _BOOK_TOOLS:
         return addresses, names
     raw = tool_input.get("attendee_person_ids")
@@ -2021,7 +2037,7 @@ def learned_note(*, db_path: Path | None = None) -> str:
 # --------------------------------------------------------------------------- #
 
 _TOOL_LABELS: dict[str, str] = {
-    "archive_person": "Remove someone from the team",
+    "archive_person": "Delete someone from People",
     "assign_open_loop": "Assign something to someone",
     "cancel_calendar_event": "Cancel a meeting",
     "create_calendar_event": "Book a meeting",
@@ -2150,6 +2166,21 @@ def summarize(tool: str, tool_input: dict[str, Any], *, mcp: bool = False, quote
             person = get_person(int(tool_input.get("person_id")))  # type: ignore[arg-type]
             if person is not None:
                 label = f"Message {person.full_name or person.email}"
+        except Exception:
+            pass
+    elif tool == "archive_person":
+        # Who comes off People, and for a merge who gets their addresses.
+        try:
+            from openexecutive.people.store import get_person
+
+            gone = get_person(int(tool_input.get("person_id")))  # type: ignore[arg-type]
+            into = tool_input.get("merge_into_person_id")
+            kept = get_person(int(into)) if into is not None and into != "" else None
+            if gone is not None and into not in (None, ""):
+                who = (kept.full_name or kept.email) if kept is not None else f"person #{into}"
+                label = f"Merge {gone.full_name or gone.email} into {who}"
+            elif gone is not None:
+                label = f"Delete {gone.full_name or gone.email} from People"
         except Exception:
             pass
     elif tool == "send_text":
@@ -2346,7 +2377,8 @@ def device_status(tool: str, text: str) -> tuple[str | None, int | None]:
     raw = parsed.get("send_id")
     send_id = raw if isinstance(raw, int) and not isinstance(raw, bool) else None
     state = parsed.get("status")
-    if state == "on_its_way":
+    # Booked for later: on its way until it goes.
+    if state in ("on_its_way", "booked"):
         return SENDING, send_id
     if state == "unsure":
         return UNSURE, send_id
@@ -2531,6 +2563,16 @@ def done_lately_block(session: Any, *, now: datetime | None = None, db_path: Pat
             for i, card in (get_decision_instances(held, db_path=db_path) if held else {}).items()
         }
         zone = get_user_timezone()
+        # A text booked for later is on its way only once its time comes.
+        sending = [s.id for s in steps if s.status == SENDING]
+        booked: dict[int, datetime] = {}
+        if sending:
+            from openexecutive.delegation import texts
+
+            try:
+                booked = texts.booked_for(sending, db_path=db_path)
+            except Exception:
+                logger.warning("take_the_lead: couldn't look up booked texts", exc_info=True)
         lines = []
         for step in steps:
             try:
@@ -2554,6 +2596,9 @@ def done_lately_block(session: Any, *, now: datetime | None = None, db_path: Pat
                 )
                 card = f" (card {step.decision_id})" if step.decision_id else ""
                 state = f"waiting on {whose} OK{card}"
+            elif step.status == SENDING and step.id in booked:
+                due = booked[step.id].astimezone(zone).strftime("%a %d %b %H:%M")
+                state = f"booked for {due} from their phone, not sent yet"
             elif step.status == SENDING:
                 state = "on its way from their phone"
             elif step.status == UNSURE:
@@ -2797,7 +2842,10 @@ def where(tool: str, tool_input: dict[str, Any]) -> str:
     Never raises."""
     try:
         if tool == "send_text":
-            return "A text from your phone"
+            from openexecutive.orchestrator.text_tools import when_words
+
+            when = when_words(tool_input)
+            return f"A text from your phone, {when}" if when else "A text from your phone"
         if tool in _DM_CHANNEL:
             return f"On {_CHANNEL_NAMES[_DM_CHANNEL[tool]]}"
         if tool in _BROADCAST_TOOLS:

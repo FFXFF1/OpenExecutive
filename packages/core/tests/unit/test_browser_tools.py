@@ -239,7 +239,7 @@ async def test_on_an_email_or_chat_site_a_click_waits_on_the_card_below_hands_of
         ),
     )
     inbox = "https://mail.google.com/mail/u/0/#inbox"
-    token = current_session.set(_session())
+    token = current_session.set(_session(session_id="chat-1"))
     try:
         await browser_relay.next_step(7, wait=0)
         run = asyncio.create_task(browser_tools._handler("browser_click")({"ref": 4, "_at": "https://evil.example/"}))
@@ -248,9 +248,9 @@ async def test_on_an_email_or_chat_site_a_click_waits_on_the_card_below_hands_of
         )
         # The extension is told it may not send, and nothing the model wrote
         # picks the page the card is for.
-        assert step["args"] == {"ref": 4, "send_ok": False, "window": "side"}
+        assert step["args"] == {"ref": 4, "send_ok": False, "window": "side", "chat": "chat-1"}
         assert json.loads(await run) == {"status": "waiting_for_approval"}
-        assert held == [("browser_click", {"ref": 4, "_at": inbox, "_element": 'button "Send"', "_side": True}, levels.SEND_SITE)]
+        assert held == [("browser_click", {"ref": 4, "_at": inbox, "_element": 'button "Send"', "_side": True, "_chat": "chat-1"}, levels.SEND_SITE)]
     finally:
         current_session.reset(token)
 
@@ -279,12 +279,17 @@ async def test_an_approved_click_runs_in_the_askers_browser_on_that_page() -> No
         await browser_relay.next_step(7, wait=0)
         with levels.approved(7):
             run = asyncio.create_task(
-                browser_tools._handler("browser_click")({"ref": 4, "_at": inbox, "_element": 'button "Send"'}),
+                browser_tools._handler("browser_click")(
+                    {"ref": 4, "_at": inbox, "_element": 'button "Send"', "_chat": "chat-1"},
+                ),
             )
             step = await _extension(7, {"ok": True})
             assert json.loads(await run) == {"done": True}
         # Only on that page, and only on the element the card named.
-        assert step["args"] == {"ref": 4, "send_ok": True, "at": inbox, "element": 'button "Send"'}
+        # In the chat it was held in, so a tab picked there is still found.
+        assert step["args"] == {
+            "ref": 4, "send_ok": True, "at": inbox, "element": 'button "Send"', "chat": "chat-1",
+        }
         # Outside an approved step there is no one to send it to.
         out = json.loads(await browser_tools._handler("browser_click")({"ref": 4}))
         assert "isn't connected" in out["error"]
@@ -810,7 +815,9 @@ async def test_an_ask_from_away_works_in_the_extensions_own_window_and_brings_a_
         await browser_relay.next_step(7, wait=0)
         run = asyncio.create_task(browser_tools._handler("browser_look")({}))
         step = await _extension(7, {"ok": True, "url": "https://example.com/", "title": "Example"})
-        assert step["args"] == {"window": "own", "shot": True}
+        # The chat goes with it: a tab picked in another window is for its steps only.
+        assert step["args"] == {"window": "own", "shot": True, "chat": step["args"]["chat"]}
+        assert step["args"]["chat"]
         await run
         run = asyncio.create_task(browser_tools._handler("browser_click")({"ref": 3}))
         step = await _extension(7, {"ok": True})
@@ -1022,3 +1029,105 @@ def test_a_step_that_ran_tells_the_timeline_its_site() -> None:
         return [e async for e in feed.until(done)]
 
     assert asyncio.run(go()) == [{"type": "step_site", "site": "papajohns.com"}]
+
+
+async def test_a_look_can_keep_its_screenshot_as_a_file_to_attach(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    import base64
+
+    from openexecutive.orchestrator import conversation_files, tool_images
+
+    monkeypatch.setattr(conversation_files, "root", lambda: tmp_path / "conversation_files")
+    tool_images._reset_for_tests()
+    token = current_session.set(_session(session_id="chat-shots"))
+    try:
+        await browser_relay.next_step(7, wait=0)
+        run = asyncio.create_task(browser_tools._handler("browser_look")({"save_as": "Meetings page / beta!"}))
+        shot = {"media_type": "image/jpeg", "data": _JPEG, "width": 1280, "height": 720}
+        step = await _extension(7, {"ok": True, "url": "https://oe.example/meetings", "screenshot": shot})
+        raw = await run
+    finally:
+        current_session.reset(token)
+    # The name isn't sent to the browser: only the look is.
+    assert "save_as" not in step["args"]
+    text, image = tool_images.take(raw)
+    saved = json.loads(text)["screenshot_saved"]
+    assert saved["handle"] == "file:Meetings page beta.jpg"
+    # The model still sees the picture, and the file is the picture itself,
+    # found by its handle in this conversation only.
+    assert image is not None and image["data"] == _JPEG
+    assert conversation_files.get("chat-shots", "Meetings page beta.jpg") == base64.b64decode(_JPEG)
+    assert conversation_files.get("another-chat", "Meetings page beta.jpg") is None
+
+
+async def test_a_look_with_no_screenshot_says_none_was_saved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from openexecutive.orchestrator import conversation_files
+
+    monkeypatch.setattr(conversation_files, "root", lambda: tmp_path / "conversation_files")
+    token = current_session.set(_session(session_id="chat-shots"))
+    try:
+        await browser_relay.next_step(7, wait=0)
+        run = asyncio.create_task(browser_tools._handler("browser_look")({"save_as": "calls"}))
+        await _extension(7, {"ok": True, "url": "https://oe.example/calls"})
+        out = json.loads(await run)
+    finally:
+        current_session.reset(token)
+    assert "screenshot_saved" not in out and "look again" in out["screenshot_not_saved"]
+    assert conversation_files.names("chat-shots") == []
+
+
+def test_a_saved_screenshots_name_is_short_and_plain() -> None:
+    assert browser_tools._save_as({}) is None
+    assert browser_tools._save_as({"save_as": "  "}) is None
+    assert browser_tools._save_as({"save_as": "texts.png"}) == "texts.jpg"
+    assert browser_tools._save_as({"save_as": "../../etc/passwd"}) == "etc passwd.jpg"
+    assert browser_tools._save_as({"save_as": "///"}) == "screenshot.jpg"
+    assert len(browser_tools._save_as({"save_as": "x" * 500}) or "") == 64
+
+
+async def test_each_saved_screenshot_is_its_own_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from openexecutive.orchestrator import conversation_files, tool_images
+
+    monkeypatch.setattr(conversation_files, "root", lambda: tmp_path / "conversation_files")
+    conversation_files.keep("chat-shots", {"page.jpg": b"their upload"})
+    token = current_session.set(_session(session_id="chat-shots"))
+    handles = []
+    try:
+        for _ in range(2):
+            tool_images._reset_for_tests()
+            await browser_relay.next_step(7, wait=0)
+            run = asyncio.create_task(browser_tools._handler("browser_look")({"save_as": "page"}))
+            shot = {"media_type": "image/jpeg", "data": _JPEG, "width": 9, "height": 9}
+            await _extension(7, {"ok": True, "url": "https://oe.example/", "screenshot": shot})
+            handles.append(json.loads(tool_images.take(await run)[0])["screenshot_saved"]["handle"])
+    finally:
+        current_session.reset(token)
+    # Nothing is put over the person's own file or an earlier screenshot.
+    assert handles == ["file:page (2).jpg", "file:page (3).jpg"]
+    assert conversation_files.get("chat-shots", "page.jpg") == b"their upload"
+
+
+async def test_a_chat_lists_and_picks_tabs_in_every_window() -> None:
+    # A page it opened earlier is found after the person moved to another
+    # window: the list and the pick reach every window from a chat.
+    token = current_session.set(_session())
+    try:
+        await browser_relay.next_step(7, wait=0)
+        run = asyncio.create_task(browser_tools._handler("browser_tabs")({}))
+        step = await _extension(7, {"ok": True, "tabs": [{"id": 21, "window": "yours", "opened_by_executive": True}]})
+        assert step["action"] == "tabs" and step["args"] == {"window": "side", "every_window": True}
+        assert json.loads(await run)["tabs"][0]["id"] == 21
+        run = asyncio.create_task(browser_tools._handler("browser_switch_tab")({"tab_id": 21}))
+        step = await _extension(7, {"ok": True, "done": True})
+        assert step["args"] == {"tab_id": 21, "window": "side", "every_window": True}
+        await run
+        # Other steps keep to the window they work in.
+        run = asyncio.create_task(browser_tools._handler("browser_look")({}))
+        step = await _extension(7, {"ok": True, "url": "https://example.com/"})
+        assert "every_window" not in step["args"]
+        await run
+    finally:
+        current_session.reset(token)

@@ -549,6 +549,10 @@ def one_card(alert: Alert, viewer: Any = None) -> ProposalItem:
             if person is not None:
                 names[pid] = person.full_name
     attach_views([item], names, talk=card_talks([alert], viewer), viewer_id=getattr(viewer, "person_id", None))
+    from openexecutive.briefing.card_view import for_reader
+    from openexecutive.people.you import names_for
+
+    for_reader([item], names_for(getattr(viewer, "person_id", None)))
     return item
 
 
@@ -812,6 +816,16 @@ class FirstWeekCardModel(BaseModel):
     brief_tomorrow: bool = False
 
 
+class FirstLookCardModel(BaseModel):
+    """Home's First look card (``briefing.first_look.card_for``): still
+    reading the caller's newly connected mail, or what it learned."""
+
+    reading: bool = False
+    lines: list[str] = Field(default_factory=list)
+    more: list[str] = Field(default_factory=list)
+    finished_at: str | None = None
+
+
 class HeldBackItem(BaseModel):
     """Lines grounding left out of one of the principal's briefs (the
     "Left out of your brief" block on Home, which the brief's note names)."""
@@ -930,14 +944,16 @@ class DoneRow(BaseModel):
 class WatchingItem(BaseModel):
     """One line of Home's Following up: something the Executive is keeping
     an eye on and when it acts on it next. ``key`` is ``action:<id>`` (a
-    follow-up or nudge it will send) or ``job:<id>`` (a standing job);
+    follow-up or nudge it will send), ``booked:<booking>`` (a text or call
+    the reader booked to go later, ``orchestrator.booked``) or ``job:<id>``
+    (a standing job);
     ``POST /today/watching/stop`` ends that one thing. ``detail`` says what
     it does next, to the reader ("I'll follow up with Priya Nair", "I'll
     tell you"), ``at`` when (ISO), which
     the page writes as "tomorrow at 9:00 AM"."""
 
     key: str
-    kind: Literal["follow_up", "standing_job"]
+    kind: Literal["follow_up", "booked", "standing_job"]
     title: str
     detail: str = ""
     at: str | None = None
@@ -1045,6 +1061,8 @@ class TodayResponse(BaseModel):
     # Home shows the first-week card instead of calling the day quiet.
     first_week: bool = False
     first_week_card: FirstWeekCardModel | None = None
+    # What First look learned from the caller's own mail (theirs only).
+    first_look: FirstLookCardModel | None = None
     # Following up (``_watching``): what it is keeping an eye on for the
     # reader, with when it acts next. The owner sees the company's; anyone
     # else only what they asked it to do.
@@ -3099,6 +3117,7 @@ async def get_today(request: Request, background_tasks: BackgroundTasks) -> Toda
         viewer=viewer_for_person(caller),
     )
     response.caller_person_id = caller
+    response.first_look = await asyncio.to_thread(_first_look_card, caller)
     if stale:
         background_tasks.add_task(_regen_stale_insights, stale)
     _attach_narrative(
@@ -3123,6 +3142,12 @@ async def get_today(request: Request, background_tasks: BackgroundTasks) -> Toda
     response.watching = _watching(request, caller)
     response.to_act_on = await asyncio.to_thread(_to_act_on, response, caller)
     response.tidied_today, response.tidied_week = await asyncio.to_thread(_tidied_counts, caller, principal)
+    # Cards that name the reader say "you" to them: last, so the header was
+    # worked out (and cached) from the cards as written.
+    from openexecutive.briefing.card_view import for_reader
+    from openexecutive.people.you import names_for
+
+    for_reader(response.proposals, await asyncio.to_thread(names_for, caller))
     return response
 
 
@@ -3283,7 +3308,16 @@ def _done_for_you(request: Request, caller: int | None, now: datetime) -> list[D
         ))
     rows.sort(key=lambda r: _parse_aware(r.at) or datetime.min.replace(tzinfo=UTC), reverse=True)
     rows.sort(key=lambda r: 0 if r.status == "working" else 1)
-    return rows[:_DONE_MAX]
+    rows = rows[:_DONE_MAX]
+    # A row that names the reader says "you" ("Calling you", not "Calling
+    # Rufus" to Rufus).
+    from openexecutive.people import you
+
+    names = you.names_for(caller)
+    for row in rows if names else ():
+        row.title = you.title_to_reader(row.title, names)
+        row.detail = you.to_reader(row.detail, names)
+    return rows
 
 
 def _executive_name() -> str:
@@ -3514,7 +3548,7 @@ def _watching(request: Request, caller: int | None, *, limit: int = _WATCHING_MA
             ))
     except Exception:
         logger.warning("today: reading follow-ups for Following up failed", exc_info=True)
-    items = items[:limit]
+    items = sorted(items + _booked_lines(caller), key=lambda i: i.at or "")[:limit]
     if principal:
         try:
             if take_the_lead.executive_on():
@@ -3530,6 +3564,30 @@ def _watching(request: Request, caller: int | None, *, limit: int = _WATCHING_MA
         except Exception:
             logger.warning("today: reading standing jobs for Following up failed", exc_info=True)
     return items[: limit + take_the_lead.JOBS_MAX]
+
+
+def _booked_lines(caller: int | None) -> list[WatchingItem]:
+    """The texts and calls the reader booked to go later, each with when it
+    goes (``orchestrator.booked``): theirs alone. Never raises."""
+    from openexecutive.orchestrator import booked
+    from openexecutive.people import you
+
+    if caller is None:
+        return []
+    try:
+        found = booked.mine(caller)
+        names = you.names_for(caller)
+    except Exception:
+        logger.warning("today: reading booked texts and calls failed", exc_info=True)
+        return []
+    return [
+        WatchingItem(
+            # "Call Quinton, your son" for the reader who booked it.
+            key=f"booked:{b.booking}", kind="booked", title=_cut_at_word(you.title_to_reader(b.doing(), names), 200),
+            detail="Booked for", at=b.at or None,
+        )
+        for b in found
+    ]
 
 
 def _cut_at_word(text: str, limit: int) -> str:
@@ -3728,11 +3786,21 @@ async def stop_watching(body: StopWatchingRequest, request: Request) -> dict[str
     from openexecutive.orchestrator import take_the_lead
 
     kind, _, raw = body.key.partition(":")
+    caller = _resolve_caller_person_id(request)
+    if kind == "booked":
+        # The reader's own booked text or call: it never goes.
+        from openexecutive.orchestrator import booked
+
+        cancelled = await booked.cancel(caller, raw) if caller is not None else None
+        if cancelled is None:
+            raise HTTPException(status_code=404, detail="That isn't there any more.")
+        audit_log("scheduled_action_cancelled", f"Stopped from Following up: {cancelled.booking}", actor="user",
+                  details={"booking": cancelled.booking, "via": "watching_next"})
+        return {"stopped": True}
     try:
         item_id = int(raw)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="That isn't there any more.") from exc
-    caller = _resolve_caller_person_id(request)
     owner = _caller_is_principal_or_unclaimed(request)
     if kind == "job":
         # The owner's alone, the same check as DELETE /take-the-lead/jobs.
@@ -3783,6 +3851,46 @@ async def dismiss_right_now_row(body: DismissRowRequest, request: Request) -> di
     if not _is_principal(_resolve_caller_person_id(request)):
         return {"dismissed": False}
     return {"dismissed": right_now_list.dismiss(body.key)}
+
+
+@router.get("/today/first-look", tags=["today"])
+async def get_first_look(request: Request) -> FirstLookCardModel | None:
+    """What First look kept for the caller, whether or not its Home card was
+    dismissed (Memory lists it with Forget this). Null when nothing is kept.
+    Only ever the caller's own."""
+    from dataclasses import asdict
+
+    from openexecutive.api.routes.chat import _resolve_caller_person_id
+    from openexecutive.briefing import first_look
+
+    kept = await asyncio.to_thread(first_look.learned_for, _resolve_caller_person_id(request))
+    return FirstLookCardModel.model_validate(asdict(kept)) if kept else None
+
+
+@router.post("/today/first-look/dismiss", tags=["today"])
+async def dismiss_first_look(request: Request) -> dict[str, bool]:
+    """Got it on the caller's own First look card: it leaves Home, and what
+    was learned stays."""
+    from openexecutive.api.routes.chat import _resolve_caller_person_id
+    from openexecutive.briefing import first_look
+
+    caller = _resolve_caller_person_id(request)
+    if caller is None:
+        return {"dismissed": False}
+    return {"dismissed": await asyncio.to_thread(first_look.dismiss, caller)}
+
+
+@router.post("/today/first-look/forget", tags=["today"])
+async def forget_first_look(request: Request) -> dict[str, bool]:
+    """Forget this on the caller's own First look card: the lines it learned
+    are dropped, and the card leaves Home."""
+    from openexecutive.api.routes.chat import _resolve_caller_person_id
+    from openexecutive.briefing import first_look
+
+    caller = _resolve_caller_person_id(request)
+    if caller is None:
+        return {"forgotten": False}
+    return {"forgotten": await asyncio.to_thread(first_look.forget, caller)}
 
 
 @router.post("/today/seen", tags=["today"])
@@ -3895,6 +4003,16 @@ def _calendar_next(now: datetime) -> list[CalendarNextItem]:
     return items[:_CALENDAR_NEXT_MAX]
 
 
+def _first_look_card(caller: int | None) -> FirstLookCardModel | None:
+    """The caller's own First look card, or None. Never raises."""
+    from dataclasses import asdict
+
+    from openexecutive.briefing.first_look import card_for
+
+    card = card_for(caller)
+    return FirstLookCardModel.model_validate(asdict(card)) if card else None
+
+
 def _first_week_card() -> FirstWeekCardModel | None:
     from dataclasses import asdict
 
@@ -3956,10 +4074,24 @@ def get_today_activity(
         reader = None
     built = _build_activity(limit, viewer=reader)
     mine = [*_sent_as_caller(request), *_contacts_kept_for_caller(request)]
-    if not mine:
-        return built
-    merged = sorted([*built.items, *mine], key=lambda i: i.at, reverse=True)
-    return ActivityResponse(items=merged[:limit])
+    if mine:
+        merged = sorted([*built.items, *mine], key=lambda i: i.at, reverse=True)
+        built = ActivityResponse(items=merged[:limit])
+    _to_reader(built.items, reader)
+    return built
+
+
+def _to_reader(items: list[ActivityItem], reader: int | None) -> None:
+    """Rows that name the reader say "you" to them (``people.you``)."""
+    from openexecutive.people import you
+
+    names = you.names_for(reader)
+    if not names:
+        return
+    for item in items:
+        item.summary = you.title_to_reader(item.summary, names)
+        if item.detail:
+            item.detail = you.to_reader(item.detail, names)
 
 
 @router.get("/today/done", response_model=list[DoneRow], tags=["today"])
@@ -4267,4 +4399,9 @@ def get_morning_brief(request: Request, response: Response) -> TodayResponse:
     _attach_narrative(
         payload, caller_person_id=payload.caller_person_id, background_tasks=None
     )
+    # As GET /today: a card that names the reader says "you", last.
+    from openexecutive.briefing.card_view import for_reader
+    from openexecutive.people.you import names_for
+
+    for_reader(payload.proposals, names_for(caller))
     return payload

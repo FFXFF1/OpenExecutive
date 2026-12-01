@@ -1021,3 +1021,20 @@ def test_the_inbox_work_turn_never_readdresses_a_card(
     session.reply_card_work = 81
     result = _run(session, {"intent": "Yes.", "thread_id": "t1", "to": ["ap@else.example"]})
     assert "on_card" not in result and calls == []
+
+
+def test_a_draft_says_who_the_recipient_is_to_the_principal_on_their_turn_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openexecutive.orchestrator import delegation_tools
+
+    jane = SimpleNamespace(full_name="Jane Doe", kind="contact", role="Designer", company="Disney", relationship="Wife")
+    roster = {"jane@home.example": jane}
+    monkeypatch.setattr(delegation_tools, "_principals_turn", lambda: True)
+    assert delegation_tools._recipient("jane@home.example", roster).relation == (
+        "their wife; one of their contacts, Designer at Disney"
+    )
+    monkeypatch.setattr(delegation_tools, "_principals_turn", lambda: False)
+    assert delegation_tools._recipient("jane@home.example", roster).relation == (
+        "one of their contacts, Designer at Disney"
+    )

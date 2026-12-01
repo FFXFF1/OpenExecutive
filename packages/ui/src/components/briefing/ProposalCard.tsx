@@ -338,6 +338,11 @@ export default function ProposalCard({
           }}
           disabled={busy}
           onPick={settled ? undefined : (o) => void pick(o)}
+          onSkip={
+            sideDismiss?.onSelect && !settled && showActions
+              ? { label: sideDismiss.label, onSelect: sideDismiss.onSelect }
+              : undefined
+          }
           onSaid={(r) => {
             setSaid({ card: r.card, from: loaded });
             if (r.closed_alert_ids?.length) onClosed?.(r.closed_alert_ids);

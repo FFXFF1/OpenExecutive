@@ -57,7 +57,7 @@ export default function ExecutiveSettingsPage() {
       <p className="text-[15px] text-fg-muted">
         Approvals, what it does as you and as itself, In training and your rules are under{" "}
         <Link href="/delegate" className="font-medium text-accent underline-offset-2 hover:underline">
-          Delegate
+          Handled
         </Link>
         .
       </p>

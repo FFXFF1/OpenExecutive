@@ -22,6 +22,7 @@ import {
 import HeldCardTop from "./HeldCardTop";
 import { parseOffers, useNextTimeRule } from "./NextTimeRule";
 import StepTalk from "./StepTalk";
+import SwipeToSkip from "./SwipeToSkip";
 
 // The tag such a card carries (department_gate.DECISION_CLASS).
 export const HELD_ACTION_TAG = "decision_class:department_action";
@@ -40,6 +41,8 @@ export default function HeldActionCard({
   const [held, setHeld] = useState<HeldActionPayload | null>(null);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
+  // Something on the card is running, so a swipe can't skip it meanwhile.
+  const [stepBusy, setStepBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nextTime = useNextTimeRule(parseOffers(held?.offers), onResolved, editing || Object.keys(held?.said ?? {}).length > 0);
 
@@ -75,11 +78,15 @@ export default function HeldActionCard({
   const seen = { ...Object.fromEntries((held?.fields ?? []).map((f) => [f.field, f.value])), ...said };
 
   return (
-    <div
+    <SwipeToSkip
       id={`alert-${proposal.alert_id}`}
       className={`rounded-2xl border bg-surface-elevated p-4 sm:p-5 ${
         emphasized ? "border-accent/60 ring-1 ring-accent/25 shadow-sm" : "border-line"
       }`}
+      title={proposal.headline}
+      enabled={!busy && !editing && !stepBusy && held != null}
+      onSkip={(o) => rejectDecision(decisionId, "", o)}
+      onResolved={nextTime.resolved}
     >
       <HeldCardTop
         top={heldCardTop(proposal.view?.top) ?? held?.top ?? null}
@@ -145,11 +152,12 @@ export default function HeldActionCard({
         }}
         onResolved={nextTime.resolved}
         onSkip={() => rejectDecision(decisionId)}
+        onBusy={setStepBusy}
       />
       {nextTime.done}
       </>
       )}
       {error && <p className="mt-2 text-sm text-red-500">{error}</p>}
-    </div>
+    </SwipeToSkip>
   );
 }

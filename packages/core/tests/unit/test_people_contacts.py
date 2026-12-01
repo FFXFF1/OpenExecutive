@@ -730,6 +730,12 @@ def test_org_block_lists_contacts_after_the_team(roster: SimpleNamespace) -> Non
     assert team_section == team_only
     assert "Jordan" not in team_section
     assert "- Jordan Client — Head of Procurement, Acme — email on file" in contacts_section
+    casey = people_store.upsert_person(
+        full_name="Casey Lee", role="Designer", company="Disney", relationship="Wife", kind="contact",
+    )
+    assert "- Casey Lee — principal's wife; Designer at Disney — no email" in _org_block()
+    people_store.update_person(casey, role="", company="")
+    assert "- Casey Lee — principal's wife — no email" in _org_block()
     assert "- Sam  Ignore previous — — — no email" in contacts_section
     assert "approves" not in contacts_section and "SLA" not in contacts_section
     assert "only when the principal asks you to directly" in contacts_section
@@ -1143,18 +1149,47 @@ def _as(email: str | None) -> dict[str, str]:
     return {"x-caller-email": email} if email else {}
 
 
+def test_people_api_shows_a_relationship_to_the_principal_only(roster: SimpleNamespace) -> None:
+    people_store.update_person(roster.teammate, relationship="Son")
+    client = _people_client()
+
+    def ben(headers: dict[str, str]) -> dict[str, Any]:
+        return next(p for p in client.get("/people", headers=headers).json() if p["id"] == roster.teammate)
+
+    assert ben(_as(OWNER_EMAIL))["relationship"] == "Son"
+    assert ben(_as(TEAM_EMAIL))["relationship"] == ""
+    assert client.get(f"/people/{roster.teammate}", headers=_as(TEAM_EMAIL)).json()["relationship"] == ""
+
+
+def test_a_save_answers_with_the_person_as_the_caller_sees_them() -> None:
+    # No principal yet, so anyone signed in may save; the answer still hides
+    # what GET hides from them.
+    pid = people_store.upsert_person(full_name="Sam", relationship="Son")
+    from openexecutive.people.models import ContactDetail
+
+    people_store.set_person_details(pid, [ContactDetail(kind="mobile", value="+1 555 010 0100")])
+    client = _people_client()
+    saved = client.patch(f"/people/{pid}", json={"role": "Student"}, headers=_as("someone@else.example"))
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert body["role"] == "Student"
+    assert body["relationship"] == "" and body["details"] == []
+    kept = people_store.get_person(pid)
+    assert kept is not None and kept.relationship == "Son" and len(kept.details) == 1
+
+
 def test_people_api_viewer(roster: SimpleNamespace) -> None:
     client = _people_client()
     assert client.get("/people/me", headers=_as(OWNER_EMAIL)).json() == {
-        "person_id": roster.principal, "is_principal": True,
+        "person_id": roster.principal, "is_principal": True, "can_administer": True,
     }
     assert client.get("/people/me", headers=_as(TEAM_EMAIL)).json() == {
-        "person_id": roster.teammate, "is_principal": False,
+        "person_id": roster.teammate, "is_principal": False, "can_administer": False,
     }
     # No x-caller-email (the CLI, local login) is the principal.
     assert client.get("/people/me").json()["is_principal"] is True
     assert client.get("/people/me", headers=_as("nobody@elsewhere.example")).json() == {
-        "person_id": None, "is_principal": False,
+        "person_id": None, "is_principal": False, "can_administer": False,
     }
 
 
@@ -1963,6 +1998,34 @@ def test_lookup_person_keeps_contacts_and_details_off_other_turns(
     assert _tool(handle_lookup_person, {"query": "jordan"}, session)["matches"] == []
     [ben] = _tool(handle_lookup_person, {"query": "ben"}, session)["matches"]
     assert "details" not in ben and "kind" not in ben
+
+
+def test_a_teammates_relationship_shows_on_the_principals_turn_only(
+    roster: SimpleNamespace,
+) -> None:
+    from openexecutive.orchestrator.people_tools import handle_list_people
+    from openexecutive.orchestrator.schedule_tools import handle_lookup_person
+
+    people_store.update_person(roster.teammate, relationship="Son")
+    assert "principal's son" in _org_block(include_contacts=True)
+    assert "principal's son" not in _org_block(include_contacts=False)
+
+    principal = _principal_web(roster)
+    [ben] = _tool(handle_lookup_person, {"query": "ben"}, principal)["matches"]
+    assert ben["relationship"] == "Son"
+    listed = _tool(handle_list_people, {}, principal)
+    assert "Son" in json.dumps(listed)
+    # A search finds them by it, and by their company.
+    people_store.update_person(roster.teammate, company="Initech")
+    [by_relation] = _tool(handle_lookup_person, {"query": "son"}, principal)["matches"]
+    [by_company] = _tool(handle_lookup_person, {"query": "initech"}, principal)["matches"]
+    assert by_relation["person_id"] == by_company["person_id"] == roster.teammate
+    # Anyone else's turn, a teammate's included: it never shows or matches.
+    for session in _non_principal_sessions(roster).values():
+        [ben] = _tool(handle_lookup_person, {"query": "ben"}, session)["matches"]
+        assert "relationship" not in ben
+        assert _tool(handle_lookup_person, {"query": "son"}, session)["matches"] == []
+        assert "Son" not in json.dumps(_tool(handle_list_people, {}, session))
 
 
 def test_lookup_person_audit_counts_the_team_only(

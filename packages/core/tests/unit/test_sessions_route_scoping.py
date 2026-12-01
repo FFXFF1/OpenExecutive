@@ -199,3 +199,27 @@ def test_a_teammates_own_chat_is_theirs_alone(client: TestClient) -> None:
         client.get("/sessions/no-such-chat", headers=alex).json()
     )
     assert client.delete("/sessions/sabin-web", headers=alex).status_code == 404
+
+
+def test_a_replys_steps_say_you_to_the_person_they_name(client: TestClient) -> None:
+    """Steps are saved with names and turned for each reader: the person a
+    step names reads "you", anyone else in the chat reads their name."""
+    import json
+
+    people_store.upsert_person(full_name="Alex", is_principal=True, email="alex@example.com")
+    sabin_id = people_store.upsert_person(full_name="Sabin", email="sabin@example.com")
+    sid = "slack:thread:C123:1700000000.009"  # a channel thread Alex may read too
+    session_store.create_session(sid, "chat", "2024-01-01T00:00:00", caller_person_id=sabin_id)
+    steps = {"task": "", "seconds": 3, "done": True, "steps": [
+        {"label": "Called Sabin", "kind": "do", "at": 1, "state": "done"},
+    ]}
+    session_store.save_message(sid, "assistant", "Done.", steps=json.dumps(steps))
+
+    def label(email: str) -> str:
+        msgs = client.get(f"/sessions/{sid}/messages", headers={"x-caller-email": email}).json()
+        return str(msgs[-1]["steps"]["steps"][0]["label"])
+
+    assert label("sabin@example.com") == "Called you"
+    assert label("alex@example.com") == "Called Sabin"
+    # Stored as written.
+    assert session_store.load_messages(sid)[-1]["steps"]["steps"][0]["label"] == "Called Sabin"

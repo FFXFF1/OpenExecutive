@@ -118,6 +118,7 @@ def test_the_same_card_twice_is_one_card(roster: SimpleNamespace) -> None:
     ({"kind": "message", "person_id": None, "text": "hi"}, "roster"),
     ({"kind": "add_contact", "full_name": "Ben", "email": TEAM}, "already on the roster"),
     ({"kind": "add_contact", "full_name": "Sam", "email": "not-an-email"}, "valid `email`"),
+    ({"kind": "add_contact", "full_name": "q117", "email": "q117@home.example"}, "not their name"),
     ({"kind": "invite", "title": "x", "attendee_person_ids": [], "start": "2026-01-01T09:00",
       "end": "2026-01-01T10:00"}, "passed"),
     ({"kind": "wire_money"}, "`kind`"),

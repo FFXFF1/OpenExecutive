@@ -318,6 +318,8 @@ def test_cadence_in_words() -> None:
     assert take_on.cadence_words("nonsense") == "on a schedule"
     assert take_on.cadence_words("weekly@mon@13:00").startswith("every ")
     assert take_on.cadence_words("daily@09:30").startswith("every day at ")
+    assert take_on.cadence_words("every@1h") == "every hour"
+    assert take_on.cadence_words("every@15m") == "every 15 minutes"
 
 
 # --------------------------------------------------------------------------- #
@@ -648,11 +650,16 @@ def test_do_it_runs_one_turn_as_the_caller_and_reads_what_it_did(
     r = client.post(f"/take-on/{o.key}/do")
     assert r.status_code == 202 and r.json()["status"] == "working"
     assert "Do exactly this one step" in seen["message"] and "To: dana@client.example" in seen["message"]
+    # The chat is called by the step, not by the go-ahead it is sent with.
+    assert seen["title"] == "Send Dana the signed proposal"
     assert client.post(f"/take-on/{o.key}/do").status_code == 409
 
     monkeypatch.setattr(session_store, "load_messages", lambda _s: [
         {"role": "assistant", "content": "I sent Dana the proposal.",
          "actions": [{"summary": "Emailed Dana", "link": "/sent/1"}]},
+        # A step that didn't happen (a text that didn't go) isn't done.
+        {"role": "assistant", "content": "The text to Dana didn't go.",
+         "actions": [{"summary": "Text to Dana didn't go", "link": "/texts", "failed": True}]},
     ])
     monkeypatch.setattr(decision_ledger, "cards_for_session", lambda _s: {})
     seen["on_finished"](True)
@@ -696,6 +703,164 @@ def test_a_run_that_only_asks_back_keeps_the_offer_with_the_question(
     assert taken == []
     # They can start it again, or hide it.
     assert client.post(f"/take-on/{o.key}/do").status_code == 202
+
+
+def test_an_asked_back_step_settles_once_its_chat_says_how_it_went(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run that said it started something that reports later (a call
+    placed) reads as asked back. Once its chat says how it went, the step is
+    done and leaves the list, so it never offers to do it again; a new
+    question there keeps it waiting."""
+    from openexecutive.api.routes import chat as chat_route
+    from openexecutive.api.routes import take_on as route
+    from openexecutive.memory import decision_ledger, session_store
+
+    o = _offer("I can call Quentin to get the Christmas arrival times", "followup")
+    take_on.put_made(ME, [o])
+    seen: dict[str, Any] = {}
+    taken: list[str] = []
+
+    async def fake_turn(_request: object, **kw: Any) -> str:
+        seen.update(kw)
+        return "sess-call"
+
+    monkeypatch.setattr(chat_route, "start_background_turn", fake_turn)
+    monkeypatch.setattr(route, "_taken_up", lambda _me, offer: taken.append(offer.key))
+    client.post(f"/take-on/{o.key}/do")
+    monkeypatch.setattr(session_store, "load_messages", lambda _s: [
+        {"role": "assistant", "content": "Calling Quentin now. I'll post what he says here when the call ends."},
+    ])
+    monkeypatch.setattr(decision_ledger, "cards_for_session", lambda _s: {})
+    seen["on_finished"](True)
+    later: list[dict[str, Any]] = []
+    asked_since: list[tuple[str, str]] = []
+
+    def replies(session_id: str, since: str, _db: Any) -> list[dict[str, Any]]:
+        asked_since.append((session_id, since))
+        return [r for r in later if not r.get("at") or r["at"] > since]
+
+    monkeypatch.setattr(session_store, "replies_after", replies)
+    (got,) = client.get("/take-on").json()["offers"]
+    assert got["status"] == "asked"
+    assert asked_since and asked_since[0][0] == "sess-call" and asked_since[0][1]
+    # A new question in the chat keeps it waiting on them.
+    later[:] = [{"content": "He picked up. Should I ask about gifts too?", "actions": []}]
+    (got,) = client.get("/take-on").json()["offers"]
+    assert (got["status"], got["outcome"]) == ("asked", "Should I ask about gifts too?")
+    # In words only, which can't tell "it went" from "it didn't": still
+    # offered, now showing what the chat said, and nothing learned from it.
+    later[:] = [{"content": "Quentin didn't pick up, so I left a voicemail.", "actions": []}]
+    (got,) = client.get("/take-on").json()["offers"]
+    assert (got["status"], got["outcome"]) == ("asked", "Quentin didn't pick up, so I left a voicemail.")
+    assert take_on.finished(ME, datetime.now(UTC) - timedelta(hours=1)) == [] and taken == []
+    assert take_on.recent_titles(ME)["already_done"] == []
+    # Nor is a text still on its way.
+    later[:] = [{"content": "Texting Quentin now.",
+                 "actions": [{"summary": "Text to Quentin on its way", "pending": True}]}]
+    (got,) = client.get("/take-on").json()["offers"]
+    assert (got["status"], got["outcome"]) == ("asked", "Texting Quentin now.") and taken == []
+    # A text it can't say went is not done either.
+    later[:] = [{"content": "I'm not sure the text to Quentin went.",
+                 "actions": [{"summary": "Not sure the text to Quentin went", "unsure": True}]}]
+    (got,) = client.get("/take-on").json()["offers"]
+    assert (got["status"], got["outcome"]) == ("asked", "I'm not sure the text to Quentin went.") and taken == []
+    at = (datetime.now(UTC) + timedelta(seconds=1)).isoformat()
+    later[:] = [{"content": "Quentin didn't pick up, so I left a voicemail.", "actions": [], "at": at}]
+    client.get("/take-on")
+    # The next read starts from that reply, not the clock.
+    asked_since.clear()
+    client.get("/take-on")
+    assert asked_since[-1] == ("sess-call", at)
+    # Read once: the same reply doesn't settle it again.
+    assert client.get("/take-on").json()["offers"][0]["outcome"] == "Quentin didn't pick up, so I left a voicemail."
+    # And it can be hidden from there.
+    assert client.post(f"/take-on/{o.key}/hide", json={"reason": "not_useful"}).status_code == 204
+    later[:] = []
+    # With something done in that chat: done, in Done for you.
+    o2 = take_on.Offer(key=take_on.made_key("I can book the venue tour with Priya"), origin="made", kind="meeting",
+                       title="I can book the venue tour with Priya", source="Your inbox",
+                       preview=[("With", "priya@venue.example"), ("When", "Tuesday 3pm")])
+    take_on.put_made(ME, [o2])
+    assert client.post(f"/take-on/{o2.key}/do").status_code == 202
+    # A run that ends on a text still on its way isn't done yet: it reads as
+    # asked back, and its chat settles it.
+    monkeypatch.setattr(session_store, "load_messages", lambda _s: [
+        {"role": "assistant", "content": "Texting Priya now.",
+         "actions": [{"summary": "Noted the tour"}, {"summary": "Text to Priya on its way", "pending": True}]},
+    ])
+    # Even from a turn cut off after it: never Try again, which would send
+    # it twice.
+    mid: list[str] = []
+
+    def cards_mid_read(_s: str) -> dict[str, str]:
+        # The text confirms while the run's record is being read.
+        mid.append(datetime.now(UTC).isoformat())
+        return {}
+
+    monkeypatch.setattr(decision_ledger, "cards_for_session", cards_mid_read)
+    seen["on_finished"](False)
+    asked_since.clear()
+    assert client.get("/take-on").json()["offers"][0]["status"] == "asked"
+    # Its chat is read on from before that, so the confirmation isn't missed.
+    assert asked_since[-1][0] == "sess-call" and asked_since[-1][1] < mid[0]
+    # Chips before a new question are kept for when it is done.
+    later[:] = [
+        {"content": "I booked it.", "actions": [{"summary": "Booked the tour"}]},
+        {"content": "Want me to tell Priya?", "actions": []},
+    ]
+    assert client.get("/take-on").json()["offers"][0]["outcome"] == "Want me to tell Priya?"
+    # A text on its way, or one that didn't go, isn't done, even after
+    # something was.
+    later[:] = [{"content": "Texting Priya now.", "actions": [{"summary": "Text to Priya on its way", "pending": True}]},
+                {"content": "I'll let you know how it goes.", "actions": []}]
+    assert client.get("/take-on").json()["offers"][0]["status"] == "asked"
+    later[:] = [{"content": "The text to Priya didn't go.", "actions": [{"summary": "Text to Priya", "failed": True}]}]
+    assert client.get("/take-on").json()["offers"][0]["outcome"] == "The text to Priya didn't go."
+    # Words alone don't close it: they can't say nothing is still on its way.
+    later[:] = [{"content": "OK, I won't tell her. The tour stays booked.", "actions": []}]
+    assert client.get("/take-on").json()["offers"][0]["outcome"] == "OK, I won't tell her."
+    # The text going does.
+    later[:] = [{"content": "I texted Priya after all.", "actions": [{"summary": "Texted Priya"}]}]
+    assert client.get("/take-on").json()["offers"] == []
+    [done] = take_on.finished(ME, datetime.now(UTC) - timedelta(hours=1))
+    assert done.key == o2.key
+    assert done.outcome == "I texted Priya after all."
+    assert done.done == [("Noted the tour", ""), ("Booked the tour", ""), ("Texted Priya", "")]
+    # A chip in that chat says something was done, not that it was this
+    # offer's step: its source isn't told.
+    assert taken == []
+
+
+def test_a_step_that_asked_back_or_failed_can_be_hidden(client: TestClient) -> None:
+    o = _offer()
+    take_on.put_made(ME, [o])
+    take_on.start(ME, o)
+    take_on.finish(ME, o.key, "asked", outcome="Which Dana?")
+    assert client.post(f"/take-on/{o.key}/hide", json={"reason": "already_done"}).status_code == 204
+    assert client.get("/take-on").json()["offers"] == []
+    f = _apart(1)
+    take_on.put_made(ME, [f])
+    take_on.start(ME, f)
+    take_on.finish(ME, f.key, "failed", outcome="It stopped.")
+    assert client.post(f"/take-on/{f.key}/hide", json={"reason": "not_useful"}).status_code == 204
+    assert all(x["key"] != f.key for x in client.get("/take-on").json()["offers"])
+
+
+def test_a_step_reads_you_where_it_named_its_reader(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openexecutive.people import you
+
+    monkeypatch.setattr(you, "names_for", lambda pid: ("Rufus", "Rufus Smith") if pid == 1 else ())
+    o = _offer()
+    take_on.put_made(ME, [o])
+    take_on.start(ME, o)
+    take_on.finish(ME, o.key, "asked", outcome="I called Quentin for Rufus about Christmas.",
+                   done=[("Called Rufus", "")])
+    (got,) = [x for x in client.get("/take-on").json()["offers"] if x["key"] == o.key]
+    assert got["outcome"] == "I called Quentin for you about Christmas."
+    assert got["done"][0]["text"] == "Called you"
 
 
 def test_a_doc_written_in_the_chat_is_done() -> None:
@@ -1240,6 +1405,136 @@ def test_a_message_step_is_never_a_note_to_the_person_themself(monkeypatch: pyte
     to_part = {"kind": "message", "title": "I can send Sa a note", "preview": [{"label": "To", "value": "Sa"}]}
     to_first = {"kind": "message", "title": "I can ping Sam", "preview": [{"label": "To", "value": "Sam"}]}
     assert [o.title for o in maker.check([to_part, to_first], inputs, set())] == ["I can ping Sam"]
+
+
+def test_no_step_goes_to_the_person_it_is_offered_to() -> None:
+    # 11-30: Rufus was offered "I can ask Rufus whether the TikTok stats still
+    # need a next step" (a follow-up, To: Rufus) on his own list.
+    inputs = maker.Inputs("INBOUND\n- x\n\nPERSON: Rufus <rufus@co.example>", calendar=False, apps=[],
+                          team=[("Sam Lee", "sam@co.example")], me=[("Rufus", "rufus@co.example")])
+    items = [
+        {"kind": "followup", "title": "I can ask Rufus whether the stats still need a next step",
+         "preview": [{"label": "To", "value": "Rufus"}, {"label": "Says", "value": "Checking in"}]},
+        {"kind": "followup", "title": "I can check whether the stats still need a next step",
+         "preview": [{"label": "To", "value": "rufus@co.example"}]},
+        {"kind": "doc", "title": "I can remind Rufus about the TikTok numbers in a summary",
+         "preview": [{"label": "Doc", "value": "TikTok numbers"}]},
+        {"kind": "followup", "title": "I can chase Dana about the signed proposal",
+         "preview": [{"label": "To", "value": "Dana"}]},
+        {"kind": "message", "title": "I can ask Sam for the deck", "preview": [{"label": "To", "value": "Sam Lee"}]},
+    ]
+    dropped: dict[str, int] = {}
+    kept = maker.check(items, inputs, set(), dropped)
+    assert [o.title for o in kept] == ["I can chase Dana about the signed proposal", "I can ask Sam for the deck"]
+    assert dropped == {"to the person themself": 3}
+    # A first name a teammate shares is the teammate.
+    shared = maker.Inputs("INBOUND\n- x", calendar=False, apps=[], team=[("Sam Lee", "sam@co.example")],
+                          me=[("Sam Cole", "cole@co.example")])
+    to_sam = [{"kind": "message", "title": "I can ask Sam for the deck", "preview": [{"label": "To", "value": "Sam Lee"}]}]
+    assert [o.title for o in maker.check(to_sam, shared, set())] == ["I can ask Sam for the deck"]
+    # Someone else with the reader's first name (a customer) is someone else,
+    # by address or by whole name, and a step for the reader is kept.
+    dana = maker.Inputs("INBOUND\n- Dana Smith <dana@cust.example> asked about the invoice", calendar=False, apps=[],
+                        team=[], senders=[("Dana Smith", "dana@cust.example")], me=[("Dana Ross", "dana@co.example")])
+    namesakes = [
+        {"kind": "followup", "title": "I can remind Dana Smith about the unpaid invoice",
+         "preview": [{"label": "To", "value": "dana@cust.example"}]},
+        {"kind": "followup", "title": "I can chase the invoice", "preview": [{"label": "To", "value": "Dana Smith"}]},
+        {"kind": "doc", "title": "I can get Dana's travel booked", "preview": [{"label": "Doc", "value": "Trip plan"}]},
+        {"kind": "followup", "title": "I can ask Dana whether it's still on", "preview": [{"label": "To", "value": "Dana"}]},
+    ]
+    assert [o.title for o in maker.check(namesakes, dana, set())] == [
+        "I can remind Dana Smith about the unpaid invoice", "I can chase the invoice",
+        "I can get Dana's travel booked", "I can ask Dana whether it's still on",
+    ]
+    # A To with someone else's address goes to them, whatever the title says
+    # (Dana Smith only in a meeting the pass read).
+    met = maker.Inputs("MEETINGS THAT ENDED TODAY\n- Renewal call with Dana Smith <dana@cust.example>", calendar=False,
+                       apps=[], team=[], me=[("Dana Ross", "dana@co.example")])
+    renewal = [{"kind": "followup", "title": "I can ask Dana whether the renewal is signed",
+                "preview": [{"label": "To", "value": "dana@cust.example"}]}]
+    assert [o.title for o in maker.check(renewal, met, set())] == ["I can ask Dana whether the renewal is signed"]
+    renewal[0]["preview"] = [{"label": "To", "value": "Dana Smith"}]
+    assert [o.title for o in maker.check(renewal, met, set())] == ["I can ask Dana whether the renewal is signed"]
+    renewal[0]["preview"] = [{"label": "To", "value": "Dana"}]
+    assert [o.title for o in maker.check(renewal, met, set())] == ["I can ask Dana whether the renewal is signed"]
+    # Asked for in Or tell me ("email it to me instead"), it is kept.
+    to_me = [{"kind": "email", "title": "I can email you the signed proposal", "source": "x",
+              "preview": [{"label": "To", "value": "rufus@co.example"}, {"label": "Subject", "value": "Proposal"}]}]
+    assert maker.check(to_me, inputs, set()) == []
+    assert len(maker.check(to_me, inputs, set(), changing=_offer())) == 1
+    to_both = [{"kind": "email", "title": "I can send Sam the signed proposal", "source": "x",
+                "preview": [{"label": "To", "value": "sam@co.example, rufus@co.example"}]}]
+    both_inputs = maker.Inputs("INBOUND\n- Sam <sam@co.example> cc Rufus <rufus@co.example>", calendar=False, apps=[],
+                               team=[], me=[("Rufus", "rufus@co.example")])
+    assert len(maker.check(to_both, both_inputs, set())) == 1
+    to_named = [{"kind": "email", "title": "I can send Kim the deck", "source": "x",
+                 "preview": [{"label": "To", "value": "Kim, rufus@co.example"}]}]
+    assert len(maker.check(to_named, both_inputs, set())) == 1
+    guest = maker.Inputs("MEETINGS THAT ENDED TODAY\n- Renewal call Dana <dana@cust.example>", calendar=False,
+                         apps=[], team=[], me=[("Dana Ross", "dana@co.example")])
+    assert len(maker.check(renewal, guest, set())) == 1
+    chat = maker.Inputs("YOUR RECENT CHATS\n- Slack, Dana Smith at 10:00: can you send the deck?", calendar=False,
+                        apps=[], team=[], me=[("Dana Ross", "dana@co.example")])
+    assert len(maker.check(renewal, chat, set())) == 1
+    # The reader's own name before another capital is still them.
+    for text, who in (("INBOUND\n- Rufus Q3 numbers came in", ("Rufus", "rufus@co.example")),
+                      ("INBOUND\n- Rufus Smith's deck is late", ("Rufus Smith", "rufus@co.example")),
+                      ("INBOUND\n- Rufus J. Smith sent it", ("Rufus Smith", "rufus@co.example"))):
+        own_name = maker.Inputs(text, calendar=False, apps=[], team=[], me=[who])
+        assert maker.check([{"kind": "followup", "title": "I can ask Rufus whether the stats still need a next step",
+                             "preview": [{"label": "To", "value": "Rufus"}]}], own_name, set()) == []
+    rendered = maker.Inputs("INBOUND\n- [09:10] email from Dana (dana@cust.example): Renewal", calendar=False,
+                            apps=[], team=[], me=[("Dana Ross", "dana@co.example")])
+    assert len(maker.check(renewal, rendered, set())) == 1
+    lead = maker.Inputs("INBOUND\n- From Dana <dana@cust.example>: renewal", calendar=False, apps=[], team=[],
+                        me=[("Dana Ross", "dana@co.example")])
+    assert len(maker.check(renewal, lead, set())) == 1
+    cc = maker.Inputs("INBOUND\n- Cc: Dana <dana@cust.example>", calendar=False, apps=[], team=[],
+                      me=[("Dana Ross", "dana@co.example")])
+    assert len(maker.check(renewal, cc, set())) == 1
+    # The reader in their own inbox (a note to self) is not a namesake.
+    self_note = maker.Inputs("INBOUND\n- x", calendar=False, apps=[], team=[], me=[("Rufus Smith", "rufus@co.example")],
+                             senders=[("Rufus Smith", "rufus@co.example")])
+    ask_me = [{"kind": "followup", "title": "I can ask Rufus whether the stats still need a next step",
+               "preview": [{"label": "To", "value": "Rufus"}]}]
+    assert maker.check(ask_me, self_note, set()) == []
+    # Nor is the reader named on one line with someone else.
+    for line in ("- Cc: Rufus <rufus@co.example>, Kim <kim@x.example>", "- Rufus asked Kim <kim@x.example>"):
+        both = maker.Inputs(f"INBOUND\n{line}", calendar=False, apps=[], team=[], me=[("Rufus Smith", "rufus@co.example")])
+        assert maker.check(ask_me, both, set()) == []
+    alone = maker.Inputs("INBOUND\n- x", calendar=False, apps=[], team=[], me=[("Dana Ross", "dana@co.example")])
+    assistant = [{"kind": "doc", "title": "I can ask Dana Lee's assistant to book it",
+                  "preview": [{"label": "Doc", "value": "Booking note"}]}]
+    days = [{"kind": "doc", "title": t, "preview": [{"label": "Doc", "value": "Stats"}]}
+            for t in ("I can remind Dana Friday about the TikTok stats", "I can ask Dana ASAP whether it landed")]
+    assert maker.check(days, alone, set()) == []
+    passed_on = [{"kind": "doc", "title": "I can ask Sam to remind Dana", "preview": [{"label": "Doc", "value": "Note"}]}]
+    assert len(maker.check(passed_on, alone, set())) == 1
+    nudge = [{"kind": "doc", "title": "I can nudge Dana about the stats", "preview": [{"label": "Doc", "value": "Stats"}]}]
+    assert maker.check(nudge, alone, set()) == []
+    nouns = [{"kind": "doc", "title": t, "preview": [{"label": "Doc", "value": "Note"}]}
+             for t in ("I can draft the welcome message Dana asked for", "I can write a nudge Dana can send the board",
+                       "I can draft a ping Dana can send")]
+    assert len(maker.check(nouns, alone, set())) == 3
+    james = maker.Inputs("INBOUND\n- x", calendar=False, apps=[], team=[], me=[("James Ross", "james@co.example")])
+    flight = [{"kind": "doc", "title": "I can ask James' assistant to book the flight",
+               "preview": [{"label": "Doc", "value": "Flight note"}]}]
+    assert len(maker.check(flight, james, set())) == 1
+    assert [o.title for o in maker.check(namesakes[2:] + assistant, alone, set())] == [
+        "I can get Dana's travel booked", "I can ask Dana Lee's assistant to book it",
+    ]
+
+
+def test_the_pass_knows_who_it_is_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(maker, "_live", lambda *_a: ([], False, [], []))
+    monkeypatch.setattr(maker, "_goals", lambda: [])
+    monkeypatch.setattr(maker, "_team", lambda: [])
+    monkeypatch.setattr(maker, "person_for", lambda *_a: SimpleNamespace(id=1, full_name="Rufus", email=ME, role="", kind="team"))
+    assert maker.gather(ME, 1, principal=True).me == [("Rufus", ME.lower())]
+    # Signed in with another address than People's: both are theirs.
+    monkeypatch.setattr(maker, "person_for", lambda *_a: SimpleNamespace(id=1, full_name="Rufus", email="r@co.example", role="", kind="team"))
+    assert maker.gather(ME, 1, principal=True).me == [("Rufus", ME.lower()), ("Rufus", "r@co.example")]
 
 
 def test_a_run_left_working_can_be_started_again(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1867,3 +2162,12 @@ def test_a_done_link_is_one_of_the_apps_pages_or_https_only() -> None:
     assert got == [("Step 0", "/artifacts/abc"), ("Step 1", "https://docs.example/d/1"),
                    ("Step 2", ""), ("Step 3", "")]
     assert [take_on._link(u) for u in links[4:]] == ["", "", ""]
+
+
+def test_the_chat_do_it_starts_is_called_by_the_step() -> None:
+    assert take_on.chat_title(_offer("I can write a one-page summary of the beta features.")) == (
+        "Write a one-page summary of the beta features"
+    )
+    assert take_on.chat_title(_offer("Want me to chase Priya for the invoice?")) == "Chase Priya for the invoice"
+    assert take_on.chat_title(_offer("I’ll draft the board update.")) == "Draft the board update"
+    assert take_on.chat_title(_offer("Draft the board update")) == "Draft the board update"

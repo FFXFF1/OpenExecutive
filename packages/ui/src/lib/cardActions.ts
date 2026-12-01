@@ -44,7 +44,7 @@ const READS = new Set(["GET", "HEAD", "OPTIONS"]);
 const CHAT_SENDS = new Set(["/chat", "/chat/upload", "/chat/add"]);
 // The changes a lured click would most like to make, said plainly.
 const NAMED_CHANGES: readonly (readonly [RegExp, string])[] = [
-  [/^\/delegation\//, "Change what the Executive may do as you (Delegate)."],
+  [/^\/delegation\//, "Change what the Executive may do as you (Handled)."],
   [/^\/executive\/(pause|resume)$/, "Pause or resume the Executive."],
   [/^\/people(\/|$)/, "Change People: who is on the roster and what they may do."],
   [/^\/departments(\/|$)/, "Change a department or who leads it."],

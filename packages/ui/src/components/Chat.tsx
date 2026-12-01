@@ -19,8 +19,13 @@ import InfoTip from "./InfoTip";
 import OverflowMenu from "./ui/OverflowMenu";
 import { SharePanel } from "./sessions/ChatHistory";
 import { MemoryUpdatedChip } from "./memories/MemoryChanges";
+import { BranchOfferCard, CarriedCard, MovedNote } from "./ChatBranch";
+import { SideChatBar, SideChatLine, WhereThingsStand } from "./SideChats";
 import {
+  ACCEPTED_FILE_TYPES,
   MAX_FILES_PER_TURN,
+  dragHasFiles,
+  filesFromTransfer,
   mergePickedFiles,
 } from "@/lib/file-attachments";
 import {
@@ -32,7 +37,16 @@ import {
   FALLBACK_ACTIVITY_LABEL,
   getBrowserStarters,
   getBrowserStatus,
+  getBranchOffer,
   getFollowupSuggestion,
+  getSession,
+  keepBranchOffer,
+  moveToNewChat,
+  undoChatMove,
+  type BranchOffer,
+  type CarriedFrom,
+  type SideChatState,
+  type MovedOut,
   getSessionMessages,
   getSessionPeople,
   getSuggestedPrompts,
@@ -57,7 +71,7 @@ import {
 } from "@/lib/liveChat";
 import { useLiveChat } from "@/lib/useLiveChat";
 import { useExecutiveName } from "@/components/executive/ExecutiveStatusContext";
-import { confirmRedoText, dropLastTurn, lastTurn } from "@/lib/chatTurns";
+import { confirmRedoText, dropLastTurn, lastMessageIndex, lastTurn, lastTurnWords, moveFrom, movedAnchor } from "@/lib/chatTurns";
 import { answerSourcesFrom, type AnswerSources } from "@/lib/answerSources";
 import { matchingMessages } from "@/lib/chatSearch";
 import { isAbortError, useStoppableTurn } from "@/lib/use-stoppable-turn";
@@ -105,6 +119,11 @@ interface ChatProps {
   // memory records instead of the seed, which quotes the Executive's own
   // briefing card. Typed messages record exactly what was typed.
   initialMemoryText?: string;
+  // Files to start the composer with, to send with the first message (a
+  // screenshot dropped or pasted on Home's ask box). Read on mount only.
+  initialFiles?: File[];
+  // What was left out of `initialFiles` (not a kind it reads, over the cap).
+  initialFileNotes?: string[];
   onTurnComplete?: (sessionId: string) => void;
   onTurnStart?: () => void;
   // Words to find in the opened chat (it was opened from a search on the
@@ -120,6 +139,9 @@ interface ChatProps {
   // running on the server with no page of its own (an approved card's turn),
   // which saves nothing until it ends, so follow it live meanwhile.
   watch?: boolean;
+  // Open another of the caller's chats (one this chat's messages moved to,
+  // or came from), and read the chat list again.
+  onOpenChat?: (sessionId: string) => void;
 }
 
 // The browser's own highlight for found words, where it has one
@@ -142,14 +164,14 @@ const WORKING_PLACEHOLDER = "Add something while it works…";
 // A follow-up is only worth suggesting when the conversation ends on a
 // persisted reply — the backend keys its suggestion on that reply's id.
 function endsOnReply(messages: ChatMessage[] | undefined): boolean {
-  const last = messages?.[messages.length - 1];
+  const last = messages ? messages[lastMessageIndex(messages)] : undefined;
   return last?.role === "assistant" && Boolean(last.id);
 }
 
 const FALLBACK_SUBTITLE =
   "Pick up where we left off — decisions to revisit, drafts to push forward, people to pull in.";
 
-export default function Chat({ onDebugEvent, initialMessages, initialSessionId, initialInput, autoSubmitInitialInput, initialMemoryText, onTurnComplete, onTurnStart, initialFind, member, shareRequest, watch }: ChatProps) {
+export default function Chat({ onDebugEvent, initialMessages, initialSessionId, initialInput, autoSubmitInitialInput, initialMemoryText, initialFiles, initialFileNotes, onTurnComplete, onTurnStart, initialFind, member, shareRequest, watch, onOpenChat }: ChatProps) {
   const { data: session } = useSession();
   const firstName = session?.user?.name?.trim().split(/\s+/)[0];
   const executiveName = useExecutiveName();
@@ -235,8 +257,11 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   const [suggested, setSuggested] = useState<string[]>([]);
   const [subtitle, setSubtitle] = useState<string>(FALLBACK_SUBTITLE);
   const [isLoadingPrompts, setIsLoadingPrompts] = useState(true);
-  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
-  const [fileError, setFileError] = useState<string | null>(null);
+  const [pendingFiles, setPendingFiles] = useState<File[]>(() => initialFiles ?? []);
+  // A file is being dragged over the chat: it shows where to let go.
+  const [dragging, setDragging] = useState(false);
+  const dragDepthRef = useRef(0);
+  const [fileError, setFileError] = useState<string | null>(() => initialFileNotes?.length ? initialFileNotes.join(" ") : null);
   // Suggested next message, shown as the composer's greyed placeholder and
   // accepted with Tab / → or the inline chip. Refreshed after every reply.
   const [followup, setFollowup] = useState<string | null>(null);
@@ -333,6 +358,82 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     setFollowup(null);
   }
 
+  // A chat that moved on into a new one (components/ChatBranch): the offer
+  // under the latest reply, where this chat's messages went, and what it
+  // carried over from the chat it came out of. Kept with its chat.
+  const [branchOf, setBranchOf] = useState<{
+    sessionId: string;
+    offer: BranchOffer | null;
+    carried?: CarriedFrom;
+    moved: MovedOut[];
+    // The person's main chat, or a side chat it started (components/SideChats).
+    main?: boolean;
+    side?: SideChatState;
+  } | null>(null);
+  const [branchBusy, setBranchBusy] = useState(false);
+  const branchCtrlRef = useRef<AbortController | null>(null);
+  const branch = branchOf && branchOf.sessionId === sessionId ? branchOf : null;
+
+  function loadBranch(id: string, offer: boolean) {
+    branchCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    branchCtrlRef.current = ctrl;
+    void Promise.all([
+      getSession(id).catch(() => null),
+      // Only the chat's owner moves it, and a channel's chat lives in that app.
+      offer && !member && !id.includes(":") ? getBranchOffer(id, ctrl.signal).catch(() => null) : null,
+    ]).then(([meta, found]) => {
+      if (branchCtrlRef.current !== ctrl) return;
+      setBranchOf({
+        sessionId: id,
+        offer: found,
+        carried: meta?.carried_from,
+        moved: meta?.moved_out ?? [],
+        main: meta?.main,
+        side: meta?.side,
+      });
+    });
+  }
+
+  function clearBranchOffer() {
+    setBranchOf((prev) => (prev ? { ...prev, offer: null } : prev));
+  }
+
+  async function handleMove(fromReplyId: number) {
+    if (!sessionId || branchBusy) return;
+    setBranchBusy(true);
+    setRedoError(null);
+    try {
+      const moved = await moveToNewChat(sessionId, fromReplyId);
+      onOpenChat?.(moved.session_id);
+    } catch (err) {
+      setRedoError(err instanceof Error ? err.message : "Couldn't move these messages.");
+    } finally {
+      setBranchBusy(false);
+    }
+  }
+
+  async function handleUndoMove(moveId: number) {
+    if (branchBusy) return;
+    setBranchBusy(true);
+    setRedoError(null);
+    try {
+      const back = await undoChatMove(moveId);
+      if (back === adoptedSessionIdRef.current) {
+        // Undone from the chat the messages went back to: it stays open,
+        // so read it again in place (opening the same chat changes nothing).
+        await reloadMessages();
+        loadBranch(back, false);
+      }
+      // Also refreshes the chat list, where the new chat is gone.
+      onOpenChat?.(back);
+    } catch (err) {
+      setRedoError(err instanceof Error ? err.message : "Couldn't put these messages back.");
+    } finally {
+      setBranchBusy(false);
+    }
+  }
+
   function loadFollowup(id: string) {
     followupCtrlRef.current?.abort();
     const ctrl = new AbortController();
@@ -350,7 +451,11 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   // Later session switches are handled in the sync effect below.
   useEffect(() => {
     if (initialSessionId && endsOnReply(initialMessages)) loadFollowup(initialSessionId);
-    return () => followupCtrlRef.current?.abort();
+    if (initialSessionId) loadBranch(initialSessionId, endsOnReply(initialMessages));
+    return () => {
+      followupCtrlRef.current?.abort();
+      branchCtrlRef.current?.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -376,6 +481,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     setStepsOpen(null);
     setSharing(false);
     if (initialSessionId && endsOnReply(initialMessages)) loadFollowup(initialSessionId);
+    if (initialSessionId) loadBranch(initialSessionId, endsOnReply(initialMessages));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialSessionId]);
 
@@ -464,7 +570,8 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     if (watching && (event.type === "turn_ended" || step.closed)) setWatchDone(sessionId ?? null);
     else if (step.closed) setClosed(step.closed);
   };
-  useLiveChat(sessionId, (shared || watching || live.turn !== null) && !closed, onLiveEvent);
+  // A main chat also follows its side chats' lines as they come back.
+  useLiveChat(sessionId, (shared || watching || live.turn !== null || Boolean(branch?.main)) && !closed, onLiveEvent);
 
   // "Is typing" fades on its own: tick while anyone is.
   useEffect(() => {
@@ -655,6 +762,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
       setFileError(null);
     }
     clearFollowup();
+    clearBranchOffer();
     setMessages((prev) => [...prev, { role: "user", content: userBubbleContent }]);
     pinScrollPendingRef.current = true;
     setPinned(true);
@@ -880,6 +988,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
         // Only a complete, persisted reply gets a follow-up: a stopped one
         // is half an answer, and without an id there is nothing to key on.
         if (!wasStopped && replyId && doneSessionId) loadFollowup(doneSessionId);
+        if (replyId && doneSessionId) loadBranch(doneSessionId, !wasStopped);
         if (replyId && doneSessionId) {
           const watched = { sessionId: doneSessionId, since: turnSince };
           const id = replyId;
@@ -971,6 +1080,9 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   // What the last turn allows. Not while anything is in flight, never in
   // someone else's chat, and in a shared one only on the viewer's own words.
   const turn = lastTurn(messages, sessionId);
+  // The last message that isn't a side chat's line: the cards that belong
+  // under the latest reply stay there when a line lands after it.
+  const lastIndex = lastMessageIndex(messages);
   const lastAsker = turn.userIndex !== null ? messages[turn.userIndex].sender_person_id : undefined;
   const ownLastTurn = !shared || lastAsker === undefined || lastAsker === chatPeople?.you;
   const othersTurn = live.turn ?? settling;
@@ -1015,12 +1127,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   // and its answer.
   function startEdit() {
     if (turn.replyIndex === null || turn.userIndex === null) return;
-    const words = dropLastTurn(messages).length;
-    const text = messages
-      .slice(words, turn.replyIndex)
-      .filter((m) => m.role === "user")
-      .map((m) => m.content)
-      .join("\n\n");
+    const text = lastTurnWords(messages).join("\n\n");
     setRedoError(null);
     setEditingReplyId(turn.replyId);
     setInput(text);
@@ -1200,9 +1307,63 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     // Reset the input so re-picking the same file re-fires onChange.
     e.target.value = "";
     if (picked.length === 0) return;
+    addFiles(picked);
+  }
+
+  // Picked, dropped or pasted: the same limits, and a line for what's left out.
+  function addFiles(picked: File[], notTaken: string[] = []) {
+    if (isLoading || editing) {
+      setFileError(
+        editing
+          ? "An edit changes the words only. Send it, then add the file."
+          : "Add the file once this answer is done.",
+      );
+      return;
+    }
     const result = mergePickedFiles(pendingFiles, picked);
+    const lines = [...notTaken, ...result.rejected];
+    if (result.capped) lines.push(`Up to ${MAX_FILES_PER_TURN} files go with one message.`);
     setPendingFiles(result.files);
-    setFileError(result.rejected.length > 0 ? result.rejected.join(" ") : null);
+    setFileError(lines.length > 0 ? lines.join(" ") : null);
+    textareaRef.current?.focus();
+  }
+
+  // A file dragged anywhere on the chat attaches to the message being
+  // written. The browser would otherwise open it in place of the chat.
+  function handleDragEnter(e: React.DragEvent) {
+    if (!dragHasFiles(e.dataTransfer?.types)) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setDragging(true);
+  }
+
+  function handleDragOver(e: React.DragEvent) {
+    if (!dragHasFiles(e.dataTransfer?.types)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  }
+
+  function handleDragLeave(e: React.DragEvent) {
+    if (!dragHasFiles(e.dataTransfer?.types)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragging(false);
+  }
+
+  function handleDrop(e: React.DragEvent) {
+    if (!dragHasFiles(e.dataTransfer?.types)) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setDragging(false);
+    const dropped = filesFromTransfer(Array.from(e.dataTransfer.files), e.dataTransfer.types);
+    if (dropped.files.length > 0 || dropped.rejected.length > 0) addFiles(dropped.files, dropped.rejected);
+  }
+
+  // A screenshot pasted into the box attaches, as it does in other chats.
+  function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const pasted = filesFromTransfer(Array.from(e.clipboardData.files), e.clipboardData.types, { paste: true });
+    if (pasted.files.length === 0 && pasted.rejected.length === 0) return;
+    e.preventDefault();
+    addFiles(pasted.files, pasted.rejected);
   }
 
   function removePendingFile(index: number) {
@@ -1236,8 +1397,26 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   // Someone else's turn is running: one turn at a time, so Send waits.
   const blockedBy = !isLoading && live.turn ? firstOf(live.turn.senderName) : null;
 
+  const canDrop = !closed;
   return (
-    <div className="flex flex-col h-full">
+    <div
+      className="relative flex flex-col h-full"
+      onDragEnter={canDrop ? handleDragEnter : undefined}
+      onDragOver={canDrop ? handleDragOver : undefined}
+      onDragLeave={canDrop ? handleDragLeave : undefined}
+      onDrop={canDrop ? handleDrop : undefined}
+    >
+      {dragging && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-surface/85 backdrop-blur-sm"
+        >
+          <span className="flex items-center gap-2 text-base font-medium text-fg">
+            <Icon name="paperclip" size="w-5 h-5" className="text-accent" />
+            Drop to add to your message
+          </span>
+        </div>
+      )}
       {/* Who is in a shared chat, with Share (its owner) or Leave (the others). */}
       {sessionId && (shared || sharing || member) && !closed && (
         <div className="border-b border-line bg-surface">
@@ -1432,6 +1611,37 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
             </div>
           ) : (
             <>
+              {branch?.main && !member && (
+                <WhereThingsStand version={messages.length} executive={executiveName} onOpenChat={onOpenChat} />
+              )}
+              {branch?.side && !member && (
+                <SideChatBar
+                  side={branch.side}
+                  executive={executiveName}
+                  onBack={
+                    branch.side.main_session_id && onOpenChat
+                      ? () => onOpenChat(branch.side?.main_session_id as string)
+                      : undefined
+                  }
+                />
+              )}
+              {branch?.carried && (
+                <CarriedCard
+                  carried={branch.carried}
+                  onOpen={branch.carried.session_id && !member ? () => onOpenChat?.(branch.carried?.session_id as string) : undefined}
+                />
+              )}
+              {branch?.moved
+                .filter((m) => movedAnchor(messages, m.after_message_id) === 0)
+                .map((m) => (
+                  <MovedNote
+                    key={m.move_id}
+                    moved={m}
+                    busy={branchBusy}
+                    onOpen={() => onOpenChat?.(m.session_id)}
+                    onUndo={member ? undefined : () => void handleUndoMove(m.move_id)}
+                  />
+                ))}
               {messages.map((msg, i) => (
                 <div
                   key={i}
@@ -1442,6 +1652,13 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                       : undefined
                   }
                 >
+                {msg.note ? (
+                  <SideChatLine
+                    text={msg.content}
+                    status={msg.note.status}
+                    onOpen={onOpenChat && !member && msg.note.side_chat ? () => onOpenChat(msg.note?.side_chat as string) : undefined}
+                  />
+                ) : (
                 <Message
                   role={msg.role}
                   content={msg.content}
@@ -1476,6 +1693,13 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                   approveDisabled={isLoading}
                   onRetry={canRedo && i === turn.replyIndex ? () => void handleRetry() : undefined}
                   onEdit={canRedo && !editing && i === turn.userIndex ? startEdit : undefined}
+                  onMove={
+                    member || isLoading || !onOpenChat || !sessionId || sessionId.includes(":")
+                      ? undefined
+                      : moveFrom(messages, i)
+                        ? () => void handleMove(moveFrom(messages, i) as number)
+                        : undefined
+                  }
                   memory={
                     msg.role === "assistant" && msg.id && memoryWatch[msg.id] ? (
                       <MemoryUpdatedChip
@@ -1486,9 +1710,10 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                     ) : undefined
                   }
                 />
+                )}
                 {!member &&
                   msg.role === "assistant" &&
-                  i === messages.length - 1 &&
+                  i === lastIndex &&
                   heldDismissed !== i &&
                   msg.held_steps &&
                   msg.held_steps.length > 0 && (
@@ -1500,7 +1725,37 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                       onDismiss={() => setHeldDismissed(i)}
                     />
                   )}
-                {msg.role === "assistant" && i === messages.length - 1 && browserDismissed !== i && msg.browser_needed && (
+                {msg.role === "assistant" &&
+                  msg.id !== undefined &&
+                  branch?.moved
+                    .filter((m) => movedAnchor(messages, m.after_message_id) === msg.id)
+                    .map((m) => (
+                      <MovedNote
+                        key={m.move_id}
+                        moved={m}
+                        busy={branchBusy}
+                        onOpen={() => onOpenChat?.(m.session_id)}
+                        onUndo={member ? undefined : () => void handleUndoMove(m.move_id)}
+                      />
+                    ))}
+                {!member &&
+                  !isLoading &&
+                  onOpenChat &&
+                  msg.role === "assistant" &&
+                  i === lastIndex &&
+                  branch?.offer &&
+                  branch.offer.reply_id === msg.id && (
+                    <BranchOfferCard
+                      offer={branch.offer}
+                      busy={branchBusy}
+                      onMove={() => void handleMove(branch.offer?.reply_id as number)}
+                      onKeep={() => {
+                        clearBranchOffer();
+                        if (sessionId) void keepBranchOffer(sessionId);
+                      }}
+                    />
+                  )}
+                {msg.role === "assistant" && i === lastIndex && browserDismissed !== i && msg.browser_needed && (
                   <BrowserExtensionCard
                     storeUrl={msg.browser_needed.store_url}
                     onDismiss={() => setBrowserDismissed(i)}
@@ -1687,7 +1942,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
               ref={fileInputRef}
               type="file"
               multiple
-              accept="image/png,image/jpeg,image/gif,image/webp,.pdf,.docx,.doc,.xlsx,.xlsm,.txt,.md,.csv"
+              accept={ACCEPTED_FILE_TYPES}
               onChange={handleFilesPicked}
               className="hidden"
               aria-hidden="true"
@@ -1743,6 +1998,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                 value={input}
                 onChange={handleTextareaChange}
                 onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
                 readOnly={dictating}
                 placeholder={
                   dictating

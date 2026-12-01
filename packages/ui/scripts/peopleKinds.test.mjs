@@ -3,10 +3,12 @@ import test from "node:test";
 import {
   canClaimPrincipal,
   effectiveKind,
+  hiddenFromViewer,
   hiddenTeamCount,
   isContact,
   peopleForTab,
   shouldSwitchToTeam,
+  withoutHidden,
 } from "../src/lib/peopleKinds.ts";
 
 const person = (id, kind, is_principal = false) => ({ id, kind, is_principal });
@@ -56,4 +58,16 @@ test("This is me is offered only while nobody is the principal", () => {
   assert.equal(canClaimPrincipal(ROSTER, false), false);
   // Not while the list is loading: it may hold the principal.
   assert.equal(canClaimPrincipal([], true), false);
+});
+
+test("a save sends only the fields the API shows this viewer", () => {
+  const patch = { role: "CFO", relationship: "Accountant", details: [{ kind: "mobile", value: "+1 555" }] };
+  const principal = hiddenFromViewer({ viewerIsPrincipal: true, viewerPersonId: 1, personId: 5 });
+  assert.deepEqual(withoutHidden(patch, principal), patch);
+  const self = hiddenFromViewer({ viewerIsPrincipal: false, viewerPersonId: 5, personId: 5 });
+  assert.deepEqual(withoutHidden(patch, self), { role: "CFO", details: patch.details });
+  const other = hiddenFromViewer({ viewerIsPrincipal: false, viewerPersonId: 2, personId: 5 });
+  assert.deepEqual(withoutHidden(patch, other), { role: "CFO" });
+  const signedOut = hiddenFromViewer({ viewerIsPrincipal: false, viewerPersonId: null, personId: 5 });
+  assert.deepEqual(withoutHidden(patch, signedOut), { role: "CFO" });
 });

@@ -4,7 +4,8 @@
   in their browser, ``delegation.texts``), or one conversation's latest texts.
 - ``send_text``: a text in one of those conversations, or to a phone number.
   Their browser sends it in Google Messages, so it goes from their own phone
-  and number.
+  and number. One to their own number reaches them as a message instead
+  (``message_person``): from their phone to themselves it would never alert.
 
 Whose: the texts are the person's own. On a turn someone is in, that is the
 verified speaker; on the turn that reads new texts for them
@@ -20,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -30,6 +32,8 @@ READ_TEXTS = "read_texts"
 # How long a send waits to hear from the browser before saying it's on its way.
 SETTLE_WAIT_S = 25.0
 _POLL_S = 1.0
+# How far ahead a text can be booked: it is kept no longer than texts are.
+BOOK_WITHIN = timedelta(days=30)
 
 READ_TEXTS_TOOL: dict[str, Any] = {
     "name": READ_TEXTS,
@@ -57,7 +61,10 @@ SEND_TEXT_TOOL: dict[str, Any] = {
         "Send a text from the person's own phone number (through Google Messages in their browser). Either in "
         "one of their conversations (conversation_id, from read_texts or the new texts you were shown), or to a "
         "phone number (to), for someone they haven't texted lately: look the number up on People first. Write "
-        "it as they would text: short and plain, no greeting line or sign-off unless they use one."
+        "it as they would text: short and plain, no greeting line or sign-off unless they use one. To send it "
+        "later, give at: it is booked and goes from their phone then (Chrome open on their computer), and they "
+        "can move or cancel it on their Texts page under Coming up. A text to the person themselves (their own number) "
+        "isn't sent from their phone, which would never alert them: it reaches them as a message from you."
     ),
     "input_schema": {
         "type": "object",
@@ -65,6 +72,13 @@ SEND_TEXT_TOOL: dict[str, Any] = {
             "conversation_id": {"type": "string"},
             "to": {"type": "string", "description": "A phone number, when there is no conversation_id."},
             "text": {"type": "string", "description": "The words to send, as the person."},
+            "at": {
+                "type": "string",
+                "description": (
+                    "When to send it, ISO 8601 with its UTC offset (e.g. 2026-12-01T09:00:00-05:00), within 30 "
+                    "days. Leave it out to send now."
+                ),
+            },
         },
         "required": ["text"],
     },
@@ -73,7 +87,7 @@ SEND_TEXT_TOOL: dict[str, Any] = {
 TEXT_TOOLS: list[dict[str, Any]] = [READ_TEXTS_TOOL, SEND_TEXT_TOOL]
 
 _OFF_NOTE = (
-    "Texts are off for them. They turn them on in Delegate > Texts, with Google Messages open in Chrome "
+    "Texts are off for them. They turn them on in Handled > Your texts, with Google Messages open in Chrome "
     "and the Open Executive extension."
 )
 
@@ -200,6 +214,28 @@ async def handle_send_text(tool_input: dict[str, Any]) -> str:
             return _not_found()
     elif len(texts.digits(to)) < 7:
         return json.dumps({"error": "send_text needs a conversation_id, or a phone number in to."})
+    at: datetime | None = None
+    raw_at = str(tool_input.get("at") or "").strip()
+    if raw_at:
+        at = _when(raw_at)
+        if at is None:
+            return json.dumps({
+                "error": "Nothing was booked: at must be ISO 8601 with its UTC offset, e.g. 2026-12-01T09:00:00-05:00.",
+            })
+        now = datetime.now(UTC)
+        if at < now - timedelta(minutes=1):
+            return json.dumps({
+                "error": "Nothing was booked: that time has passed. Check the date and the UTC offset, or leave at out to send now.",
+            })
+        if at > now + BOOK_WITHIN:
+            return json.dumps({"error": "Nothing was booked: a text can be booked up to 30 days ahead."})
+        if at <= now + timedelta(minutes=1):
+            at = None
+    if await asyncio.to_thread(_own_number, actor, conv.number if conv is not None else to):
+        # A text from their phone to their own number only lands in their own
+        # thread as one they sent: it never alerts them. It reaches them the
+        # way a message to them does instead.
+        return await _to_themselves(actor, text, booked=at is not None)
     settings = await asyncio.to_thread(texts.get_settings, actor)
     if not settings.active:
         return json.dumps({"error": f"Nothing went. {_OFF_NOTE}"})
@@ -215,9 +251,25 @@ async def handle_send_text(tool_input: dict[str, Any]) -> str:
         asked_in = None
     send = await asyncio.to_thread(
         lambda: texts.queue_send(
-            actor, text, conversation_id=conv.id if conv else None, to_number=to, asked_in=asked_in,
+            actor, text, conversation_id=conv.id if conv else None, to_number=to, asked_in=asked_in, send_at=at,
         ),
     )
+    if at is not None:
+        who = conv.who if conv is not None else await asyncio.to_thread(recipient_words, {"to": to})
+        # The chat hears how it went once it goes; a turn no chat shows, on a
+        # card if it didn't.
+        await asyncio.to_thread(texts.tell_later, send.id, _tell_where())
+        texts.expire_later(at, send_id=send.id)
+        return json.dumps({
+            "status": "booked",
+            "who": who,
+            "send_id": send.id,
+            "at": send.send_at,
+            "message": (
+                f"Booked: it goes to {who} then, from their phone. Say when, in the person's time zone; it's on "
+                "their Texts page under Coming up, where they can move or cancel it. You'll say here how it went."
+            ),
+        })
     texts.wake(actor)
     settled = await _settled(send.id) if texts.connected(actor) else send
     who = conv.who if conv is not None else await asyncio.to_thread(recipient_words, {"to": to})
@@ -242,21 +294,111 @@ async def handle_send_text(tool_input: dict[str, Any]) -> str:
         return json.dumps({
             "status": "on_its_way",
             "send_id": send.id,
+            "who": who,
             "message": (
                 f"Handed to their browser to text {who}; it hasn't confirmed it yet.{away} Say it is on its way, "
                 f"never that it was sent, and {later}."
             ),
         })
     if settled.status == texts.SENT:
-        return json.dumps({"status": "sent", "send_id": send.id, "message": f"Texted {who} from your phone."})
+        return json.dumps({"status": "sent", "send_id": send.id, "who": who, "message": f"Texted {who} from your phone."})
     if settled.status == texts.UNSURE:
         return json.dumps({
             "status": "unsure",
             "send_id": send.id,
+            "who": who,
             "done": texts.outcome_words(settled, who),
             "message": texts.outcome_words(settled, who) + " Say exactly that; never send it again on your own.",
         })
     return json.dumps({"error": f"Their browser couldn't send it: {settled.error or 'no reason given'}. Nothing went."})
+
+
+def _own_number(person_id: int, number: str) -> bool:
+    """Whether ``number`` is one of the person's own phone numbers on People."""
+    from openexecutive.delegation import texts
+    from openexecutive.people.contact_info import PHONE_KINDS
+    from openexecutive.people.store import get_person
+
+    wanted = texts.digits(number)
+    if len(wanted) < 7:
+        return False
+    person = get_person(person_id)
+    if person is None:
+        return False
+    return any(d.kind in PHONE_KINDS and texts.digits(d.value) == wanted for d in person.details)
+
+
+async def _to_themselves(person_id: int, text: str, *, booked: bool) -> str:
+    """A text the person asked to get themselves: sent to them as a message
+    (their chat app, else Needs you, which their phone notifies), never from
+    their own phone to their own number."""
+    if booked:
+        return json.dumps({
+            "status": "not_booked",
+            "message": (
+                "Nothing was booked: a text from their phone to their own number never alerts them. To reach them "
+                "later, book a follow-up for that time (schedule_followup), which messages them then."
+            ),
+        })
+    from openexecutive.orchestrator.schedule_tools import message_person
+
+    result = json.loads(await message_person({"person_id": person_id, "text": text}))
+    if "error" in result:
+        return json.dumps({"error": f"It didn't reach them: {result['error']}. Nothing was texted."})
+    if result.get("status") == "held":
+        return json.dumps({
+            "status": result["status"],
+            "message": (
+                "Not texted: a text from their own phone to their own number never alerts them, so it goes to "
+                f"them as a message from you. {result.get('reason') or 'It is saved and will be delivered later.'} "
+                "Say that: never that you texted them or that it reached them now."
+            ),
+        })
+    return json.dumps({
+        "status": "sent_to_them",
+        "message": (
+            "Not texted: a text from their own phone to their own number never alerts them. It reached them as a "
+            "message from you instead (their chat app, or Needs you, which notifies their phone). Say exactly "
+            "that: never that you texted them."
+        ),
+    })
+
+
+def _when(raw: str) -> datetime | None:
+    """``raw`` as a moment, when it is ISO 8601 with its offset; else None."""
+    try:
+        when = datetime.fromisoformat(raw)
+        return when.astimezone(UTC) if when.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def when_words(tool_input: dict[str, Any]) -> str:
+    """When a text is booked for, as the person gave it ("on Tue Dec 1 at
+    9:00 AM", in the offset its ``at`` carries), or "" to send now. Never
+    raises."""
+    raw = str(tool_input.get("at") or "").strip()
+    try:
+        when = datetime.fromisoformat(raw) if raw else None
+    except (ValueError, OverflowError):
+        return ""
+    if when is None or when.tzinfo is None:
+        return ""
+    hour = when.strftime("%I:%M %p").lstrip("0")
+    return f"on {when.strftime('%a %b')} {when.day} at {hour}"
+
+
+def _tell_where() -> str:
+    """Where to say how a later send went: this chat, or a card for a turn
+    no chat shows."""
+    from openexecutive.delegation import texts
+    from openexecutive.orchestrator.schedule_tools import current_session
+
+    session = current_session.get()
+    session_id = getattr(session, "session_id", None)
+    if getattr(session, "unattended", False) is True or not isinstance(session_id, str) or not session_id:
+        return texts.TELL_ON_CARD
+    return session_id
 
 
 async def _settled(send_id: int) -> Any:

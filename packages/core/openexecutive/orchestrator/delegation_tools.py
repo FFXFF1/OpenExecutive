@@ -245,7 +245,18 @@ def _recipient(email: str, roster: dict[str, Any]) -> Any:
     relation = "on their team" if person.kind == "team" else "one of their contacts"
     if person.role:
         relation = f"{relation}, {person.role}"
+    if person.company:
+        relation = f"{relation} at {person.company}"
+    if person.relationship and _principals_turn():
+        # Who they are to the principal ("Wife"), in a draft of their own.
+        relation = f"their {person.relationship.lower()}; {relation}"
     return Recipient(email=email, name=person.full_name, relation=relation)
+
+
+def _principals_turn() -> bool:
+    from openexecutive.orchestrator.people_tools import relationship_shown_now
+
+    return relationship_shown_now()
 
 
 def _new_recipients(raw: Any) -> list[str] | str:

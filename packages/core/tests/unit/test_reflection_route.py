@@ -202,6 +202,30 @@ def test_lessons_are_listed_and_forgotten_like_misses(client: TestClient, ids: d
     assert gone["id"] == mine and gone["retired_reason"] == "forgotten"
 
 
+def test_went_right_counts_only_the_live_lessons_the_caller_sees(client: TestClient, ids: dict[str, int]) -> None:
+    mine = _lesson(ids["principal"], "s-1", "The board deck means the Q4 board workflow.")
+    session_store.create_session("web-ben", "Pay", NOW.isoformat(), ids["teammate"])
+    theirs = _lesson(ids["teammate"], "web-ben", "The price list means the partner price list.")
+    conn = lessons._connect(None)
+    try:
+        for lesson_id, person, turns in ((mine, ids["principal"], 1), (theirs, ids["teammate"], 2)):
+            for n in range(turns):
+                conn.execute(
+                    f"INSERT INTO {lessons.USES_TABLE} (lesson_id, turn_id, person_id, ts, verdict) "  # noqa: S608
+                    "VALUES (?, ?, ?, ?, 'fine')",
+                    (lesson_id, f"t-{lesson_id}-{n}", person, NOW.isoformat()),
+                )
+        conn.commit()
+    finally:
+        conn.close()
+    # The teammate's own chat is hidden from the owner, and so is its count.
+    assert client.get("/memories/reflection", headers=OWNER).json()["went_right"] == 1
+    assert client.get("/memories/reflection", headers=TEAMMATE).json()["went_right"] == 2
+    # A retired lesson no longer counts.
+    assert client.delete(f"/memories/reflection/lessons/{mine}", headers=OWNER).status_code == 204
+    assert client.get("/memories/reflection", headers=OWNER).json()["went_right"] == 0
+
+
 def test_each_miss_carries_its_replay_and_the_number_counts_the_callers_own(
     client: TestClient, ids: dict[str, int],
 ) -> None:

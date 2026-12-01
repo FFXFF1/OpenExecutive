@@ -145,16 +145,22 @@ def test_a_stopped_turn_keeps_a_finished_action_as_it_was() -> None:
 
 
 def test_a_write_whose_tool_never_makes_a_chip_is_not_called_failed() -> None:
-    # send_text and save_file send no action_taken even when they work.
+    # save_file sends no action_taken even when it works.
     tl = TurnTimeline(Clock())
-    tl.observe({"type": "activity", "label": "Sending a text…", "tool": "send_text"})
     tl.observe({"type": "activity", "label": "Saving the file…", "tool": "save_file"})
     done = tl.finish(())
     assert done is not None
-    assert [(s["label"], s["state"], s["kind"]) for s in done["steps"]] == [
-        ("Sent a text", "done", "do"),
-        ("Saved the file", "done", "do"),
-    ]
+    assert [(s["label"], s["state"], s["kind"]) for s in done["steps"]] == [("Saved the file", "done", "do")]
+
+
+def test_a_text_reads_as_sent_only_with_its_chip() -> None:
+    tl = TurnTimeline(Clock())
+    tl.observe({"type": "activity", "label": "Sending a text…", "tool": "send_text"})
+    tl.observe({"type": "action_taken", "tool": "send_text", "summary": "Texted Dana"})
+    tl.observe({"type": "activity", "label": "Sending a text…", "tool": "send_text"})
+    done = tl.finish(())
+    assert done is not None
+    assert [s["state"] for s in done["steps"]] == ["done", "tried"]
 
 
 def test_a_held_text_waits_even_though_its_tool_makes_no_chip() -> None:
@@ -170,13 +176,14 @@ def test_a_held_text_waits_even_though_its_tool_makes_no_chip() -> None:
 def test_only_the_held_tools_rounds_after_the_first_read_wait() -> None:
     tl = TurnTimeline(Clock())
     tl.observe({"type": "activity", "label": "Sending a text…", "tool": "send_text"})
+    tl.observe({"type": "action_taken", "tool": "send_text", "summary": "Texted Dana"})
     tl.observe({"type": "activity", "label": "Reading a web page…", "tool": "read_document"})
     tl.observe({"type": "activity", "label": "Saving the file…", "tool": "save_file"})
     tl.observe({"type": "activity", "label": "Texting Sam…", "tool": "send_text"})
     done = tl.finish(("A step",), held_tools=("send_text",))
     assert done is not None
     assert [(s["label"], s["state"]) for s in done["steps"]] == [
-        ("Sent a text", "done"),
+        ("Texted Dana", "done"),
         ("Read a web page", "done"),
         ("Saved the file", "done"),
         ("Texting Sam", "waits"),
@@ -207,6 +214,7 @@ def test_a_company_read_before_a_sent_text_is_not_the_outside_read() -> None:
     tl = TurnTimeline(Clock())
     tl.observe({"type": "activity", "label": "Searching your files…", "tool": "google_workspace__search_drive_files"})
     tl.observe({"type": "activity", "label": "Sending a text…", "tool": "send_text"})
+    tl.observe({"type": "action_taken", "tool": "send_text", "summary": "Texted Dana"})
     tl.observe({"type": "activity", "label": "Reading a web page…", "tool": "run_executive_research"})
     tl.observe({"type": "activity", "label": "Sending a text…", "tool": "send_text"})
     done = tl.finish(("A step",), held_tools=("send_text",))
@@ -458,6 +466,33 @@ def test_a_browser_round_names_the_site_and_the_rounds_on_its_page_keep_it() -> 
     ]
 
 
+def test_a_connected_apps_step_shows_the_apps_own_icon() -> None:
+    tl = TurnTimeline(Clock())
+    tl.observe({"type": "activity", "label": "Checking Stripe…", "tool": "read_business_app", "site": "stripe.com"})
+    live = tl.event()["steps"][0]
+    assert (live["state"], live["icon"], live["site"]) == ("current", "app", "stripe.com")
+    # A mail-shaped app tool still shows the app, and a page site never
+    # comes from the activity.
+    tl.observe({"type": "activity", "label": "Searching notes · Notion…", "tool": "notion__search", "site": "notion.so"})
+    tl.observe({"type": "activity", "label": "Looking at the page…", "tool": "browser_look", "site": "evil.com"})
+    tl.observe({"type": "activity", "label": "Checking HubSpot…", "tool": "read_business_app", "site": "127.0.0.1"})
+    steps = tl.finish()["steps"]
+    assert [(s["label"], s["icon"], s.get("site")) for s in steps] == [
+        ("Checked Stripe", "app", "stripe.com"),
+        ("Searched notes · Notion", "app", "notion.so"),
+        ("Looked at the page", "page", None),
+        ("Checked HubSpot", "app", None),
+    ]
+
+
+def test_same_line_rounds_in_two_apps_are_two_steps() -> None:
+    tl = TurnTimeline(Clock())
+    tl.observe({"type": "activity", "label": "Checking an app…", "tool": "read_app", "site": "stripe.com"})
+    tl.observe({"type": "activity", "label": "Checking an app…", "tool": "read_app", "site": "stripe.com"})
+    tl.observe({"type": "activity", "label": "Checking an app…", "tool": "read_app", "site": "hubspot.com"})
+    assert [s.get("site") for s in tl.finish()["steps"]] == ["stripe.com", "hubspot.com"]
+
+
 def test_an_address_the_model_asked_for_is_never_the_site() -> None:
     # A step that waits for the person's OK, or that failed, never ran: the
     # site it would have opened is not shown (nor fetched for its icon).
@@ -554,3 +589,17 @@ def test_looks_in_a_row_across_a_page_move_are_two_steps() -> None:
         ("Looked at a.com", "a.com"),
         ("Looked at login.b-idp.com", "login.b-idp.com"),
     ]
+
+
+def test_a_step_that_names_the_reader_says_you() -> None:
+    from openexecutive.orchestrator.turn_timeline import for_reader
+
+    tl = TurnTimeline(Clock())
+    evt = tl.observe({"type": "activity", "label": "Calling Rufus", "tool": "call_for_me"})
+    assert evt is not None
+    # Saved with the name; each reader gets their own wording.
+    assert evt["steps"][0]["label"] == "Calling Rufus"
+    assert for_reader(evt, ("Rufus",))["steps"][0]["label"] == "Calling you"
+    assert for_reader(evt, ("Dana",))["steps"][0]["label"] == "Calling Rufus"
+    assert evt["steps"][0]["label"] == "Calling Rufus"
+    assert for_reader(evt, ()) is evt

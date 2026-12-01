@@ -678,6 +678,10 @@ def top(payload: dict[str, Any], *, approver_id: int | None, viewer_id: int | No
     - ``title``: the card's title, naming the file it works on (``served``).
     - ``because``: why it waits in a few words ("it's about money"), for a
       one-line row (Home's Waiting on list); may be empty.
+    - ``stack`` and ``says``: the stack it sits in on Home's For you and the
+      words it would send, for that stack's one-line row (``stack_of``);
+      ``quick`` ("yes" or "") says the row shows all of it, so its Do it
+      may sit on the row (``quick_on_row``).
     """
     from openexecutive.people.store import get_person
 
@@ -724,7 +728,94 @@ def top(payload: dict[str, Any], *, approver_id: int | None, viewer_id: int | No
     title = ""
     with contextlib.suppress(Exception):
         title = str(served(payload).get("headline") or "")
-    return {"waiting_on": waiting_on, "started": started, "waits": waits, "title": title, "because": because}
+    stack, says = stack_of(payload)
+    return {
+        "waiting_on": waiting_on, "started": started, "waits": waits, "title": title, "because": because,
+        "stack": stack, "says": says, "quick": "yes" if quick_on_row(payload, stack, says, title) else "",
+    }
+
+
+# Held steps Home's For you stacks together, by the tool they run (the name
+# after a connected app's "__"): a text from the person's phone, an email.
+_STACKS: dict[str, str] = {
+    "send_text": "text",
+    "send_gmail_message": "email",
+    "send_mail": "email",
+}
+# Where the words a stacked step sends are kept: a text's `text`, Gmail's
+# `body`, Outlook's `body.message.body.content` (Graph's sendMail).
+_SAYS_KEYS = ("text", "body", "message", "content")
+
+
+def _words_and_html(value: Any, depth: int = 0) -> tuple[str, bool]:
+    """The words a step sends, and whether they're HTML: Gmail says so with
+    the step's `body_format`, Outlook with `contentType` beside `content`."""
+    if isinstance(value, str):
+        return value, False
+    if isinstance(value, dict) and depth < 4:
+        for key in _SAYS_KEYS:
+            found, html = _words_and_html(value.get(key), depth + 1)
+            if found.strip():
+                fmt = value.get("body_format") or value.get("contentType")
+                return found, html or str(fmt or "").lower() == "html"
+    return "", False
+
+
+def _words_in(value: Any, depth: int = 0) -> str:
+    return _words_and_html(value, depth)[0]
+
+
+SAYS_MAX = 160
+
+
+def quick_on_row(payload: dict[str, Any], stack: str, says: str, title: str) -> bool:
+    """Whether a stacked step's row may carry its card's Do it: only a text
+    whose row shows all of it (who it's to in the title, every word in
+    ``says``), whose card would offer nothing after Do it (a "next time"
+    rule) and on which nothing was said (Approve would send that). An email's subject and copies aren't on the row, so it opens its
+    card. Never raises."""
+    try:
+        # Once something was said on the card (``said_input``), Approve sends
+        # that, which the row doesn't show.
+        if stack != "text" or not title or not says or payload.get("offers") or payload.get("said_input"):
+            return False
+        # Who it's to, as named when it was held, must be in the row's title
+        # ("Text Dana"), not a bare "Send a text".
+        to_words = payload.get("to_words")
+        if not isinstance(to_words, str) or not to_words.strip() or to_words.strip() not in title:
+            return False
+        steps = held_steps(payload)
+        return len(steps) == 1 and " ".join(_words_in(steps[0]).split()) == says
+    except Exception:
+        return False
+
+
+def stack_of(payload: dict[str, Any]) -> tuple[str, str]:
+    """Which stack a held step sits in on Home's For you ("text", "email",
+    or "" for none), and the words it would send in one line, cut to
+    ``SAYS_MAX``, for that stack's row. A card that holds several steps is
+    in no stack. Never raises."""
+    try:
+        # Outlook's tools are hyphenated ("microsoft_365__send-mail").
+        tool = str(payload.get("tool") or "").rsplit("__", 1)[-1].replace("-", "_")
+        stack = _STACKS.get(tool, "")
+        steps = held_steps(payload)
+        if not stack or len(steps) != 1:
+            return "", ""
+        # What was said on the card is what Approve sends.
+        said = payload.get("said_input")
+        step = {**steps[0], **said} if isinstance(said, dict) else steps[0]
+        words, html = _words_and_html(step)
+        if html:
+            from openexecutive.integrations.workspace._html import html_to_text
+
+            words = html_to_text(words)
+        line = " ".join(words.split())
+        if len(line) > SAYS_MAX:
+            line = line[: SAYS_MAX - 1].rstrip() + "…"
+        return stack, line
+    except Exception:
+        return "", ""
 
 
 def held_top(decision_id: int, viewer_id: int | None) -> dict[str, str] | None:

@@ -4,9 +4,10 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { type FormEvent, Fragment, type ReactNode, useCallback, useEffect, useId, useState } from "react";
 
-import Icon from "@/components/Icon";
 import { ChatAppPickers } from "@/components/people/ChatAppPickers";
 import { PersonContactChanges, PersonContactNote } from "@/components/people/ContactChanges";
+import PersonCard, { CHANNELS } from "@/components/people/PersonCard";
+import RemovePerson, { SamePersonNotice, deleteLine } from "@/components/people/RemovePerson";
 import ReplyHabits from "@/components/people/ReplyHabits";
 import { TeamModeSwitch } from "@/components/people/TeamModeSwitch";
 import { usePageCrumb } from "@/components/shell/PageCrumb";
@@ -39,8 +40,8 @@ import {
   type WorkingStyle,
 } from "@/lib/api";
 import { assignNoticeLine } from "@/lib/assignNotice";
-import { DETAIL_LABELS, detailHref, detailsToText, detailText, textToDetails } from "@/lib/contactChanges";
-import { isContact, shouldSwitchToTeam } from "@/lib/peopleKinds";
+import { detailsToText, personLine, textToDetails } from "@/lib/contactChanges";
+import { hiddenFromViewer, isContact, shouldSwitchToTeam, withoutHidden } from "@/lib/peopleKinds";
 import { onLeaveLine, reachLine } from "@/lib/personReach";
 import { PageSpinner } from "@/components/ui/Spinner";
 
@@ -61,13 +62,6 @@ const ALL_SCOPES = [
   { value: "wildcard", label: "All (wildcard)", hint: "Receives anything no one else is scoped for, usually the owner." },
 ];
 
-const CHANNELS = [
-  { value: "any", label: "Where they last talked" },
-  { value: "email", label: "Email" },
-  { value: "slack", label: "Slack" },
-  { value: "discord", label: "Discord" },
-  { value: "telegram", label: "Telegram" },
-];
 
 const INPUT_CLS =
   "w-full h-11 px-3 rounded-xl bg-surface-input/60 border border-line text-[15px] text-fg placeholder-fg-subtle focus:outline-none focus:border-accent";
@@ -277,6 +271,7 @@ function OpenLoopsSection({
   const [assigning, setAssigning] = useState(false);
   const [assignError, setAssignError] = useState<string | null>(null);
   const [assigned, setAssigned] = useState<string | null>(null);
+  const [showAssign, setShowAssign] = useState(false);
 
   useEffect(() => {
     if (!canList) return;
@@ -326,6 +321,22 @@ function OpenLoopsSection({
 
   if (!canList && !canAssign) return null;
   const now = mountedAt;
+  // Nothing open: one line, and the form only once they want it.
+  if ((!canList || (loops !== null && loops.length === 0)) && !showAssign && !assigned && !error) {
+    return (
+      <section className="mt-4 rounded-2xl border border-line bg-surface-elevated px-5 py-3 flex items-center justify-between gap-3">
+        <p className="text-[15px]">
+          <span className="font-semibold text-fg">Tasks</span>
+          {canList && <span className="text-fg-muted"> · nothing open</span>}
+        </p>
+        {canAssign && (
+          <button type="button" onClick={() => setShowAssign(true)} className="min-h-11 text-sm font-semibold text-accent hover:underline">
+            + Assign
+          </button>
+        )}
+      </section>
+    );
+  }
   return (
     <section className="mt-8">
       <h2 className={SECTION_TITLE_CLS}>Tasks</h2>
@@ -571,6 +582,8 @@ export default function PersonDetailPage() {
   const [form, setForm] = useState({
     full_name: "",
     role: "",
+    company: "",
+    relationship: "",
     kind: "team" as PersonKind,
     email: "",
     // Other addresses, one per line or comma-separated.
@@ -621,6 +634,8 @@ export default function PersonDetailPage() {
   // Contacts are outside the team: no approvals, no reply SLA, no
   // availability windows, no departments — and nothing to chase.
   const contact = person ? isContact(person) : false;
+  const hidden = hiddenFromViewer({ viewerIsPrincipal, viewerPersonId, personId });
+  const seesDetails = !hidden.details;
   const formContact = form.kind === "contact" && !person?.is_principal;
 
   // Slack, Discord and Telegram by name, while editing (the principal's alone;
@@ -637,6 +652,8 @@ export default function PersonDetailPage() {
     setForm({
       full_name: p.full_name,
       role: p.role,
+      company: p.company ?? "",
+      relationship: p.relationship ?? "",
       kind: p.kind ?? "team",
       email: p.email ?? "",
       email_aliases: (p.email_aliases ?? []).join("\n"),
@@ -697,9 +714,12 @@ export default function PersonDetailPage() {
     try {
       const slaNum = Number(form.response_sla_hours);
       const wasContact = person ? isContact(person) : false;
-      const updated = await updatePerson(personId, {
+      // A field the API hid from this viewer arrived as "" or [] and stays as it is.
+      const updated = await updatePerson(personId, withoutHidden({
         full_name: trimmedName,
         role: form.role.trim(),
+        company: form.company.trim(),
+        relationship: form.relationship.trim(),
         // The principal is always on the team, and only the principal may
         // change anyone's kind; the server refuses otherwise.
         ...(person?.is_principal || !viewerIsPrincipal ? {} : { kind: form.kind }),
@@ -718,7 +738,7 @@ export default function PersonDetailPage() {
         // come back if the contact is later moved onto the team.
         authority_scope: formContact ? [] : form.authority_scope,
         availability: form.availability,
-      });
+      }, hidden));
       setPerson(updated);
       setEditing(false);
       setSaved(true);
@@ -734,14 +754,14 @@ export default function PersonDetailPage() {
   }
 
   async function doArchive() {
-    if (!window.confirm("Archive this person? Archiving removes them from routing and the active roster: they won't receive new assignments, but their history is preserved.")) return;
+    if (!person || !window.confirm(deleteLine(person.full_name))) return;
     setArchiving(true);
     setSaveErr(null);
     try {
       await archivePerson(personId);
       router.push("/people");
     } catch (e) {
-      setSaveErr(e instanceof Error ? e.message : "Archive failed");
+      setSaveErr(e instanceof Error ? e.message : "Couldn't delete them");
       setArchiving(false);
     }
   }
@@ -763,10 +783,12 @@ export default function PersonDetailPage() {
       ]
     : [];
   const activeTab: PersonTab = tabs.some((t) => t.id === tab) ? tab : "overview";
-  const menuItems =
-    person && !person.is_principal && !person.archived
-      ? [{ label: archiving ? "Archiving…" : "Archive person", danger: true, disabled: archiving, onSelect: () => void doArchive() }]
-      : [];
+  const menuItems = [
+    ...(person && !editing ? [{ label: "Edit all details", onSelect: () => setEditing(true) }] : []),
+    ...(person && !person.is_principal && !person.archived
+      ? [{ label: archiving ? "Deleting…" : "Delete", danger: true, disabled: archiving, onSelect: () => void doArchive() }]
+      : []),
+  ];
 
   return (
     <div className="flex flex-col h-full bg-surface">
@@ -792,7 +814,7 @@ export default function PersonDetailPage() {
                     {person.full_name}
                   </h1>
                   <div className="mt-1 flex flex-wrap items-center gap-2">
-                    <span className="text-[15px] text-fg-muted">{person.role || "No role set"}</span>
+                    <span className="text-[15px] text-fg-muted">{personLine(person) || "No role set"}</span>
                     {person.is_principal && (
                       <span className="inline-block px-2 py-0.5 rounded-full text-xs font-medium bg-accent/10 text-accent">
                         Owner
@@ -805,7 +827,7 @@ export default function PersonDetailPage() {
                     )}
                     {person.archived && (
                       <span className="inline-block px-2 py-0.5 rounded-full text-xs font-medium bg-rose-500/10 text-rose-500">
-                        Archived
+                        Deleted
                       </span>
                     )}
                   </div>
@@ -835,13 +857,19 @@ export default function PersonDetailPage() {
                       </Button>
                     </>
                   ) : (
-                    <Button variant="primary" onClick={() => setEditing(true)}>
-                      Edit
-                    </Button>
+                    activeTab !== "overview" && (
+                      <Button onClick={() => setEditing(true)}>
+                        Edit
+                      </Button>
+                    )
                   )}
                   <OverflowMenu label={`More actions for ${person.full_name}`} items={menuItems} />
                 </div>
               </div>
+
+              {viewerIsPrincipal && !person.archived && !person.is_principal && !editing && (
+                <SamePersonNotice person={person} onMerged={(into) => router.push(`/people/${into.id}`)} />
+              )}
 
               {saveErr && (
                 <div className="mb-4 p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-[15px]">
@@ -858,13 +886,12 @@ export default function PersonDetailPage() {
               <div {...(tabs.length > 1 ? sectionPanelProps(tabsId, activeTab) : {})}>
               {activeTab === "overview" && (
                 <>
-              {viewerIsPrincipal && !editing && !person.is_principal && contactChanges.length > 0 && (
-                <PersonContactChanges changes={contactChanges} onChanged={reloadAfterUndo} />
+              {/* A new name shows here; every other change shows on its own line of the card. */}
+              {viewerIsPrincipal && !editing && !person.is_principal && contactChanges.some((c) => c.field === "full_name") && (
+                <PersonContactChanges changes={contactChanges.filter((c) => c.field === "full_name")} onChanged={reloadAfterUndo} />
               )}
-              {viewerIsPrincipal && !editing && !person.is_principal && <PersonContactNote note={contactNote} personId={personId} onChange={setContactNote} />}
-              {/* Core fields */}
+              {editing ? (
               <section className="rounded-2xl border border-line bg-surface-elevated px-5">
-                {editing ? (
                   <div className="py-5 space-y-4">
                     {/* Always-visible in edit mode */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -877,13 +904,34 @@ export default function PersonDetailPage() {
                         />
                       </label>
                       <label className={LABEL_CLS}>
-                        {formContact ? "Role and company" : "Role"}
+                        Role
                         <input
                           value={form.role}
                           onChange={(e) => setForm((f) => ({ ...f, role: e.target.value }))}
                           className={INPUT_CLS}
                         />
                       </label>
+                      <label className={LABEL_CLS}>
+                        Company
+                        <input
+                          value={form.company}
+                          maxLength={200}
+                          onChange={(e) => setForm((f) => ({ ...f, company: e.target.value }))}
+                          className={INPUT_CLS}
+                        />
+                      </label>
+                      {!person.is_principal && viewerIsPrincipal && (
+                        <label className={LABEL_CLS}>
+                          Relationship
+                          <input
+                            value={form.relationship}
+                            maxLength={80}
+                            placeholder="Wife, son, accountant…"
+                            onChange={(e) => setForm((f) => ({ ...f, relationship: e.target.value }))}
+                            className={INPUT_CLS}
+                          />
+                        </label>
+                      )}
                     </div>
 
                     {!person.is_principal && viewerIsPrincipal && (
@@ -925,6 +973,7 @@ export default function PersonDetailPage() {
                       </span>
                     </label>
 
+                    {seesDetails && (
                     <label className={LABEL_CLS}>
                       Phone, website and more
                       <textarea
@@ -938,6 +987,7 @@ export default function PersonDetailPage() {
                         One per line: Phone, Mobile, Website, LinkedIn, Profile or Address.
                       </span>
                     </label>
+                    )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
@@ -1011,65 +1061,45 @@ export default function PersonDetailPage() {
 
                     </DisclosureSection>
                   </div>
-                ) : (
-                  <ul className="divide-y divide-line">
-                    {[
-                      {
-                        icon: "mail" as const,
-                        text: person.email ?? "No email",
-                        sub: (person.email_aliases ?? []).length > 0 ? `Also ${(person.email_aliases ?? []).join(", ")}` : null,
-                      },
-                      {
-                        icon: "chat" as const,
-                        text: reachLine(person, { self: viewerPersonId === personId, contact }),
-                        sub: null,
-                      },
-                      ...(onLeaveLine(person.on_leave_until)
-                        ? [{ icon: "pause" as const, text: onLeaveLine(person.on_leave_until) ?? "", sub: null }]
-                        : []),
-                    ].map((row) => (
-                      <li key={row.icon} className="flex items-start gap-3 py-3.5">
-                        <Icon name={row.icon} size="w-4 h-4" className="mt-1 text-fg-subtle flex-shrink-0" />
-                        <div className="min-w-0">
-                          <p className="text-[15px] text-fg break-words">{row.text}</p>
-                          {row.sub && <p className="text-sm text-fg-muted break-words">{row.sub}</p>}
-                        </div>
-                      </li>
-                    ))}
-                    {(person.details ?? []).length > 0 && (
-                      <li className="flex items-start gap-3 py-3.5">
-                        <Icon name="user" size="w-4 h-4" className="mt-1 text-fg-subtle flex-shrink-0" />
-                        <dl className="min-w-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-                          {(person.details ?? []).map((d) => {
-                            const href = detailHref(d);
-                            return (
-                              <Fragment key={`${d.kind}:${d.value}`}>
-                                <dt className="text-sm text-fg-subtle">{DETAIL_LABELS[d.kind]}</dt>
-                                <dd className="text-[15px] text-fg break-words min-w-0">
-                                  {href ? (
-                                    <a
-                                      href={href}
-                                      className="text-accent hover:underline"
-                                      {...(href.startsWith("https:") ? { target: "_blank", rel: "noopener noreferrer" } : {})}
-                                    >
-                                      {detailText(d)}
-                                    </a>
-                                  ) : (
-                                    detailText(d)
-                                  )}
-                                </dd>
-                              </Fragment>
-                            );
-                          })}
-                        </dl>
-                      </li>
-                    )}
-                  </ul>
-                )}
-                {!editing && viewerIsPrincipal && !person.archived && !contact && (
-                  <ReplyHabits person={person} onUpdated={(p) => { setPerson(p); resetForm(p); }} />
-                )}
               </section>
+              ) : (
+                <PersonCard
+                  person={person}
+                  canEdit={viewerIsPrincipal && !person.archived}
+                  showsRelationship={viewerIsPrincipal}
+                  showsDetails={seesDetails}
+                  changes={person.is_principal ? [] : contactChanges}
+                  reach={reachLine(person, { self: viewerPersonId === personId, contact })}
+                  reachExtra={
+                    onLeaveLine(person.on_leave_until) ? (
+                      <p className="text-sm text-fg-muted">{onLeaveLine(person.on_leave_until)}</p>
+                    ) : null
+                  }
+                  onSaved={(p) => {
+                    setPerson(p);
+                    resetForm(p);
+                  }}
+                  onChangesChanged={reloadAfterUndo}
+                >
+                  {viewerIsPrincipal && !person.archived && !contact && (
+                    <ReplyHabits person={person} onUpdated={(p) => { setPerson(p); resetForm(p); }} />
+                  )}
+                </PersonCard>
+              )}
+
+              {viewerIsPrincipal && !editing && !person.is_principal && (
+                <div className="mt-4">
+                  <PersonContactNote note={contactNote} personId={personId} onChange={setContactNote} compact />
+                </div>
+              )}
+
+              {viewerIsPrincipal && !editing && !person.archived && !person.is_principal && (
+                <RemovePerson
+                  person={person}
+                  onDeleted={() => router.push("/people")}
+                  onMerged={(into) => router.push(`/people/${into.id}`)}
+                />
+              )}
 
               {!person.archived && !contact && (
                 <OpenLoopsSection

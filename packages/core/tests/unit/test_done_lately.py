@@ -241,3 +241,22 @@ def test_a_text_on_its_way_or_unsure_is_shown_as_such(monkeypatch: pytest.Monkey
     assert "on its way from their phone: Text Curt Floener" in block
     assert "may have gone (their browser couldn't tell): Text Dana Ruiz" in block
     assert "done: Text" not in block
+
+
+def test_a_text_booked_for_later_is_shown_as_booked(monkeypatch: pytest.MonkeyPatch, roster: SimpleNamespace) -> None:
+    # Not "on its way": asked "did you text Dana?", it must not say it went.
+    from openexecutive.delegation import texts
+
+    _step(monkeypatch, roster.principal, tool="send_text", status=ttl.SENDING, to="", summary="Text Dana Ruiz")
+    conn = sqlite3.connect(str(episodic.DB_PATH))
+    try:
+        (log_id,) = conn.execute(f"SELECT max(id) FROM {ttl.LOG_TABLE}").fetchone()
+    finally:
+        conn.close()
+    send = texts.queue_send(
+        roster.principal, "See you at 9", to_number="555 201 3344", send_at=datetime.now(UTC) + timedelta(days=1),
+    )
+    texts.link_log(send.id, int(log_id))
+    block = ttl.done_lately_block(_web(roster.principal))
+    assert "from their phone, not sent yet: Text Dana Ruiz" in block and "booked for " in block
+    assert "on its way from their phone" not in block

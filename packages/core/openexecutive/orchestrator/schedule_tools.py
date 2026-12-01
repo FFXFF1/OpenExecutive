@@ -531,7 +531,8 @@ SCHEDULE_FOLLOWUP_TOOL: dict[str, Any] = {
                 "description": (
                     "Only for one that repeats: 'daily@HH:MM' or 'weekly@DOW@HH:MM' "
                     "(mon..sun), in the company's time zone ('every Monday 9am' is "
-                    "'weekly@mon@09:00')."
+                    "'weekly@mon@09:00'), or 'every@Nm' / 'every@Nh' for any interval "
+                    "('hourly' is 'every@1h', 'every 15 minutes' is 'every@15m')."
                 ),
             },
             "department": {
@@ -918,7 +919,7 @@ async def handle_schedule_followup(tool_input: dict[str, Any]) -> str:
 
         if not is_valid_cadence_spec(repeat):
             return json.dumps({
-                "error": f"repeat {repeat!r} can't be read: use 'daily@HH:MM' or 'weekly@DOW@HH:MM'.",
+                "error": f"repeat {repeat!r} can't be read: use 'daily@HH:MM', 'weekly@DOW@HH:MM' or 'every@Nm' / 'every@Nh' (hourly is 'every@1h').",
             })
     parsed_utc = parsed.astimezone(UTC)
 
@@ -1414,9 +1415,13 @@ async def handle_lookup_person(tool_input: dict[str, Any]) -> str:
     # Contacts, and everyone's phone numbers and addresses, only on the
     # principal's own verified turn — the same rule as list_people. Anyone
     # else gets the team exactly as if no contact existed.
-    from openexecutive.orchestrator.people_tools import contacts_reachable_now
+    from openexecutive.orchestrator.people_tools import (
+        contacts_reachable_now,
+        relationship_shown_now,
+    )
 
     private_ok = contacts_reachable_now()
+    show_relationship = relationship_shown_now()
     if private_ok:
         audit_query = ""
     try:
@@ -1430,11 +1435,16 @@ async def handle_lookup_person(tool_input: dict[str, Any]) -> str:
     for p in people:
         name = (p.full_name or "").lower()
         role = (p.role or "").lower()
-        if query in name or (role and query in role):
+        company = (p.company or "").lower()
+        # Who they are to the principal ("son") only where it is shown.
+        relationship = (p.relationship or "").lower() if show_relationship else ""
+        if query in name or any(query in text for text in (role, company, relationship) if text):
             matches.append({
                 "person_id": p.id,
                 "full_name": p.full_name,
                 "role": p.role,
+                **({"company": p.company} if p.company else {}),
+                **({"relationship": p.relationship} if p.relationship and show_relationship else {}),
                 "is_principal": p.is_principal,
                 "email": p.email,
                 "slack_user_id": p.slack_user_id,
@@ -1455,7 +1465,9 @@ async def handle_lookup_person(tool_input: dict[str, Any]) -> str:
     team_matches = sum(
         1 for p in people
         if p.kind == "team" and (
-            query in (p.full_name or "").lower() or (p.role and query in p.role.lower())
+            query in (p.full_name or "").lower()
+            or (p.role and query in p.role.lower())
+            or (p.company and query in p.company.lower())
         )
     )
     if team_matches:

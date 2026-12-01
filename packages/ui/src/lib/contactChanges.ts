@@ -29,6 +29,12 @@ export function changeReason(change: ContactChange): string {
       return `They emailed you ${times(change.evidence)} lately.`;
     case "asked":
       return "You asked in chat.";
+    case "called":
+      return "You had me call them.";
+    case "told":
+      return change.field === "role" || change.field === "relationship"
+        ? "You told me who they are."
+        : "You told me how to reach them.";
     case "from_line":
       return "From their own emails.";
     case "signature":
@@ -38,7 +44,8 @@ export function changeReason(change: ContactChange): string {
 
 /** What a changed field is called on a person's page. */
 export function fieldLabel(field: ContactChange["field"]): string {
-  if (field === "role") return "Role and company";
+  if (field === "role") return "Role";
+  if (field === "relationship") return "Relationship";
   if (field === "full_name") return "Name";
   if (field === "email_alias") return "Other address";
   if (field === "contact") return "Contact";
@@ -48,11 +55,15 @@ export function fieldLabel(field: ContactChange["field"]): string {
 export function changeLine(change: ContactChange): ChangeLine {
   const tag = change.status === "suggested" ? "Suggested" : change.action === "add" ? "Added" : "Updated";
   if (change.action === "add") {
-    return { tag, title: change.full_name, detail: `${change.email}. ${changeReason(change)}` };
+    // Someone known by a number (a call) has no address: the number says who.
+    const how = change.email.startsWith("tel:") ? change.new_value : change.email;
+    return { tag, title: change.full_name, detail: `${how}. ${changeReason(change)}` };
   }
   const what =
     change.field === "role"
       ? `Role is now ${change.new_value}.`
+      : change.field === "relationship"
+        ? `They are your ${change.new_value.toLowerCase()}.`
       : change.field === "full_name"
         ? `Name is now ${change.new_value}.`
         : change.field === "email_alias"
@@ -68,6 +79,30 @@ export function keeperBlocked(status: string): string | null {
     return "It starts once your own mailbox is connected in As you.";
   }
   return null;
+}
+
+/** What the Executive last set on one field of a person (the newest
+ * applied change), and how many it made there in all; null when none. */
+export function fieldChange(
+  changes: ContactChange[],
+  field: ContactChange["field"],
+  value?: string,
+): { latest: ContactChange; count: number } | null {
+  const made = changes.filter(
+    (c) => c.action === "update" && c.status === "applied" && c.field === field && (value === undefined || c.new_value === value),
+  );
+  if (made.length === 0) return null;
+  const latest = made.reduce((a, b) => (b.created_at > a.created_at || (b.created_at === a.created_at && b.id > a.id) ? b : a));
+  return { latest, count: made.length };
+}
+
+/** The line under someone's name: who they are to you, their role and
+ * company ("Wife", "Head of Marketing · ForeAct Labs"), or "". */
+export function personLine(person: { role: string; company?: string; relationship?: string }): string {
+  const role = person.role.trim();
+  const company = (person.company ?? "").trim();
+  const work = role && company ? `${role} · ${company}` : role || company;
+  return [person.relationship?.trim(), work].filter(Boolean).join(" · ");
 }
 
 /** The line on a person's page about how they were added, or null. */

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DeferredForget, learningStats, nowRight, toggleAll, unhelpfulLessonIds } from "../src/lib/learning.ts";
+import { DeferredForget, learningStats, nowRight, thirdStat, toggleAll, unhelpfulLessonIds } from "../src/lib/learning.ts";
 
 test("the card counts only what went right: live lessons, times used, misses now right", () => {
   const lessons = [
@@ -9,8 +9,16 @@ test("the card counts only what went right: live lessons, times used, misses now
     { retired_at: "2026-10-20T00:00:00Z", shown: 9 },
   ];
   const misses = [{ replay_state: "closed" }, { replay_state: "open" }, { replay_state: "evidence" }];
-  assert.deepEqual(learningStats(lessons, misses), { lessons: 2, uses: 5, nowRight: 1 });
-  assert.deepEqual(learningStats([], []), { lessons: 0, uses: 0, nowRight: 0 });
+  assert.deepEqual(learningStats(lessons, misses, 3), { lessons: 2, uses: 5, nowRight: 1, wentRight: 3 });
+  assert.deepEqual(learningStats([], []), { lessons: 0, uses: 0, nowRight: 0, wentRight: 0 });
+});
+
+test("the third number never shows a 0: now right, else went right with a lesson, else none", () => {
+  const stats = (nowRight, wentRight) => ({ lessons: 9, uses: 1033, nowRight, wentRight });
+  assert.deepEqual(thirdStat(stats(2, 18)), { value: 2, kind: "now_right" });
+  assert.deepEqual(thirdStat(stats(0, 18)), { value: 18, kind: "went_right" });
+  assert.equal(thirdStat(stats(0, 0)), null);
+  assert.equal(thirdStat({ lessons: 0, uses: 0, nowRight: 0, wentRight: 18 }), null);
 });
 
 test("Now gets right lists only the misses the nightly recheck passed", () => {

@@ -495,7 +495,7 @@ export function ReplyCardItem({
       disabled={busy}
       onChange={setNextTime}
       label={followUp ? "Send to them on its own next time" : `Send to ${firstName} on its own next time`}
-      help="Everything sent as you to them goes on its own from then on, where Approvals lets it. Undo it on Delegate."
+      help="Everything sent as you to them goes on its own from then on, where Approvals lets it. Undo it on Handled."
     />
   ) : null;
   const sendLabel = sendButtonLabel(card, "Send");

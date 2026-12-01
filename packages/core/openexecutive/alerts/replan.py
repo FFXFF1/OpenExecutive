@@ -70,6 +70,12 @@ SYSTEM = (
     "- go: true only when the person told you to go ahead now (\"yes\", "
     "\"do it\", \"send it\", \"go ahead and ...\"), false when they only "
     "changed or asked about the plan.\n"
+    "- talk: true when the person asks you something or asks for something "
+    "to see or know now (a link, a closer look, why, more detail) rather "
+    "than only changing the plan or saying go; another turn answers them. "
+    "Leave the plan empty then, unless the same line also changes the plan "
+    "(\"why Dan? send it to Sarah instead\"): then write the changed plan "
+    "too, and say what you changed in reply.\n"
     "- reply: one short sentence to the person, as I, saying what you "
     "changed, or that you are on it when go is true. Plain words, no "
     "apology, no question.\n"
@@ -100,6 +106,7 @@ def _tool() -> dict[str, Any]:
                 "plan": {"type": "string", "description": "The new plan, as I."},
                 "label": {"type": "string", "description": "Its button, a few words."},
                 "go": {"type": "boolean", "description": "They said to go ahead now."},
+                "talk": {"type": "boolean", "description": "They asked something or asked for something now."},
                 "reply": {"type": "string", "description": "What you say back, as I."},
                 "others": {"type": "array", "items": option},
             },
@@ -124,6 +131,8 @@ class NewPlan(BaseModel):
     reply: str
     label: str = ""
     go: bool = False
+    # They asked something or asked for something now: a talk turn answers.
+    talk: bool = False
     # Other ways to go, as (label, plan) pairs.
     others: list[tuple[str, str]] = []
 
@@ -382,7 +391,10 @@ def parse_plan(data: dict[str, Any]) -> NewPlan:
         o_plan = _one_text(other.get("plan"), PLAN_MAX_CHARS)
         if o_label and o_plan and o_plan != plan and o_label != label:
             others.append((o_label, o_plan))
-    return NewPlan(plan=plan, reply=reply, label=label, go=data.get("go") is True, others=others[:2])
+    return NewPlan(
+        plan=plan, reply=reply, label=label, go=data.get("go") is True, others=others[:2],
+        talk=data.get("talk") is True,
+    )
 
 
 def _take_call_slot(now: float, caller_key: str = "") -> None:

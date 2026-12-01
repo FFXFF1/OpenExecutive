@@ -305,6 +305,27 @@ async def test_a_chat_tool_step_runs_inside_its_workflow(
 
 
 @pytest.mark.asyncio
+async def test_a_search_with_no_result_is_not_sent_back_with_tool_results(
+    monkeypatch: pytest.MonkeyPatch, step_env: None
+) -> None:
+    async def list_people(tool_input: dict[str, Any]) -> str:
+        return "Ana"
+
+    _handlers(monkeypatch, list_people=list_people)
+    search = _Block(type="server_tool_use", id="srv_1", name="web_search", input={"query": "q"})
+    call = SimpleNamespace(type="tool_use", id="tu_1", name="oe__list_people", input={})
+    provider = _Provider([
+        SimpleNamespace(content=[search, call], stop_reason="tool_use"),
+        SimpleNamespace(content=[SimpleNamespace(type="text", text="Done.")], stop_reason="end_turn"),
+    ])
+    out = await _run_step(monkeypatch, provider, ["oe__list_people", "oe__web_search"])
+    sent = provider.calls[1]["messages"][-2]
+    assert sent["role"] == "assistant"
+    assert [b["type"] for b in sent["content"]] == ["tool_use"]
+    assert out[-1][0] == "output"
+
+
+@pytest.mark.asyncio
 async def test_paused_web_searches_do_not_use_up_the_steps_turns(
     monkeypatch: pytest.MonkeyPatch, step_env: None
 ) -> None:

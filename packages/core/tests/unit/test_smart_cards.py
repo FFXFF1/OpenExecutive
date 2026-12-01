@@ -123,6 +123,10 @@ def test_an_answer_carries_on_the_work(client: TestClient, db: Path, turns: _Tur
     # The answer is theirs, after the quoted card.
     assert message.index("</proposal>") < message.index("My answer:\nThe spring launch, two features")
     assert "The spring launch, two features" in turns.calls[0]["memory_text"]
+    # Chat notes read their answer alone, never the card's question.
+    assert turns.calls[0]["notes_text"] == "The spring launch, two features"
+    # What it answers goes with it, as what the answer means, never as theirs.
+    assert turns.calls[0]["notes_context"]
     assert alert_store.get_alert(aid).status == "ack"  # type: ignore[union-attr]
     assert any(e == "alert_answered" for e, _ in events)
     # Once only.

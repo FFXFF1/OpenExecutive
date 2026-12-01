@@ -69,6 +69,22 @@ def test_cut_off_tool_call_never_runs_and_the_turn_carries_on() -> None:
     assert labels == [CUT_OFF_LABEL]
 
 
+def test_a_cut_off_app_call_names_no_app() -> None:
+    provider = _ScriptedProvider(
+        [
+            _FinalMsg(
+                [_ToolUseBlock("big", "call_tool", {"name": "stripe__create_invoice", "arguments": {}})],
+                "max_tokens",
+            ),
+            _FinalMsg([_TextBlock("Done.")], "end_turn"),
+        ]
+    )
+    items = asyncio.run(_run(provider))
+    acts = [i for i in items if isinstance(i, dict) and i.get("type") == "activity"]
+    assert [a["label"] for a in acts] == [CUT_OFF_LABEL]
+    assert "site" not in acts[0]
+
+
 def test_cut_off_reply_text_carries_on() -> None:
     provider = _ScriptedProvider(
         [

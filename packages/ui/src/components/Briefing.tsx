@@ -16,6 +16,7 @@ import {
   getAlertApproval,
   getDelegation,
   getToday,
+  heldCardTop,
   rejectDecision,
   rerunWorkflowRun,
   snoozeAlert,
@@ -24,8 +25,11 @@ import {
   type RightNowRow,
   type Today,
 } from "@/lib/api";
+import { MAX_FILES_PER_TURN, dragHasFiles, filesFromTransfer, mergePickedFiles } from "@/lib/file-attachments";
 import { greeting, homeHeadline, teamOffTrack, waitingNote, waitingOnTeam, watchingRow } from "@/lib/briefingSummary";
 import { ForYouRows } from "./briefing/ForYouRows";
+import { ForYouStack, type StackRow } from "./briefing/ForYouStack";
+import { saysLine, stackByKind, type StackKind } from "@/lib/forYouStacks";
 import { OnMyOwn } from "./briefing/TakeOnOffer";
 import { cardFromSearch } from "@/lib/cardMentions";
 import { FIRST_RUN_LINKS } from "@/lib/firstRun";
@@ -53,6 +57,7 @@ import { MonitoringPanelBody } from "./briefing/AwarenessPanels";
 import DoneForYou from "./briefing/DoneForYou";
 import TakeOn from "./briefing/TakeOn";
 import { anyWorking } from "@/lib/doneForYou";
+import FirstLookCard from "./briefing/FirstLookCard";
 import FirstWeekCard from "./briefing/FirstWeekCard";
 import { RightNowItem } from "./briefing/RightNow";
 import WaitingElsewhereRow from "./briefing/WaitingElsewhere";
@@ -75,7 +80,7 @@ export { ProposalCard };
 // you can answer, then one quiet row each for whose OK the team's cards wait
 // on, what's overdue or at risk, and what changed on the watches. What I'm
 // doing: what it's following up on, what it did in the last day, and what
-// it already does on its own. I could also: steps it offers to take next.
+// it already does on its own. Ideas: steps it offers to take next.
 
 // "Needs you" shows this many cards before a "Show N more" toggle.
 const NEEDS_YOU_VISIBLE = 3;
@@ -97,6 +102,10 @@ interface BriefingProps {
   onContinue?: ContinueHandler;
   // Opens one of the reader's chats in place (Done for you's See / Watch).
   onOpenChat?: (sessionId: string, watch?: boolean) => void;
+  // A file dropped or pasted on the ask box: a new chat opens with the files
+  // added and the words typed so far, to send from there.
+  // `notes`: a line for each file left out, shown in the new chat.
+  onAttach?: (files: File[], text: string, notes: string[]) => void;
   // Set to true when this Briefing is the root landing surface — adds the
   // greeting header.
   showHeader?: boolean;
@@ -108,7 +117,7 @@ interface BriefingProps {
   banner?: React.ReactNode;
 }
 
-export default function Briefing({ onContinue, onOpenChat, showHeader = false, firstName, banner }: BriefingProps) {
+export default function Briefing({ onContinue, onOpenChat, onAttach, showHeader = false, firstName, banner }: BriefingProps) {
   // Solo (one person, just for themselves): no departments, roster or
   // cross-team lanes — see the `solo` branches below.
   const { mode } = useWorkspace();
@@ -138,6 +147,8 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
   const [askDictating, setAskDictating] = useState(false);
   const [askHeardPending, setAskHeardPending] = useState("");
   const [askMicError, setAskMicError] = useState<string | null>(null);
+  const [askFileError, setAskFileError] = useState<string | null>(null);
+  const [askDragging, setAskDragging] = useState(false);
   const askInputRef = useRef<HTMLInputElement | null>(null);
 
   // Re-pull /today after a server-side mutation (e.g. a decision approve/reject)
@@ -372,6 +383,23 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
   const weeklyReview = useWeeklyReview(solo);
 
   // Hand an Ask-box question to chat as the user's own words.
+  // Files dropped on or pasted into the ask box go on to a chat with them.
+  const attachToAsk = (files: File[], types: readonly string[] | DOMStringList, paste = false): boolean => {
+    const got = filesFromTransfer(files, types, { paste });
+    if (got.files.length === 0 && got.rejected.length === 0) return false;
+    const { files: kept, rejected, capped } = mergePickedFiles([], got.files);
+    const lines = [...got.rejected, ...rejected];
+    if (capped) {
+      lines.push(`Up to ${MAX_FILES_PER_TURN} files go with one message.`);
+    }
+    if (kept.length > 0 && onAttach) {
+      onAttach(kept, askText.trim(), lines);
+      return true;
+    }
+    setAskFileError(lines.join(" ") || null);
+    return true;
+  };
+
   const submitAsk = () => {
     const text = askText.trim();
     if (!text || !onContinue || askDictating) return;
@@ -495,7 +523,7 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
     0,
     teamOffTrack(departments, today?.people ?? []) || actOn.length > 0 || Boolean(watched),
   );
-  // "Already on my own", from I could also's list, shown under What I'm doing.
+  // "Already on my own", from Ideas' list, shown under What I'm doing.
   const [ownWork, setOwnWork] = useState<string[]>([]);
   const watchingItems = today?.watching ?? [];
   const showDoing = doneRows.length > 0 || watchingItems.length > 0 || ownWork.length > 0;
@@ -516,6 +544,10 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
     // Closes it the way its own Skip would, and drops it from the page.
     clear: () => Promise<void>;
     render: (emphasized: boolean) => React.ReactNode;
+    // A text or an email: after the first card it sits in its kind's stack
+    // as one row (lib/forYouStacks.ts, briefing/ForYouStack.tsx).
+    stack?: StackKind;
+    row?: StackRow;
   };
   const hideAlerts = (ids: number[]) =>
     setActedAlertIds((prev) => {
@@ -530,6 +562,46 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
     else await ackAlert(p.alert_id, "dismissed");
     hideAlerts([p.alert_id]);
   };
+  // A reply's row in the Email stack. Its Send always first shows who it
+  // goes to and from which mailbox (the card's ask step), so the row's
+  // Review opens the card rather than sending from the row.
+  const replyStackRow = (card: (typeof replies.cards)[number]): Pick<QueueItem, "stack" | "row"> => {
+    if (card.status === "executing") return {};
+    return {
+      stack: "email",
+      row: {
+        title: `Reply to ${card.from_name || card.from_email}`,
+        line: saysLine(card.draft_body.replace(/\s+/g, " ")) || card.subject,
+        doLabel: "Review",
+        onDo: async () => "open",
+      },
+    };
+  };
+  // A held text or email (its top's `stack`). Do it sits on the row only
+  // when the row shows all of it (`quick`: a short text, its card offering
+  // nothing after Do it) and nothing was said on the card; otherwise the
+  // row's Review opens the card.
+  const heldStackRow = (p: ProposalItem): Pick<QueueItem, "stack" | "row"> => {
+    const top = heldCardTop(p.view?.top);
+    const id = p.decision_instance_id;
+    if (p.view?.panel !== "held" || !top?.stack || id == null) return {};
+    const quick = top.quick && (p.view?.turns.length ?? 0) === 0;
+    return {
+      stack: top.stack,
+      row: {
+        title: top.title || p.headline,
+        line: saysLine(top.says),
+        doLabel: quick ? "Do it" : "Review",
+        onDo: quick
+          ? async () => {
+              await approveDecision(id);
+              hideAlerts([p.alert_id]);
+              return "done";
+            }
+          : async () => "open",
+      },
+    };
+  };
   const queue: QueueItem[] = waitedOnFirst<QueueItem>([
     // What's waiting that has no card (mail it couldn't draft, unsent
     // drafts, chat asks): one row each, first, since it came in first.
@@ -543,6 +615,7 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
       key: `reply-${card.decision_id}`,
       at: card.created_at,
       keep: card.status === "executing",
+      ...replyStackRow(card),
       clear: async () => {
         await dismissReplyCard(card.decision_id);
         replies.gone(card.decision_id);
@@ -609,6 +682,7 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
         keep: Boolean(p.roster_request),
         waited: Boolean(p.waiting_on),
         clear: () => clearProposal(p),
+        ...heldStackRow(p),
         render: (emphasized: boolean) => (
           <ProposalCard
             proposal={p}
@@ -643,8 +717,12 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
     new Date(),
     (item) => Boolean(item.keep),
   );
-  const visibleQueue = showAllNeedsYou ? currentQueue : currentQueue.slice(0, NEEDS_YOU_VISIBLE);
-  const hiddenCount = currentQueue.length - visibleQueue.length;
+  // The first card stays full; texts and emails after it stack by kind. The
+  // first few entries show (a stack counts as one), the rest behind a toggle.
+  const stacked = stackByKind(currentQueue);
+  const visibleEntries = showAllNeedsYou ? stacked : stacked.slice(0, NEEDS_YOU_VISIBLE);
+  const entrySize = (e: (typeof stacked)[number]) => (e.type === "item" ? 1 : e.items.length);
+  const hiddenCount = stacked.slice(visibleEntries.length).reduce((n, e) => n + entrySize(e), 0);
   const handleClearOlder = async () => {
     setClearingOlder(true);
     setOlderNotice(null);
@@ -660,6 +738,7 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
   // The first week: the first-week card takes the page's top slot, so the
   // day isn't called quiet and the summary line points at it.
   const firstWeekCard = today?.first_week_card ?? null;
+  const firstLook = today?.first_look ?? null;
   const firstWeek = Boolean(today?.first_week);
   // With nothing waiting, Needs you isn't shown: the summary line says
   // all clear. It stays in the first week, where its empty line points at
@@ -734,13 +813,35 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
                 e.preventDefault();
                 submitAsk();
               }}
-              className="ask-box flex items-center gap-2 rounded-2xl p-2 pl-4 transition-shadow"
+              onDragOver={(e) => {
+                if (!onAttach || !dragHasFiles(e.dataTransfer?.types)) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "copy";
+                setAskDragging(true);
+              }}
+              onDragLeave={() => setAskDragging(false)}
+              onDrop={(e) => {
+                if (!onAttach || !dragHasFiles(e.dataTransfer?.types)) return;
+                e.preventDefault();
+                setAskDragging(false);
+                attachToAsk(Array.from(e.dataTransfer.files), e.dataTransfer.types);
+              }}
+              className={`ask-box flex items-center gap-2 rounded-2xl p-2 pl-4 transition-shadow${
+                askDragging ? " ring-2 ring-accent" : ""
+              }`}
             >
               <input
                 ref={askInputRef}
                 type="text"
                 value={askDictating ? joinDictation(askText, askHeardPending) : askText}
-                onChange={(e) => setAskText(e.target.value)}
+                onChange={(e) => {
+                  setAskText(e.target.value);
+                  setAskFileError(null);
+                }}
+                onPaste={(e) => {
+                  if (!onAttach) return;
+                  if (attachToAsk(Array.from(e.clipboardData.files), e.clipboardData.types, true)) e.preventDefault();
+                }}
                 readOnly={askDictating}
                 placeholder={askDictating ? "Listening… start talking" : "Ask your Executive anything…"}
                 aria-label="Ask your Executive"
@@ -780,6 +881,11 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
                 {askMicError}
               </p>
             )}
+            {askFileError && (
+              <p role="alert" className="mt-2 px-1 text-sm text-rose-700 dark:text-rose-300">
+                {askFileError}
+              </p>
+            )}
             </div>
           )}
 
@@ -789,6 +895,8 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
               {error}
             </div>
           )}
+
+          {firstLook && <FirstLookCard card={firstLook} />}
 
           {firstWeekCard && <FirstWeekCard card={firstWeekCard} />}
 
@@ -834,10 +942,24 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
                 )}
                 {queue.length > 0 ? (
                   <div className="space-y-4">
-                    {visibleQueue.map((item, i) => (
-                      <div key={item.key}>{item.render(i === 0)}</div>
-                    ))}
-                    {(hiddenCount > 0 || (showAllNeedsYou && currentQueue.length > NEEDS_YOU_VISIBLE)) && (
+                    {visibleEntries.map((entry, i) =>
+                      entry.type === "item" ? (
+                        <div key={entry.item.key}>{entry.item.render(i === 0)}</div>
+                      ) : (
+                        <ForYouStack
+                          key={`stack-${entry.kind}`}
+                          kind={entry.kind}
+                          items={entry.items.map((item) => ({
+                            key: item.key,
+                            row: item.row ?? { title: "", line: "" },
+                            clear: item.clear,
+                            render: item.render,
+                          }))}
+                          onChanged={refreshToday}
+                        />
+                      ),
+                    )}
+                    {(hiddenCount > 0 || (showAllNeedsYou && stacked.length > NEEDS_YOU_VISIBLE)) && (
                       <div className="flex justify-center">
                         <button
                           type="button"
@@ -934,7 +1056,7 @@ export default function Briefing({ onContinue, onOpenChat, showHeader = false, f
                 </section>
               )}
 
-              {/* I could also: real steps it can take next (briefing/take_on.py). */}
+              {/* Ideas: real steps it can take next (briefing/take_on.py). */}
               <TakeOn
                 onOpenChat={onOpenChat ? (id) => onOpenChat(id) : undefined}
                 onFinished={refreshToday}

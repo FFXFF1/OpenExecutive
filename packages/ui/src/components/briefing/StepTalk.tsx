@@ -2,11 +2,11 @@
 
 // The part a held step's card shares (Take the lead, a teammate's held send):
 // the options (the first is the Executive's pick), what was said on the card,
-// "Or tell me…" and Skip. What the person says goes to POST
+// "Or tell me…" and Skip, a real button beside the first option. What the person says goes to POST
 // /decisions/{id}/say, which rewrites the step's fields from it (Approve then
 // sends them as the edit) and, on a go, approves it the same as a tap.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { type LeadCardField, type StepSayResult, sayOnStep } from "@/lib/api";
 import { buttonClass } from "@/components/ui/Button";
@@ -35,6 +35,7 @@ export default function StepTalk({
   onSaid,
   onResolved,
   onSkip,
+  onBusy,
 }: {
   decisionId: number;
   options: StepOption[];
@@ -47,6 +48,9 @@ export default function StepTalk({
   onSaid: (fields: LeadCardField[]) => void;
   onResolved: () => void;
   onSkip: () => Promise<unknown>;
+  // Something on the card is running or was said, so the card's swipe stays
+  // off until it's over.
+  onBusy?: (busy: boolean) => void;
 }) {
   const [turns, setTurns] = useState(saved);
   const [sending, setSending] = useState<string | null>(null);
@@ -81,36 +85,62 @@ export default function StepTalk({
   }
 
   const off = disabled || busy || sending !== null || tried;
+  const working = busy || sending !== null || tried;
+  useEffect(() => onBusy?.(working), [onBusy, working]);
+
+  function optionButton(o: StepOption, i: number, width: string) {
+    return (
+      <button
+        key={o.label}
+        type="button"
+        disabled={off}
+        onClick={() => void run(o.label, o.run)}
+        aria-busy={running === o.label}
+        className={`${buttonClass(i === 0 ? "primary" : "secondary", "md")} h-auto min-h-11 min-w-0 ${width} flex-col ${o.detail ? "items-start text-left" : "items-center text-center"} justify-center whitespace-normal py-2 ${running === o.label ? "disabled:cursor-wait disabled:opacity-100" : ""}`}
+      >
+        {running === o.label ? (
+          <span className="inline-flex items-center gap-2">
+            {done ? (
+              <span aria-hidden="true">✓</span>
+            ) : (
+              <span aria-hidden="true" className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-r-transparent" />
+            )}
+            <span>{done ? "Done" : "Working on it…"}</span>
+          </span>
+        ) : (
+          <span>{o.label}</span>
+        )}
+        {o.detail && <span className="mt-0.5 break-words text-sm font-normal opacity-80">{o.detail}</span>}
+      </button>
+    );
+  }
+
+  function skipButton(width: string) {
+    return (
+      <button
+        type="button"
+        disabled={off}
+        onClick={() => void run(SKIP, onSkip)}
+        aria-busy={running === SKIP}
+        className={buttonClass("secondary", "md", `min-h-11 ${width}`)}
+      >
+        {running === SKIP ? "Skipping…" : "Skip"}
+      </button>
+    );
+  }
 
   return (
     <div>
       <Turns turns={turns} sending={sending} />
       {options.length > 0 && (
         <div className="mt-3 flex flex-col gap-2" role="group" aria-label="Options">
-          {options.map((o, i) => (
-            <button
-              key={o.label}
-              type="button"
-              disabled={off}
-              onClick={() => void run(o.label, o.run)}
-              aria-busy={running === o.label}
-              className={`${buttonClass(i === 0 ? "primary" : "secondary", "md")} h-auto w-full flex-col items-start justify-start py-2 text-left ${running === o.label ? "disabled:cursor-wait disabled:opacity-100" : ""}`}
-            >
-              {running === o.label ? (
-                <span className="inline-flex items-center gap-2">
-                  {done ? (
-                    <span aria-hidden="true">✓</span>
-                  ) : (
-                    <span aria-hidden="true" className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-r-transparent" />
-                  )}
-                  <span>{done ? "Done" : "Working on it…"}</span>
-                </span>
-              ) : (
-                <span>{o.label}</span>
-              )}
-              {o.detail && <span className="mt-0.5 break-words text-sm font-normal opacity-80">{o.detail}</span>}
-            </button>
-          ))}
+          {/* Skip sits beside the first option, as big as a button, so a
+              thumb can't miss it or hit Do it instead. */}
+          <div className="flex gap-3">
+            {skipButton("flex-1")}
+            {optionButton(options[0], 0, "flex-[2]")}
+          </div>
+          {options.slice(1).map((o, i) => optionButton(o, i + 1, "w-full"))}
         </div>
       )}
       {tried && (
@@ -136,17 +166,7 @@ export default function StepTalk({
           }}
         />
       )}
-      <div className="mt-2 flex justify-end">
-        <button
-          type="button"
-          disabled={off}
-          onClick={() => void run(SKIP, onSkip)}
-          aria-busy={running === SKIP}
-          className="text-sm text-fg-muted hover:text-fg disabled:opacity-50"
-        >
-          {running === SKIP ? "Skipping…" : "Skip"}
-        </button>
-      </div>
+      {options.length === 0 && <div className="mt-3 flex">{skipButton("w-full")}</div>}
       <p aria-live="polite" className="sr-only">{done ? "Done" : busy ? "Working on it" : ""}</p>
       {error && <p role="alert" className="mt-2 text-sm text-red-500">{error}</p>}
     </div>

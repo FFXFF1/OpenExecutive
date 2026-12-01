@@ -20,6 +20,9 @@ so ``trust`` is ``high``:
   chat signed in, their own Slack, Discord or Telegram, or any channel whose
   adapter verified the sender (``Session.speaker_verified``)
   (``memory.history_chat``). Messages between other people are never read.
+  An answer on a card is read with the card's question beside it, which may
+  lend the summary plain words but never its quote, a number, a name or a
+  date; such a note is ``trust`` ``medium``.
 
 And one that reads someone else's: what a person said back to a text the
 Executive sent for this person at their asking (``delegation.texts_watch``;

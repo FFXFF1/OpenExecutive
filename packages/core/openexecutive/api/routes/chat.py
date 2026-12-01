@@ -33,7 +33,7 @@ from openexecutive.orchestrator.action_chips import drop_replaced
 from openexecutive.orchestrator.answer_sources import TurnSources
 from openexecutive.orchestrator.debug_events import DebugCollector
 from openexecutive.orchestrator.turn_inbox import TurnInbox
-from openexecutive.orchestrator.turn_timeline import TurnTimeline
+from openexecutive.orchestrator.turn_timeline import TurnTimeline, for_reader
 from openexecutive.workflows import turn_files
 from openexecutive.workflows.turn_files import bind as bind_turn_files
 
@@ -600,6 +600,24 @@ _session_turn_locks: dict[str, asyncio.Lock] = {}
 _session_turn_users: dict[str, int] = {}
 
 
+def turn_running(session_id: str) -> bool:
+    """Whether a turn holds or waits on this chat now, in this process. A
+    chat with nothing saved and no turn running lost its turn (a restart
+    while it ran): it is saved only when it ends."""
+    return _session_turn_users.get(session_id, 0) > 0
+
+
+def placeholder_title(text: str) -> str:
+    """A new chat's name until its first answer names it: the start of
+    ``text`` on one line, cut at a word."""
+    one_line = " ".join(text.split())
+    if len(one_line) <= _TITLE_MAX_LEN:
+        return one_line
+    cut = one_line[: _TITLE_MAX_LEN - 1]
+    space = cut.rfind(" ")
+    return (cut[:space] if space > _TITLE_MAX_LEN // 2 else cut).rstrip(" ,;:-") + "…"
+
+
 async def _acquire_session_turn(session_id: str, timeout_s: float) -> asyncio.Lock | None:
     """Wait for this conversation's turn lock; None if the wait timed out.
 
@@ -984,9 +1002,27 @@ async def _get_or_create_session(session_id: str | None, request: Request) -> An
         history = await asyncio.to_thread(load_messages, session_id)
         if history:
             session.conversation_history = history
+        session.carried_background = await asyncio.to_thread(_carried_background, session_id)
 
     _sessions[new_id] = session
     return session
+
+
+def _carried_background(session_id: str) -> str:
+    """What a chat moved out of another one carries over from it, as the
+    Executive reads it: that chat's title and its short background. Empty
+    for any other chat, and when the read fails (the turn goes on without)."""
+    from openexecutive.memory.chat_branch import carried
+
+    try:
+        came = carried(session_id)
+    except Exception:
+        logger.exception("chat.carried_read_failed session_id=%s", session_id)
+        return ""
+    if came is None or not came["summary"]:
+        return ""
+    title = came["title"] or "an earlier chat"
+    return f"Earlier chat: {title}\n{came['summary']}"
 
 
 def _extract_sources(text: str) -> list[str]:
@@ -1172,6 +1208,9 @@ async def _run_chat_turn(
     background: bool = False,
     approve_card: int | None = None,
     approve_input: dict[str, Any] | None = None,
+    title: str | None = None,
+    notes_text: str | None = None,
+    notes_context: str = "",
 ) -> StreamingResponse:
     """Shared streaming-chat handler for both the JSON and multipart routes.
 
@@ -1185,7 +1224,12 @@ async def _run_chat_turn(
     `approve_card` is a card under a reply in this chat that the person
     tapped Approve on (`approve_input`: its changed fields): it is approved
     as its own button does (`decisions.approve_in_chat`), and this turn reads
-    what happened, so the Executive carries on with the ask.
+    what happened, so the Executive carries on with the ask. `title` is
+    what a new chat is called until its first answer names it, in place of
+    the start of `message` (a message written for the Executive, not for
+    the chat list). `notes_text` is what chat notes read as the person's own
+    words in place of theirs (`Session.notes_text`), and `notes_context`
+    what they were answering, never their words (`Session.notes_context`).
     """
     from openexecutive.config import get_settings
     from openexecutive.knowledge.retriever import chat_builtin_results, retrieve
@@ -1321,6 +1365,17 @@ async def _run_chat_turn(
             if not (again == "allowed" or (again == "missing" and access == "missing")):
                 raise HTTPException(status_code=404, detail="Session not found")
         session = await _get_or_create_session(requested_id, request)
+        if lock_key is None:
+            # A fresh chat holds its own id's lock too, though nobody waits
+            # on it yet: a turn holding it is how ``turn_running`` tells a
+            # chat still answering from one whose turn was lost.
+            from openexecutive.config import get_settings as _lock_settings
+
+            _ls = _lock_settings()
+            lock_key = session.session_id
+            turn_lock = await _acquire_session_turn(
+                lock_key, _ls.chat_stream_timeout_s + _ls.committee_extra_timeout_s
+            )
         # A host origin's page writes only in a conversation it started or
         # already wrote in: one line from it holds the conversation read-only
         # for good, so it must not reach one of the person's own.
@@ -1353,6 +1408,13 @@ async def _run_chat_turn(
     # proxy stamps x-caller-email from it). A header-less request resolves to
     # the principal but is no sign-in, so it never gets Act as me.
     session.web_caller_signed_in = api_caller.signed_in(request)
+    # Per turn: a button's turn says what of it, if anything, is their words.
+    session.notes_text = notes_text
+    session.notes_context = notes_context
+    # Per turn: side chats this turn hands on (side_chat_tools) run after its
+    # reply is saved; anything a failed turn queued is dropped, never run on
+    # someone else's next turn.
+    session.side_chat_queue = []
     # Per turn too: a host origin's page sent it, or wrote earlier in this
     # conversation (Session.from_host). Then it only reads and advises,
     # whichever page asks now: the host's lines stay in what the model reads.
@@ -1457,7 +1519,7 @@ async def _run_chat_turn(
     # mid-turn failure never leaves a ghost in-memory session with no DB row.
     # `caller_person_id` is bound here on the first turn; INSERT OR IGNORE means
     # subsequent turns can't overwrite the owner.
-    title = message[:_TITLE_MAX_LEN].replace("\n", " ") if is_first_turn else session.session_id
+    title = placeholder_title(title or message) if is_first_turn else session.session_id
     try:
         create_session(
             session.session_id,
@@ -1674,6 +1736,7 @@ async def _run_chat_turn(
 
     async def _sse_body():
         from openexecutive.memory.session_store import (
+            mark_one_reply_seen,
             save_message,
             update_session_timestamp,
         )
@@ -1693,7 +1756,12 @@ async def _run_chat_turn(
         # What the turn did, step by step: sent as it changes and saved with
         # the reply for its "What I did" timeline. Timed from the turn's start,
         # an approved card's step included.
+        from openexecutive.people.you import names_for
+
         timeline = TurnTimeline()
+        # The steps this stream shows the asker name them "you"
+        # (``turn_timeline.for_reader``); they are saved with names.
+        reader = await asyncio.to_thread(names_for, caller_person_id)
         timed_out = False
         client_disconnected = False
         stopped = False
@@ -1748,7 +1816,7 @@ async def _run_chat_turn(
                     # time): it may yet work, and its card will say.
                     dropped_evt = timeline.drop_last()
                     if dropped_evt is not None:
-                        yield f"data: {json.dumps({**dropped_evt, 'session_id': session.session_id})}\n\n"
+                        yield f"data: {json.dumps({**for_reader(dropped_evt, reader), 'session_id': session.session_id})}\n\n"
                 if approved_done:
                     # Only a step that went through reads as done; a refused
                     # or failed one stays as tried ("didn't go through").
@@ -1756,7 +1824,7 @@ async def _run_chat_turn(
                         {"type": "action_taken", "tool": "answer_card", "summary": "Did what you approved"}
                     )
                     if did_evt is not None:
-                        yield f"data: {json.dumps({**did_evt, 'session_id': session.session_id})}\n\n"
+                        yield f"data: {json.dumps({**for_reader(did_evt, reader), 'session_id': session.session_id})}\n\n"
                 if approved is not None:
                     turn_page_block = "\n\n".join(
                         part for part in (page_context_block, f"THE CARD THEY JUST APPROVED:\n{approved}") if part
@@ -1869,6 +1937,20 @@ async def _run_chat_turn(
                     sources=json.dumps(answer_sources) if answer_sources else None,
                     steps=json.dumps(saved_steps) if saved_steps else None,
                 )
+                # The asker watched this reply arrive, so it isn't new to
+                # them. One a turn wrote on the server (``background``: a
+                # card's go, a report back), or one they left before it
+                # ended, is, until they open the chat. Best-effort: a failed
+                # mark leaves it new and never fails the turn.
+                # Only when no reply they haven't read comes before it (a text's
+                # outcome their page never showed): one mark covers them all.
+                if not background and not client_disconnected and caller_person_id is not None:
+                    try:
+                        mark_one_reply_seen(
+                            session.session_id, caller_person_id, persisted["assistant_message_id"]
+                        )
+                    except Exception:
+                        logger.exception("chat: couldn't mark %s read", session.session_id)
                 # The Executive's own post-turn block (executive.py, after its
                 # `async for`) is what normally mirrors the turn into the live
                 # in-memory Session. On every broken-out path it is skipped,
@@ -1884,6 +1966,13 @@ async def _run_chat_turn(
                     "chat.turn_persisted turn_id=%s is_first_turn=%s disconnected=%s stopped=%s",
                     turn_id, is_first_turn, client_disconnected, stopped,
                 )
+                # A main chat that handed work on, or a side chat whose turn
+                # reports back to its main chat (memory.side_chats).
+                from openexecutive.api import side_chat_runs
+
+                # A turn the person stopped, or one that ran out of time, hands
+                # nothing on: its side chats never start.
+                side_chat_runs.after_turn(request, session, hand_on=not (stopped or timed_out))
 
                 # First-turn rename: replace the truncated-message
                 # placeholder set by create_session() with a Haiku-generated
@@ -2023,7 +2112,7 @@ async def _run_chat_turn(
                                 yield f"data: {json.dumps(item)}\n\n"
                             timeline_evt = timeline.observe(item)
                             if timeline_evt is not None:
-                                yield f"data: {json.dumps({**timeline_evt, 'session_id': session.session_id})}\n\n"
+                                yield f"data: {json.dumps({**for_reader(timeline_evt, reader), 'session_id': session.session_id})}\n\n"
 
                         if stop_event is not None and stop_event.is_set():
                             stopped = True
@@ -2145,7 +2234,7 @@ async def _run_chat_turn(
                 yield f"data: {json.dumps(sources_evt)}\n\n"
 
             if saved_steps is not None and (full_response or action_chips):
-                steps_evt = {"type": "timeline", "session_id": session.session_id, **saved_steps}
+                steps_evt = {"type": "timeline", "session_id": session.session_id, **for_reader(saved_steps, reader)}
                 yield f"data: {json.dumps(steps_evt)}\n\n"
             if held_steps:
                 held_evt = {"type": "held_steps", "session_id": session.session_id, "steps": list(held_steps)}
@@ -2258,7 +2347,16 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
         memory_text=body.memory_text,
         approve_card=body.approve_card,
         approve_input=body.approve_input,
+        notes_text=_app_seeded(body.memory_text),
     )
+
+
+def _app_seeded(memory_text: str | None) -> str | None:
+    """A request that carries ``memory_text`` sent a message the app wrote
+    (a briefing hand-off seeds it with the Executive's own card), and its
+    memory line quotes that card too: chat notes keep nothing of it
+    (``Session.notes_text``). None, the person's own message, otherwise."""
+    return "" if memory_text is not None else None
 
 
 # Background turns (POST /chat/background): how many each caller has running,
@@ -2331,20 +2429,41 @@ async def _drain_background_turn(
                 logger.exception("chat.background_on_finished_failed session_id=%s", session_id)
 
 
+def may_carry_on(request: Request, session_id: str) -> bool:
+    """Whether ``start_background_turn`` would carry on in ``session_id`` for
+    this caller, rather than start a new chat (the same check it makes)."""
+    requested = _clean_session_id(session_id)
+    if requested is None:
+        return False
+    return _turn_access(request, requested, _resolve_caller_person_id(request))[0] == "allowed"
+
+
 async def start_background_turn(
     request: Request,
     *,
     message: str,
     memory_text: str | None = None,
     on_finished: Callable[[bool], None] | None = None,
+    session_id: str | None = None,
+    title: str | None = None,
+    notes_text: str | None = None,
+    notes_context: str = "",
 ) -> str:
     """Start a new chat for the caller of ``request`` and answer it on the
-    server, to the end. Returns the new chat's session id. Raises 429 when the
-    caller already has as many running as they may, and any refusal of the
-    turn itself (who is calling, their access) as this call's error.
+    server, to the end, or carry on in ``session_id`` when it is a chat the
+    caller may write in (``_turn_access``; any other id gets a new chat, as
+    /chat does). Returns the chat's session id. Raises 429 when the caller
+    already has as many running as they may, and any refusal of the turn
+    itself (who is calling, their access) as this call's error, except in a
+    chat with a turn still answering: this one then waits inside the task,
+    and anything it is turned down for once it gets the chat is logged.
     ``on_finished`` is called once the turn has ended, with whether it
-    answered."""
-    owner = _stop_owner_key(request, _resolve_caller_person_id(request))
+    answered. ``title`` names a new chat until its first answer does
+    (``_run_chat_turn``). ``notes_text`` is what chat notes read as the
+    person's words: "" when a button speaks for them (``Session.notes_text``),
+    and ``notes_context`` what they were answering (``Session.notes_context``)."""
+    caller_person_id = _resolve_caller_person_id(request)
+    owner = _stop_owner_key(request, caller_person_id)
     # Claim the slot before the first await: the pre-stream work below takes
     # long enough for a burst of requests to all pass a check made earlier.
     if _background_counts.get(owner, 0) >= _BACKGROUND_TURNS_PER_CALLER:
@@ -2353,24 +2472,58 @@ async def start_background_turn(
             detail="A few things are already being worked on. Try again when one has finished.",
         )
     _background_counts[owner] = _background_counts.get(owner, 0) + 1
-    # Always a fresh chat, minted here, so the id returned is the one the
-    # turn uses (a client id could be refused and swapped for another).
-    session_id = str(uuid.uuid4())
+    # The id returned must be the one the turn uses, so it is settled here:
+    # the caller's own chat (or one shared with them) as asked, else a fresh
+    # one minted here, where /chat would swap it for another.
     try:
-        response = await _run_chat_turn(
-            message=message,
-            session_id=session_id,
-            committee_review=False,
-            attachment_blocks=None,
-            request=_StaysConnected(request.scope, request.receive),
-            memory_text=memory_text,
-            background=True,
-        )
+        requested = _clean_session_id(session_id) if session_id else None
+        if requested is None or _turn_access(request, requested, caller_person_id)[0] != "allowed":
+            requested = str(uuid.uuid4())
+        session_id = requested
+        turn_id = session_id
+
+        async def start() -> Any:
+            return await _run_chat_turn(
+                message=message,
+                session_id=turn_id,
+                committee_review=False,
+                attachment_blocks=None,
+                request=_StaysConnected(request.scope, request.receive),
+                memory_text=memory_text,
+                background=True,
+                title=title,
+                notes_text=notes_text,
+                notes_context=notes_context,
+            )
+
+        # A chat with a turn still answering: this one waits its turn inside
+        # the task, so the request returns now rather than once that turn
+        # ends. The caller was checked above; anything the turn itself turns
+        # down is then only logged, as a stream's error is.
+        busy = _session_turn_users.get(session_id, 0) > 0
+        response = None if busy else await start()
     except BaseException:
         _release_background_slot(owner)
         raise
+
+    async def later() -> None:
+        try:
+            started = await start()
+        except BaseException as exc:
+            if not isinstance(exc, asyncio.CancelledError):
+                logger.exception("chat.background_failed session_id=%s", turn_id)
+            if on_finished is not None:
+                try:
+                    on_finished(False)
+                except Exception:
+                    logger.exception("chat.background_on_finished_failed session_id=%s", turn_id)
+            if isinstance(exc, Exception):
+                return
+            raise
+        await _drain_background_turn(started.body_iterator, turn_id, on_finished)
+
     task = asyncio.create_task(
-        _drain_background_turn(response.body_iterator, session_id, on_finished)
+        later() if response is None else _drain_background_turn(response.body_iterator, session_id, on_finished)
     )
     _background_tasks.add(task)
 
@@ -2385,16 +2538,20 @@ async def start_background_turn(
 
 @router.post("/chat/background", status_code=202, response_model=BackgroundChatResponse)
 async def chat_background(body: BackgroundChatRequest, request: Request) -> BackgroundChatResponse:
-    """Start a new chat and answer it on the server, to the end.
+    """Start a new chat (or carry on in ``session_id``, the caller's own) and
+    answer it on the server, to the end.
 
     Unlike /chat, nobody needs to stay connected: a phone that approves a
     card and closes the app still gets the work done, and the answer appears
     in its chat list. Everything before the stream (who is calling, their
     access, the session) is checked here as /chat checks it, so a refusal is
-    this request's error rather than a silent no-op later.
+    this request's error rather than a silent no-op later. An answer to a
+    chat still answering is the exception: the caller is checked here, and
+    the turn waits for the chat on the server (``start_background_turn``).
     """
     session_id = await start_background_turn(
-        request, message=body.message, memory_text=body.memory_text,
+        request, message=body.message, memory_text=body.memory_text, session_id=body.session_id,
+        notes_text=_app_seeded(body.memory_text),
     )
     return BackgroundChatResponse(session_id=session_id)
 
@@ -2482,7 +2639,8 @@ async def chat_add(body: AddChatMessageRequest, request: Request) -> dict[str, s
 @router.post("/chat/upload")
 async def chat_upload(
     request: Request,
-    message: str = Form(..., min_length=1, max_length=32000),
+    # May be empty: a screenshot sent on its own is the whole message.
+    message: str = Form("", max_length=32000),
     session_id: str | None = Form(None),
     committee_review: bool = Form(False),
     # Size bound only — see the note on ChatRequest.client_turn_id for why the
@@ -2544,11 +2702,16 @@ async def chat_upload(
             text_parts.append(extra_text)
         image_blocks.extend(blocks)
 
+    files_note = f"(Attached files: {', '.join(filenames)})"
+    message = message.strip()
+    # Files sent with no words: the note naming them is the message, as
+    # Google Chat does, so the Executive reads what came and answers it.
+    words = f"{message}\n\n{files_note}" if message else files_note
     if text_parts:
         attachments_block = "\n\n".join(text_parts)
-        augmented_message = f"{message}\n\n{attachments_block}"
+        augmented_message = f"{message or files_note}\n\n{attachments_block}"
     else:
-        augmented_message = message
+        augmented_message = message or files_note
 
     return await _run_chat_turn(
         message=augmented_message,
@@ -2561,7 +2724,7 @@ async def chat_upload(
         # caller's: recorded in peer memory it becomes facts about the caller.
         # "(Attached files: …)", not the "[Attached: …]" label that marks
         # inlined document text — the open-loop pass skips turns carrying that.
-        memory_text=f"{message}\n\n(Attached files: {', '.join(filenames)})",
+        memory_text=words,
         turn_files=turn_files.collect(uploads),
     )
 

@@ -96,6 +96,9 @@ def test_chat_forwards_memory_text(
     _ = resp.text
     assert captured[entry]["memory_text"] == LINE
     assert captured[entry]["user_message"] == SEED
+    # The seed and its memory line quote the Executive's own card: chat
+    # notes keep nothing of them (history_chat reads Session.notes_text).
+    assert captured[entry]["session"].notes_text == ""
 
 
 def test_chat_without_memory_text_forwards_none(
@@ -105,6 +108,7 @@ def test_chat_without_memory_text_forwards_none(
     assert resp.status_code == 200
     _ = resp.text
     assert captured["stream_chat"]["memory_text"] is None
+    assert captured["stream_chat"]["session"].notes_text is None
 
 
 @pytest.mark.parametrize("bad", ["", "x" * 2001])
@@ -137,6 +141,31 @@ def test_upload_records_typed_text_and_filenames_not_document_text(
     assert kwargs["memory_text"] == "Summarise these\n\n(Attached files: appraisal (1).pdf, notes.txt)"
     # The Executive still sees the extracted text.
     assert "EXTRACTED DOCUMENT TEXT" in kwargs["user_message"]
+
+
+def test_upload_with_no_words_sends_the_image_as_the_message(
+    client: TestClient, captured: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A screenshot sent on its own is the message: the Executive gets the
+    image and a line naming it, never an empty turn or a refusal."""
+    block = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}}
+
+    async def _fake_output(filename, data, content_type, **_kw):
+        return "", [block]
+
+    monkeypatch.setattr(chat_route, "build_attachment_output", _fake_output)
+    for data in ({"message": ""}, {"message": "   "}, {}):
+        resp = client.post(
+            "/chat/upload",
+            data=data,
+            files=[("files", ("Screenshot 2026-11-30.png", b"\x89PNG", "image/png"))],
+        )
+        assert resp.status_code == 200
+        _ = resp.text
+        kwargs = captured["stream_chat"]
+        assert kwargs["user_message"] == "(Attached files: Screenshot 2026-11-30.png)"
+        assert kwargs["memory_text"] == "(Attached files: Screenshot 2026-11-30.png)"
+        assert kwargs["attachment_blocks"] == [block]
 
 
 def test_memory_text_is_kept_in_the_chat_turn_audit_row(

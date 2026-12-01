@@ -291,7 +291,7 @@ def test_the_tool_tells_the_executive_what_is_worth_keeping() -> None:
     from openexecutive.orchestrator.figure_tools import KEEP_FIGURE_TOOL
 
     words = KEEP_FIGURE_TOOL["description"].casefold()
-    for phrase in ("lasting knowledge about their company", "what they asked", "personal errand",
+    for phrase in ("lasting knowledge they will need again", "what they asked", "one-off errand",
                    "live count", "most turns keep nothing", "kept only if your reply states it"):
         assert phrase in words, phrase
 
@@ -510,3 +510,82 @@ def test_only_the_apps_own_loops_are_status() -> None:
     assert wo._status_like("Overdue", "5 loops", "")
     assert not wo._status_like("Feedback loops closed per sprint", "14", "sprint review")
     assert not wo._status_like("Closed-loop test pass rate", "92%", "QA report")
+
+
+# --------------------------------------------------------------------------- #
+# Work and Personal
+# --------------------------------------------------------------------------- #
+
+
+def test_a_figure_says_which_part_of_life_it_is_from(own_turn: None) -> None:
+    """The tool's life carries through to the kept figure; anything else is Work."""
+    assert wo.check_figure(_raw(life="personal"), reply=REPLY, read=READ, today=TODAY).life == "personal"  # type: ignore[union-attr]
+    assert wo.check_figure(_raw(life="secret"), reply=REPLY, read=READ, today=TODAY).life is None  # type: ignore[union-attr]
+    out = _call_tool(_raw(life="personal"), _session(caller_person_id=1))
+    assert out["figure"]["life"] == "personal"
+    calls = [("read_document", READ), ("keep_figure", __import__("json").dumps(out))]
+    wo.keep_turn_figures(REPLY, calls, session=_session(session_id="s1"), person_id=1, private=True)
+    assert [f["life"] for f in wo.list_figures(1)] == ["personal"]
+
+
+def test_a_table_from_before_gains_life_and_its_figures_are_work(db: Path) -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE worked_out (id INTEGER PRIMARY KEY AUTOINCREMENT, person_id INTEGER NOT NULL, "
+        "subject TEXT NOT NULL, subject_key TEXT NOT NULL, figure TEXT NOT NULL, source TEXT NOT NULL, "
+        "as_of TEXT, session_id TEXT NOT NULL, private INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)"
+    )
+    conn.execute("INSERT INTO worked_out (person_id, subject, subject_key, figure, source, session_id, created_at) "
+                 "VALUES (1, 'Reserves held', 'reserv held', '$330,241', 'DCA statement', 's', '2026-11-01')")
+    conn.commit()
+    conn.close()
+    [fig] = wo.list_figures(1)
+    assert fig["life"] == "work"
+    # A second open finds the column there already.
+    assert wo.list_figures(1)[0]["life"] == "work"
+
+
+def test_a_person_moves_their_figure_between_work_and_personal(client: TestClient, ids: dict[str, int]) -> None:
+    mine = _keep(ids["principal"], "Gym membership", "$40")
+    res = client.patch(f"/memories/worked-out/{mine}", json={"life": "personal"}, headers=OWNER)
+    assert res.status_code == 200 and res.json()["life"] == "personal"
+    assert res.json()["figure"] == "$40"
+    assert client.get("/memories/worked-out", headers=OWNER).json()["figures"][0]["life"] == "personal"
+    assert client.patch(f"/memories/worked-out/{mine}", json={"life": "elsewhere"}, headers=OWNER).status_code == 422
+    assert client.patch(f"/memories/worked-out/{mine}", json={"life": "work"}, headers=TEAMMATE).status_code == 404
+
+
+def test_the_tool_keeps_a_lasting_personal_figure_as_personal() -> None:
+    from openexecutive.orchestrator.figure_tools import KEEP_FIGURE_TOOL
+
+    text = KEEP_FIGURE_TOOL["description"]
+    assert "About their own life, with life 'personal'" in text
+    # One rule, not two that disagree: nothing says only the company's.
+    assert "Only lasting knowledge about their company" not in text and "their own shopping" not in text
+    assert KEEP_FIGURE_TOOL["input_schema"]["properties"]["life"]["enum"] == ["work", "personal"]
+
+
+def test_a_figure_kept_again_stays_in_the_section_it_was_moved_to() -> None:
+    first = _keep(1, "Mortgage rate", "6.1%")
+    wo.edit_figure(first, person_id=1, life="personal")
+    _keep(1, "Mortgage rate", "6.0%")  # re-kept, no life said
+    assert [(f["figure"], f["life"]) for f in wo.list_figures(1)] == [("6.0%", "personal")]
+    # A turn never undoes their move, either way; only they move it.
+    wo.add_figures(1, [wo.Figure("Mortgage rate", "5.9%", "DCA statement", life="work")], session_id="s", private=False)
+    assert [(f["figure"], f["life"]) for f in wo.list_figures(1)] == [("5.9%", "personal")]
+    wo.edit_figure(wo.list_figures(1)[0]["id"], person_id=1, life="work")
+    wo.add_figures(1, [wo.Figure("Mortgage rate", "5.8%", "DCA statement", life="personal")], session_id="s", private=False)
+    assert [(f["figure"], f["life"]) for f in wo.list_figures(1)] == [("5.8%", "work")]
+
+
+def test_a_turn_places_a_re_kept_figure_nobody_moved() -> None:
+    """A figure only ever kept as work (an old row, or one kept without a
+    section) goes to Personal when a later turn says it is personal."""
+    _keep(1, "Mortgage balance", "$312,000")
+    wo.add_figures(1, [wo.Figure("Mortgage balance", "$311,000", "statement", life="personal")],
+                   session_id="s", private=False)
+    assert [(f["figure"], f["life"]) for f in wo.list_figures(1)] == [("$311,000", "personal")]
+    _keep(1, "Mortgage balance", "$310,000")  # no section said: it keeps its own
+    assert [(f["figure"], f["life"]) for f in wo.list_figures(1)] == [("$310,000", "personal")]

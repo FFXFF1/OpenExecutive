@@ -552,7 +552,7 @@ async def _edit_memory(request: Any, ref: str, value: str) -> str:
     if kind == "decision":
         await _call(episodic.patch_decision, mid, episodic.DecisionUpdate(summary=value), request)
     elif kind == "initiative":
-        await _call(episodic.patch_initiative, mid, episodic.InitiativeUpdate(summary=value))
+        await _call(episodic.patch_initiative, mid, episodic.InitiativeUpdate(summary=value), request)
     else:
         await _call(episodic.patch_advice, mid, episodic.AdviceUpdate(advice_summary=value), request)
     return f"Updated the {kind}"
@@ -567,7 +567,7 @@ async def _delete_memory(request: Any, ref: str, value: str) -> str:
     elif kind == "advice":
         await _call(episodic.remove_advice, mid, request)
     else:
-        await _call(episodic.remove_initiative, mid)
+        await _call(episodic.remove_initiative, mid, request)
     return f"Deleted the {kind} from memory"
 
 
@@ -1137,9 +1137,10 @@ _SCREENS = (
     ("chats", "/chats", "all chats"),
     ("settings", "/settings", "Settings"),
     ("notifications", "/settings/notifications", "Settings, Notifications"),
-    ("act_as_me", "/settings/act-as-me", "Delegate, As you"),
-    ("as_me", "/delegate#as-me", "Delegate, As me"),
-    ("approvals", "/delegate#approvals", "Delegate, Approvals"),
+    ("act_as_me", "/settings/act-as-me", "Handled, Your email"),
+    ("as_me", "/delegate#as-me", "Handled, Keeping things moving"),
+    ("standing", "/delegate#standing", "Handled, Standing work"),
+    ("approvals", "/delegate#approvals", "Handled, When it asks you first"),
     ("memory_settings", "/settings/memory", "Settings, Memory"),
     ("people", "/people", "People"),
     ("departments", "/departments", "Departments"),

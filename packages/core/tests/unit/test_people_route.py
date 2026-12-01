@@ -104,6 +104,28 @@ def test_patch_updates_fields(client: TestClient) -> None:
     assert resp.json()["role"] == "CFO"  # unchanged
 
 
+def test_company_and_relationship_are_their_own_fields(client: TestClient) -> None:
+    # A principal on the roster: with no header the caller is them, and sees
+    # the relationship.
+    client.post("/people", json={"full_name": "Olivia Owner", "is_principal": True})
+    create = client.post(
+        "/people", json={"full_name": "Dana Books", "role": "CPA", "company": " Books LLC ", "relationship": "Accountant"},
+    )
+    assert create.status_code == 201, create.text
+    body = create.json()
+    assert (body["role"], body["company"], body["relationship"]) == ("CPA", "Books LLC", "Accountant")
+    pid = body["id"]
+    # One line at a time: the rest stays as it was.
+    resp = client.patch(f"/people/{pid}", json={"relationship": "Our accountant"})
+    assert resp.status_code == 200
+    assert (resp.json()["role"], resp.json()["company"], resp.json()["relationship"]) == (
+        "CPA", "Books LLC", "Our accountant",
+    )
+    resp = client.patch(f"/people/{pid}", json={"company": ""})
+    assert resp.json()["company"] == ""
+    assert resp.json()["relationship"] == "Our accountant"
+
+
 def test_patch_authority_scope(client: TestClient) -> None:
     create = client.post("/people", json={"full_name": "Sarah"})
     pid = create.json()["id"]

@@ -10,10 +10,12 @@ brief kept the item and the follow-up still fired.
 - ``list_followups`` / ``cancel_followup`` / ``move_followup``: the pending
   follow-ups the speaker scheduled, from a conversation of their own (or
   this one, when nobody else reads it). Being in a shared thread, or being
-  who a follow-up is for, is not enough. Nothing else can be listed,
-  cancelled or moved from here. Every turn also shows the speaker's
-  pending ones (``pending_followups_block``), so one whose reason is
-  already settled gets cancelled in that turn.
+  who a follow-up is for, is not enough. They also list, cancel and move
+  what the speaker booked to go later (a text from their phone, a call),
+  by its ``booking`` id (``orchestrator.booked``). Nothing else can be
+  listed, cancelled or moved from here. Every turn also shows the
+  speaker's pending ones (``pending_followups_block``), so one whose
+  reason is already settled gets cancelled in that turn.
 - ``mark_draft_sent``: the speaker's latest chat draft that still counts as
   waiting is marked sent, so the brief stops calling it waiting
   (``delegation.drafts``; the Gmail check marks the rest).
@@ -25,6 +27,7 @@ handlers.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime, timedelta
@@ -65,8 +68,10 @@ LIST_FOLLOWUPS_TOOL: dict[str, Any] = {
     "name": "list_followups",
     "description": (
         "List the pending follow-ups and reminders the person you are "
-        "talking to scheduled: id, when, and what each says. Use it before cancel_followup or "
-        "move_followup to find the id."
+        "talking to scheduled, and the texts and calls they booked to go later: id (action_id, or "
+        "booking for a booked text or call), when, who it goes to and what each says. Use it before "
+        "cancel_followup or move_followup to find the id, and whenever they ask what's booked or "
+        "whether something is booked twice."
     ),
     "input_schema": {"type": "object", "properties": {}},
 }
@@ -74,30 +79,35 @@ LIST_FOLLOWUPS_TOOL: dict[str, Any] = {
 CANCEL_FOLLOWUP_TOOL: dict[str, Any] = {
     "name": "cancel_followup",
     "description": (
-        "Cancel a pending follow-up or reminder when the person says it is no "
-        "longer needed. action_id from list_followups. Only follow-ups the "
-        "person scheduled."
+        "Cancel a pending follow-up or reminder, or a text or call booked to go "
+        "later, when the person says it is no longer needed. action_id (a "
+        "follow-up) or booking (a booked text or call) from list_followups. "
+        "Only what the person scheduled or booked themselves."
     ),
     "input_schema": {
         "type": "object",
-        "properties": {"action_id": {"type": "integer"}},
-        "required": ["action_id"],
+        "properties": {
+            "action_id": {"type": "integer"},
+            "booking": {"type": "string", "description": "A booked text or call's id, e.g. text-12."},
+        },
     },
 }
 
 MOVE_FOLLOWUP_TOOL: dict[str, Any] = {
     "name": "move_followup",
     "description": (
-        "Move a pending follow-up or reminder to a new time when the person "
-        "asks. action_id from list_followups; run_at is in the future."
+        "Move a pending follow-up or reminder, or a text or call booked to go "
+        "later, to a new time when the person asks. action_id (a follow-up) or "
+        "booking (a booked text or call) from list_followups; run_at is in the future."
     ),
     "input_schema": {
         "type": "object",
         "properties": {
             "action_id": {"type": "integer"},
+            "booking": {"type": "string", "description": "A booked text or call's id, e.g. text-12."},
             "run_at": {"type": "string", "description": COMPANY_TIME_HINT},
         },
-        "required": ["action_id", "run_at"],
+        "required": ["run_at"],
     },
 }
 
@@ -230,11 +240,14 @@ def pending_followups_block(session: Any) -> str:
     """The body of the turn's ``<pending_followups>`` block: the follow-ups
     the verified speaker scheduled that haven't gone out, so a turn where the
     thing one waits for has already happened closes it then and there,
-    instead of it firing later about something done. "" when there are none,
-    the speaker isn't verified, or the lookup fails (it never blocks a turn).
+    instead of it firing later about something done. The texts and calls
+    they booked to go later follow, so the turn knows what is booked. ""
+    when there are none, the speaker isn't verified, or the lookup fails (it
+    never blocks a turn).
     """
     from openexecutive.memory.episodic import list_scheduled_actions
     from openexecutive.memory.workspace_settings import get_user_timezone
+    from openexecutive.orchestrator import booked
 
     try:
         person = _speaker(session)
@@ -244,30 +257,71 @@ def pending_followups_block(session: Any) -> str:
             a for a in list_scheduled_actions(status="pending", limit=500, exclude_internal=True)
             if _mine(a, person, session)
         ][:_BLOCK_MAX]
-        if not rows:
-            return ""
         zone = get_user_timezone()
         lines = []
         for a in rows:
-            try:
-                when = datetime.fromisoformat(a.run_at.replace("Z", "+00:00"))
-                if when.tzinfo is None:
-                    when = when.replace(tzinfo=UTC)
-                at = when.astimezone(zone).strftime("%a %d %b %H:%M")
-            except ValueError:
-                at = a.run_at
             again = f" (repeats {a.repeat} until cancelled)" if a.repeat else ""
-            lines.append(f"- #{a.id}, {at}{again}: {' '.join(a.intent_text.split())[:200]}")
+            lines.append(f"- #{a.id}, {_local(a.run_at, zone)}{again}: {' '.join(a.intent_text.split())[:200]}")
+        bookings = _bookings(person)[:_BLOCK_MAX]
+        booked_lines = [
+            f"- {b.booking}, {_local(b.at, zone)}: {booked.plain(b.doing(), 90)}: {booked.plain(b.says, 160)}"
+            for b in bookings
+        ]
     except Exception:
         logger.warning("correction_tools: pending follow-ups lookup failed", exc_info=True)
         return ""
-    return (
-        "Follow-ups they scheduled that haven't gone out yet. If this message "
-        "shows one is already done or no longer needed (what it waits for has "
-        "happened, or they just dealt with it), cancel it with cancel_followup "
-        "and its id, and tell them in one line. Leave the others alone and "
-        "don't mention them.\n" + "\n".join(lines)
-    )
+    parts = []
+    if lines:
+        parts.append(
+            "Follow-ups they scheduled that haven't gone out yet. If this message "
+            "shows one is already done or no longer needed (what it waits for has "
+            "happened, or they just dealt with it), cancel it with cancel_followup "
+            "and its id, and tell them in one line. Leave the others alone and "
+            "don't mention them.\n" + "\n".join(lines)
+        )
+    if booked_lines:
+        parts.append(
+            "Texts and calls they booked to go later (their booking ids). When they "
+            "ask about one, or to move or cancel one, use cancel_followup or "
+            "move_followup with its booking. Otherwise don't mention them.\n"
+            + "\n".join(booked_lines)
+        )
+    return "\n\n".join(parts)
+
+
+def _local(iso: str, zone: Any) -> str:
+    """``iso`` in the company's time, "Mon 01 Dec 09:00"; as given when it
+    can't be read."""
+    try:
+        when = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return str(iso)
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return when.astimezone(zone).strftime("%a %d %b %H:%M")
+
+
+def _bookings(person: Any) -> list[Any]:
+    """What ``person`` booked to go later (``orchestrator.booked``). Never
+    raises."""
+    from openexecutive.orchestrator import booked
+
+    pid = getattr(person, "id", None)
+    if not isinstance(pid, int) or isinstance(pid, bool):
+        return []
+    try:
+        return booked.mine(pid)
+    except Exception:
+        logger.warning("correction_tools: booked lookup failed", exc_info=True)
+        return []
+
+
+def _booking_out(b: Any) -> dict[str, Any]:
+    from openexecutive.orchestrator import booked
+
+    # Who a text goes to is its conversation's name, which its members set.
+    return {"booking": b.booking, "kind": b.kind, "to": booked.plain(b.who, 80), "at": b.at,
+            "says": booked.plain(b.says, 200)}
 
 
 async def handle_list_followups(tool_input: dict[str, Any]) -> str:
@@ -281,12 +335,54 @@ async def handle_list_followups(tool_input: dict[str, Any]) -> str:
         a for a in list_scheduled_actions(status="pending", limit=500, exclude_internal=True)
         if _mine(a, person, session)
     ][:_LIST_MAX]
+    bookings = await asyncio.to_thread(_bookings, person)
     return json.dumps({
         "followups": [
             {"action_id": a.id, "run_at": a.run_at, "says": " ".join(a.intent_text.split())[:200],
              **({"repeat": a.repeat} if a.repeat else {})}
             for a in rows
         ],
+        "booked": [_booking_out(b) for b in bookings[:_LIST_MAX]],
+    })
+
+
+def _booking_id(tool_input: dict[str, Any]) -> str:
+    """The booked text's or call's id the tool was given, or ""."""
+    return str(tool_input.get("booking") or "").strip()[:80]
+
+
+async def _cancel_booking(tool: str, person: Any, booking: str) -> str:
+    from openexecutive.orchestrator import booked
+
+    cancelled = await booked.cancel(int(person.id), booking)
+    if cancelled is None:
+        return json.dumps({
+            "status": "not_found", "booking": booking,
+            "detail": "No booking with that id that hasn't gone. List them again with list_followups.",
+        })
+    _audit(tool, True, f"{tool} {booking}", {"booking": booking})
+    return json.dumps({
+        "status": "cancelled", "booking": booking, "kind": cancelled.kind, "to": cancelled.who,
+        "at": cancelled.at, "summary": f"Cancelled: {cancelled.doing()}",
+    })
+
+
+async def _move_booking(tool: str, person: Any, booking: str, run_at: datetime) -> str:
+    from openexecutive.orchestrator import booked
+
+    ahead = booked.within(booking)
+    if ahead is not None and run_at > datetime.now(UTC) + ahead:
+        return json.dumps({"error": f"run_at is too far out: it can be booked up to {ahead.days} days ahead"})
+    moved = await booked.move(int(person.id), booking, run_at)
+    if moved is None:
+        return json.dumps({
+            "status": "not_found", "booking": booking,
+            "detail": "No booking with that id that hasn't gone. List them again with list_followups.",
+        })
+    _audit(tool, True, f"{tool} {booking}", {"booking": booking, "run_at": moved.at})
+    return json.dumps({
+        "status": "moved", "booking": booking, "kind": moved.kind, "to": moved.who,
+        "run_at": moved.at, "summary": f"Moved: {moved.doing()}",
     })
 
 
@@ -297,10 +393,13 @@ async def handle_cancel_followup(tool_input: dict[str, Any]) -> str:
     person = _speaker()
     if person is None:
         return _refused(_NOT_VERIFIED)
+    booking = _booking_id(tool_input)
+    if booking and person.id is not None:
+        return await _cancel_booking(tool, person, booking)
     try:
         action_id = int(tool_input["action_id"])
     except (KeyError, TypeError, ValueError):
-        return json.dumps({"error": "action_id is required (from list_followups)"})
+        return json.dumps({"error": "action_id or booking is required (from list_followups)"})
     action = get_scheduled_action(action_id)
     if action is None:
         return json.dumps({"status": "not_found", "action_id": action_id})
@@ -322,17 +421,22 @@ async def handle_move_followup(tool_input: dict[str, Any]) -> str:
     person = _speaker()
     if person is None:
         return _refused(_NOT_VERIFIED)
+    booking = _booking_id(tool_input)
     try:
-        action_id = int(tool_input["action_id"])
+        action_id = 0 if booking else int(tool_input["action_id"])
         parsed = company_time(tool_input["run_at"])
     except (KeyError, TypeError, ValueError):
         parsed = None
     if parsed is None:
-        return json.dumps({"error": "action_id (from list_followups) and run_at are required. run_at: " + COMPANY_TIME_HINT})
+        return json.dumps({
+            "error": "action_id or booking (from list_followups) and run_at are required. run_at: " + COMPANY_TIME_HINT,
+        })
     run_at = parsed.astimezone(UTC)
     now = datetime.now(UTC)
     if run_at <= now:
         return json.dumps({"error": "run_at must be in the future"})
+    if booking and person.id is not None:
+        return await _move_booking(tool, person, booking, run_at)
     if run_at > now + timedelta(days=get_settings().max_scheduled_horizon_days):
         return json.dumps({"error": "run_at is too far out"})
     action = get_scheduled_action(action_id)

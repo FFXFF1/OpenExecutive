@@ -67,6 +67,16 @@ def searches_run(blocks: list[dict[str, Any]]) -> int:
     )
 
 
+def answered(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """This round's blocks without a server tool call (a web search) that has
+    no result block. A round that stops mid-search (cut off, or a pause not
+    carried on) leaves one, and the API refuses any later request that sends
+    it back without its result."""
+    results = {str(b.get("tool_use_id")) for b in blocks if str(b.get("type", "")).endswith("_tool_result")}
+    kept = [b for b in blocks if b.get("type") != "server_tool_use" or str(b.get("id")) in results]
+    return blocks if len(kept) == len(blocks) else kept
+
+
 def turn_search_tool() -> dict[str, Any] | None:
     """The web_search tool for every round of a chat turn: one budget for
     the whole turn (``WEB_SEARCH_TURN_BUDGET``), so an ask with many facts is

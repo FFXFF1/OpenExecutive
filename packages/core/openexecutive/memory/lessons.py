@@ -51,8 +51,9 @@ Tables (in the episodic DB, created on first use):
   chat_review_lessons      id, person_id, text, quote, session_id, shared,
                            turn_row_id, created_at, retired_at, retired_reason,
                            shown, fine_after, miss_after
-  chat_review_lesson_uses  lesson_id, turn_id, person_id, ts
-                           (which turn, whose, saw which lesson)
+  chat_review_lesson_uses  lesson_id, turn_id, person_id, ts, verdict
+                           (which turn, whose, saw which lesson, and how
+                           that turn was then graded)
   chat_review_lesson_surfaces  lesson_id, surface, day, shown, graded
                            (how often it was used where, each day:
                            ``SURFACES``)
@@ -179,9 +180,21 @@ def _connect(db_path: Path | None) -> sqlite3.Connection:
         "  turn_id TEXT NOT NULL,"
         "  person_id INTEGER,"
         "  ts TEXT NOT NULL,"
+        "  verdict TEXT,"
         "  PRIMARY KEY (lesson_id, turn_id)"
         ")"
     )
+    if "verdict" not in {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({USES_TABLE})")}:
+        # How the turn was then graded (``note_outcome``), kept here because
+        # the review prunes fine turns after a week: ``went_right`` counts it.
+        try:
+            conn.execute(f"ALTER TABLE {USES_TABLE} ADD COLUMN verdict TEXT")  # noqa: S608
+        except sqlite3.OperationalError as exc:
+            # Another connection added it first.
+            if "duplicate column" not in str(exc).lower():
+                raise
+        else:
+            _backfill_verdicts(conn)
     conn.execute(
         f"CREATE TABLE IF NOT EXISTS {SURFACES_TABLE} ("
         "  lesson_id INTEGER NOT NULL,"
@@ -194,6 +207,25 @@ def _connect(db_path: Path | None) -> sqlite3.Connection:
     )
     conn.commit()
     return conn
+
+
+def _backfill_verdicts(conn: sqlite3.Connection) -> None:
+    """Copy the grades of the turns the review still holds onto their uses,
+    once, when the column arrives. Older fine turns were already pruned."""
+    try:
+        from openexecutive.memory.chat_review import TURNS_TABLE
+
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (TURNS_TABLE,)
+        ).fetchone() is None:
+            return
+        conn.execute(
+            f"UPDATE {USES_TABLE} SET verdict = (SELECT t.verdict FROM {TURNS_TABLE} t "  # noqa: S608
+            f"WHERE t.turn_id = {USES_TABLE}.turn_id AND t.verdict IN ('fine', 'miss') LIMIT 1) "
+            "WHERE verdict IS NULL"
+        )
+    except Exception:
+        logger.debug("lessons: couldn't backfill verdicts", exc_info=True)
 
 
 def _used_in(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> dict[int, dict[str, int]]:
@@ -732,6 +764,31 @@ def with_owner_lessons(
     )
 
 
+def went_right(lesson_ids: list[int], *, db_path: Path | None = None) -> int:
+    """How many replies one of ``lesson_ids`` reached were then graded
+    fine: each reply once, however many of the lessons reached it, and only
+    the lesson's own person's replies (as ``note_outcome`` counts them),
+    over all time (the grade is kept on the use, not the pruned turn).
+    0 when the count can't be read. Never raises."""
+    if not lesson_ids:
+        return 0
+    try:
+        conn = _connect(db_path)
+        try:
+            row = conn.execute(
+                f"SELECT COUNT(DISTINCT u.turn_id) AS n FROM {USES_TABLE} u "  # noqa: S608
+                f"JOIN {TABLE} l ON l.id = u.lesson_id AND u.person_id = l.person_id "
+                f"WHERE u.verdict = 'fine' AND u.lesson_id IN ({','.join('?' * len(lesson_ids))})",
+                [int(i) for i in lesson_ids],
+            ).fetchone()
+        finally:
+            conn.close()
+        return int(row["n"] or 0) if row is not None else 0
+    except Exception:
+        logger.debug("lessons: couldn't count replies that went right", exc_info=True)
+        return 0
+
+
 def used_since(
     since: str, *, lesson_ids: list[int] | None = None, db_path: Path | None = None
 ) -> dict[str, int]:
@@ -816,6 +873,10 @@ def note_outcome(turn_id: str | None, verdict: str, *, db_path: Path | None = No
             for lesson_id in ids:
                 conn.execute(
                     f"UPDATE {TABLE} SET {column} = {column} + 1 WHERE id = ?", (lesson_id,)  # noqa: S608
+                )
+                conn.execute(
+                    f"UPDATE {USES_TABLE} SET verdict = ? WHERE lesson_id = ? AND turn_id = ?",  # noqa: S608
+                    (verdict, lesson_id, str(turn_id)),
                 )
                 row = conn.execute(
                     f"SELECT shown, fine_after, miss_after, retired_at FROM {TABLE} WHERE id = ?",  # noqa: S608

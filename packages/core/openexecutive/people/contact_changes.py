@@ -1,6 +1,6 @@
 """What the Executive changed in the principal's contacts, and how to undo it.
 
-``people.contact_keeper`` adds a contact the principal writes to or meets,
+``people.contact_keeper`` adds a contact the principal writes to, meets or calls,
 and fills in a name or role from their own mail. Every change it makes, and
 every contact added from a chat, is one row here (``contact_changes``) so the
 principal sees it ("Changes I made" on Contacts, a line on the person's
@@ -21,6 +21,7 @@ only the principal, and the audit rows are private and name-free).
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -37,15 +38,16 @@ MODES: tuple[str, ...] = ("on", "ask", "off")
 Action = Literal["add", "update"]
 # What a change touched: the whole contact (an add), or one field of it.
 Field = Literal[
-    "contact", "full_name", "role", "email_alias",
+    "contact", "full_name", "role", "relationship", "email_alias",
     # Contact details (``Person.details``), one kind each.
     "phone", "mobile", "website", "linkedin", "social", "address",
 ]
 DETAIL_FIELDS = frozenset({"phone", "mobile", "website", "linkedin", "social", "address"})
 Status = Literal["applied", "suggested", "undone", "dismissed"]
-# Why: the principal emailed them, met them, asked in chat, or a name or role
-# read from the person's own mail.
-Reason = Literal["emailed", "met", "wrote", "asked", "from_line", "signature"]
+# Why: the principal emailed them, met them, asked in chat, had the Executive
+# phone them, told it how to reach them, or a name or role read from the
+# person's own mail.
+Reason = Literal["emailed", "met", "wrote", "asked", "called", "told", "from_line", "signature"]
 
 # How far back the lists reach.
 LIST_DAYS = 30
@@ -156,6 +158,20 @@ def _now() -> str:
 
 def norm(email: str | None) -> str:
     return (email or "").strip().lower()
+
+
+# A change about someone known by a phone number rather than an address
+# keeps ``tel:`` and the number's last ten digits where an address goes, so
+# Undo and Not now block that number the way they block an address.
+TEL = "tel:"
+
+
+def phone_key(number: str | None) -> str:
+    """``tel:`` and the last ten digits of ``number``; "" when it has fewer
+    than seven."""
+    main = re.split(r"(?i)\s*(?:x|ext\.?)\s*\d", number or "")[0]
+    digits = "".join(c for c in main if c.isdigit())[-10:]
+    return f"{TEL}{digits}" if len(digits) >= 7 else ""
 
 
 def _row(row: sqlite3.Row) -> ContactChange:
@@ -455,6 +471,16 @@ def counts_by_day(days: int = 7, db_path: Path | None = None) -> list[tuple[str,
 # --------------------------------------------------------------------------- #
 
 
+def _kept_out_value(change: ContactChange) -> str:
+    """What Undo or Not now blocks of an update: its value, or, for a number
+    keyed by that number, nothing more than the key, so the same number
+    written another way ("+1 407 555 0112") is blocked too. A role or other
+    field keyed by a number still blocks only its own value."""
+    if change.email.startswith(TEL) and change.field in ("phone", "mobile"):
+        return ""
+    return change.new_value
+
+
 def undo(change_id: int, db_path: Path | None = None) -> ContactChange:
     """Take back an applied change. Raises ``UndoRefused``."""
     from openexecutive.people import registry as people_registry
@@ -468,7 +494,9 @@ def undo(change_id: int, db_path: Path | None = None) -> ContactChange:
         if person is not None and person.kind == "contact" and not person.archived:
             people_store.archive_person(change.person_id)
         block(change.email, "contact", db_path=db_path)
-    elif person is not None and (person.kind == "contact" or change.field == "role" or change.field in DETAIL_FIELDS):
+    elif person is not None and (
+        person.kind == "contact" or change.field in ("role", "relationship") or change.field in DETAIL_FIELDS
+    ):
         # A team member's name and addresses are never the keeper's to change.
         if change.field == "email_alias":
             kept = [a for a in person.email_aliases if norm(a) != change.new_value]
@@ -477,12 +505,14 @@ def undo(change_id: int, db_path: Path | None = None) -> ContactChange:
             people_store.update_person(change.person_id, full_name=change.old_value or person.full_name)
         elif change.field == "role" and person.role == change.new_value:
             people_store.update_person(change.person_id, role=change.old_value)
+        elif change.field == "relationship" and person.relationship == change.new_value:
+            people_store.update_person(change.person_id, relationship=change.old_value)
         elif change.field in DETAIL_FIELDS:
             if people_store.remove_person_detail(change.person_id, change.field, change.new_value) and change.old_value:
                 people_store.add_person_detail(
                     change.person_id, change.field, change.old_value, source="contact_keeper",
                 )
-        block(change.email, change.field, change.new_value, db_path=db_path)
+        block(change.email, change.field, _kept_out_value(change), db_path=db_path)
     people_registry.invalidate()
     _decide(change_id, "undone", db_path)
     _audit("contact_change_undone", f"contact change {change_id} undone", change)
@@ -494,7 +524,12 @@ def dismiss(change_id: int, db_path: Path | None = None) -> ContactChange:
     change = get_change(change_id, db_path)
     if change is None or change.status != "suggested":
         raise UndoRefused("no open suggestion")
-    block(change.email, change.field, "" if change.field == "contact" else change.new_value, db_path=db_path)
+    block(change.email, change.field, "" if change.field == "contact" else _kept_out_value(change), db_path=db_path)
+    # Someone told with an address and a number: the number is not them again either.
+    if change.action == "add" and change.reason == "told" and not change.email.startswith(TEL) and phone_key(
+        change.new_value,
+    ):
+        block(phone_key(change.new_value), "contact", db_path=db_path)
     _decide(change_id, "dismissed", db_path)
     _audit("contact_change_dismissed", f"contact suggestion {change_id} dismissed", change)
     return get_change(change_id, db_path) or change

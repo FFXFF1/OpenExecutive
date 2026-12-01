@@ -173,6 +173,18 @@ def forget(session_id: str | None) -> None:
         shutil.rmtree(_folder(session_id), ignore_errors=True)
 
 
+def copy(from_session_id: str, to_session_id: str) -> list[str]:
+    """Keep the conversation's files for another conversation too (its end
+    was moved there), each still marked if it was made from mail. Best
+    effort, as ``keep``; returns the names kept."""
+    kept: list[str] = []
+    for name in names(from_session_id):
+        data = get(from_session_id, name)
+        if data is not None:
+            kept += keep(to_session_id, {name: data}, from_mail=from_mail(from_session_id, name))
+    return kept
+
+
 def names(session_id: str | None) -> list[str]:
     if not session_id:
         return []

@@ -269,3 +269,28 @@ async def test_a_run_that_isnt_the_creators_never_uses_their_browser(
         out = json.loads(await browser_tools._handler("browser_look")({}))
     assert "Only the person who created this workflow" in out["error"]
     assert await browser_relay.next_step(7, wait=0) is None
+
+
+async def test_a_workflow_look_can_keep_its_screenshot_as_a_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any,
+) -> None:
+    from types import SimpleNamespace
+
+    from openexecutive.orchestrator import conversation_files
+    from openexecutive.orchestrator.schedule_tools import current_session
+
+    monkeypatch.setattr(conversation_files, "root", lambda: tmp_path / "conversation_files")
+    _level(monkeypatch, outside_mode.ASK)
+    token = current_session.set(SimpleNamespace(session_id="run-1", caller_person_id=7))
+    try:
+        await browser_relay.next_step(7, wait=0)
+        shot = {"media_type": "image/jpeg", "data": "/9j/4AAQSkZJRgABAQAAAQABAAD" + "A" * 201, "width": 9, "height": 9}
+        out, step, signals = await _call(
+            "browser_look", {"save_as": "cart"}, {"ok": True, "url": CART, "text": "Cart", "screenshot": shot},
+        )
+    finally:
+        current_session.reset(token)
+    # Its own window is shown just for the capture.
+    assert step is not None and step["args"] == {"window": "own", "shot": True}
+    assert out["screenshot_saved"]["handle"] == "file:cart.jpg" and signals == []
+    assert conversation_files.get("run-1", "cart.jpg")

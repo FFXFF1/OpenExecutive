@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import unicodedata
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -19,6 +20,10 @@ from openexecutive.alerts.models import (
     visible_alert,
 )
 from openexecutive.api.routes.today import ProposalItem
+
+if TYPE_CHECKING:
+    from openexecutive.alerts.replan import NewPlan
+    from openexecutive.monitoring.models import WatchlistItem
 
 # The standalone alerts UI (panel, live toast stream, mute/severity settings,
 # feedback) was removed — those items now surface only through the briefing
@@ -537,6 +542,8 @@ async def _approve(
                 _MEMORY_APPROVE_WITH_EDITS if body.edited_body is not None else _MEMORY_APPROVE,
                 alert.headline,
             ),
+            # A tap on Approve: the card is the Executive's words, not theirs.
+            notes_text="",
             on_finished=_turn_finished,
         )
     except HTTPException as exc:
@@ -654,6 +661,10 @@ async def _answer(alert_id: int, answer_text: str, request: Request) -> approval
             request,
             message=_answered_turn_message(alert, answer),
             memory_text=_memory_line(_MEMORY_ANSWERED, f"{alert.question or alert.headline} {answer}"),
+            # Only their answer is their words; the card's question isn't,
+            # but it is what the answer means.
+            notes_text=answer,
+            notes_context=alert.question or alert.headline,
             on_finished=_turn_finished,
         )
     except HTTPException as exc:
@@ -880,6 +891,25 @@ class SteerResponse(BaseModel):
     closed_alert_ids: list[int]
     # The reply asked to stop the watch, and it was turned off.
     stopped: bool = False
+    # The reply asked something or asked for something now: the card stays
+    # open for a talk turn to answer it (any change to the notes it also
+    # asked for is kept).
+    talk: bool = False
+
+
+def _caller_name(request: Request) -> str:
+    """The caller's full name on People, "" when not known."""
+    from openexecutive.people import store as people_store
+
+    pid = _caller_person_id(request)
+    if pid is None:
+        return ""
+    try:
+        person = people_store.get_person(pid)
+    except Exception:
+        logger.warning("alerts: couldn't look up person %s", pid, exc_info=True)
+        return ""
+    return person.full_name if person is not None else ""
 
 
 def _watch_cards_to_offer(
@@ -935,7 +965,8 @@ async def _steer(alert_id: int, text: str, request: Request) -> SteerResponse:
     others = _watch_cards_to_offer(slug, alert_id, request)
     try:
         plan = await plan_steer(
-            item, existing, line, others, caller_key=api_caller.caller(request).email
+            item, existing, line, others, caller_key=api_caller.caller(request).email,
+            person_name=_caller_name(request),
         )
     except SteerError as exc:
         raise _refuse(exc) from exc
@@ -945,9 +976,19 @@ async def _steer(alert_id: int, text: str, request: Request) -> SteerResponse:
     now_card = store.get_alert(alert_id)
     if now_card is None or now_card.status not in ("unread", "read"):
         raise HTTPException(status_code=409, detail="This card was just answered.")
+    # Run even when the notes stay as they are: a watch someone changed
+    # meanwhile is a 409 either way.
     if not monitoring_store.set_watchlist_notes_if(item.id, item.notes, plan.notes):
         raise HTTPException(
             status_code=409, detail="The watch just changed. Try again."
+        )
+    if plan.talk and not plan.stop_watch:
+        # A question or an ask: nothing closes, and a talk turn answers it.
+        # A note it also took says so on the card; nothing else is said
+        # until the talk turn answers.
+        return SteerResponse(
+            reply=plan.reply if plan.notes != item.notes else "", watch_slug=slug, watch_title=watch_title(item), notes=plan.notes,
+            previous_notes=item.notes, closed_alert_ids=[], talk=True,
         )
     stopped = False
     if plan.stop_watch and item.enabled:
@@ -966,25 +1007,7 @@ async def _steer(alert_id: int, text: str, request: Request) -> SteerResponse:
         if store.set_status_if_open(card_id, "dismissed"):
             closed.append(card_id)
 
-    from openexecutive.audit import log_event as audit_log
-    from openexecutive.monitoring import mailbox
-
-    audit_log(
-        "watch_steered",
-        f"Steered watch {slug} from alert {alert_id}; closed {len(closed)} card(s)",
-        actor="user",
-        details={
-            "alert_id": alert_id,
-            "watchlist_id": item.id,
-            "watchlist_slug": slug,
-            "closed_alert_ids": closed,
-            "stopped": stopped,
-            "by": api_caller.actor(request),
-        },
-        # An email watch's rows are its owner's alone, like every other row
-        # about it.
-        **mailbox.audit_privacy(item),
-    )
+    _audit_steered(request, item, alert_id, closed, stopped)
     # Said in our own words, whatever the model wrote, so turning a watch
     # off is never silent.
     reply = f"{plan.reply} {STOPPED_WORDS}".strip() if stopped else plan.reply
@@ -997,6 +1020,60 @@ async def _steer(alert_id: int, text: str, request: Request) -> SteerResponse:
         closed_alert_ids=closed,
         stopped=stopped,
     )
+
+
+def _audit_steered(
+    request: Request, item: WatchlistItem, alert_id: int, closed: list[int], stopped: bool
+) -> None:
+    """The audit row for a line that changed a watch from its card."""
+    from openexecutive.api import caller as api_caller
+    from openexecutive.audit import log_event as audit_log
+    from openexecutive.monitoring import mailbox
+
+    audit_log(
+        "watch_steered",
+        f"Steered watch {item.slug} from alert {alert_id}; closed {len(closed)} card(s)",
+        actor="user",
+        details={
+            "alert_id": alert_id,
+            "watchlist_id": item.id,
+            "watchlist_slug": item.slug,
+            "closed_alert_ids": closed,
+            "stopped": stopped,
+            "by": api_caller.actor(request),
+        },
+        # An email watch's rows are its owner's alone, like every other row
+        # about it.
+        **mailbox.audit_privacy(item),
+    )
+
+
+async def _talk_after_steer(
+    alert: Alert, line: str, request: Request, person: int | None, steered: SteerResponse
+) -> None:
+    """A talk line on a watch's card. A note the same line took was saved by
+    ``_steer``: it is audited once the talk turn starts, and put back when
+    the turn can't start, so trying again doesn't fold it in twice."""
+    from openexecutive.monitoring import store as monitoring_store
+
+    changed = steered.notes != steered.previous_notes
+    try:
+        await _talk(
+            store.get_alert(int(alert.id or 0)) or alert, line, request, person,
+            noted=steered.reply,
+        )
+    except HTTPException:
+        if changed:
+            item = monitoring_store.get_watchlist_item_by_slug(steered.watch_slug)
+            if item is not None and item.id is not None:
+                monitoring_store.set_watchlist_notes_if(
+                    item.id, steered.notes, steered.previous_notes
+                )
+        raise
+    if changed:
+        item = monitoring_store.get_watchlist_item_by_slug(steered.watch_slug)
+        if item is not None:
+            _audit_steered(request, item, int(alert.id or 0), [], False)
 
 
 class SayBody(BaseModel):
@@ -1023,11 +1100,109 @@ class SayResponse(BaseModel):
     closed_alert_ids: list[int] = []
     # The person asked to stop the watch, and it is now off.
     stopped: bool = False
+    # What they said asked something or asked for something now: a talk
+    # turn answers it on the card (its "me" line shows ``working`` until
+    # then; GET /alerts/{id}/card follows it).
+    talking: bool = False
 
 
 SAY_MAX_CHARS = 500
 # What the card says when their go couldn't start the work.
 COULD_NOT_START = "I couldn't start that. Pick an option to try again."
+
+
+async def _talk(alert: Alert, line: str, request: Request, person: int | None, *, noted: str = "") -> None:
+    """Answer what the person asked on the card with a real Executive turn,
+    as them, in the card's own chat for them (the same chat each time, so
+    it remembers what was said). Their line and a ``working`` line go on
+    the card now; the turn's answer replaces the working line when it ends.
+    The turn runs under the same rules as any chat: what it does that needs
+    an OK waits on a card for them."""
+    from openexecutive.alerts import card_talk
+    from openexecutive.api.routes.chat import may_carry_on, start_background_turn
+
+    alert_id = int(alert.id or 0)
+    try:
+        talk = card_talk.read([alert]).get(alert_id)
+        session = card_talk.session_for(alert_id, person)
+        if session is not None and not may_carry_on(request, session):
+            # Their card's chat is gone (deleted, or no longer theirs): a new
+            # one starts, and it needs the card.
+            session = None
+        # The card goes in on the chat's first talk turn, and again only when
+        # it changed since: otherwise the chat keeps it and a line carries on.
+        message = card_talk.turn_message(session, alert, line, talk.finds if talk else None)
+    except Exception:
+        # Raised as the page's error, so a caller can put back what the same
+        # line already changed.
+        logger.exception("alerts/say: couldn't set up the talk on card %d", alert_id)
+        raise HTTPException(status_code=500, detail="Couldn't start that. Try again.") from None
+    turn: list[int] = []
+    turn_at: list[str] = []
+
+    def _finished(answered: bool) -> None:
+        if not turn:
+            return
+        try:
+            # Only a reply written since this line: an earlier turn's answer
+            # in the same chat never answers this one.
+            answer = card_talk.last_answer(sid[0], since=turn_at[0]) if answered and sid else ""
+            card_talk.finish_turn(turn[0], answer, failed=not answer)
+        except Exception:
+            logger.exception("alerts/say: couldn't settle the talk on card %d", alert_id)
+
+    sid: list[str] = []
+    try:
+        session_id = await start_background_turn(
+            request, message=message, session_id=session,
+            title=card_talk.talk_title(alert) if session is None else None,
+            memory_text=_memory_line("I asked about your card", alert.headline),
+            # Their notes read the line they typed, never the card's headline,
+            # which is only what the line is about.
+            notes_text=line,
+            notes_context=alert.headline,
+            on_finished=_finished,
+        )
+    except HTTPException:
+        # Nothing started: the card keeps no line of it, and the page shows
+        # why it couldn't.
+        raise
+    except Exception:
+        logger.exception("alerts/say: couldn't start the talk on card %d", alert_id)
+        raise HTTPException(status_code=500, detail="Couldn't start that. Try again.") from None
+    # No await from here to the end: the turn's task can't finish (and call
+    # ``_finished``) before its lines are on the card.
+    sid.append(session_id)
+    try:
+        card_talk.add_turn(alert_id, "you", line, person_id=person)
+        if noted:
+            # What the same line changed on the watch, before the answer.
+            card_talk.add_turn(alert_id, "me", noted, person_id=person)
+        me = card_talk.add_turn(
+            alert_id, "me", "", person_id=person, state="working", session_id=session_id,
+        )
+    except Exception:
+        # The turn is running and its answer is in the card's chat: a card
+        # that couldn't take the lines is no reason to fail what started.
+        logger.exception("alerts/say: couldn't put the talk on card %d", alert_id)
+        return
+    if me.id is not None:
+        turn_at.append(me.at)
+        turn.append(me.id)
+
+
+@router.get("/alerts/{alert_id}/card", response_model=ProposalItem | None)
+async def get_card(alert_id: int, request: Request) -> ProposalItem | None:
+    """One card as Needs you shows it to the caller, their conversation on
+    it included; null once it was answered or closed. A card follows a talk
+    turn with this until its answer is in."""
+    from openexecutive.api.routes.today import one_card
+
+    _visible_alert(alert_id, request)
+    fresh = store.get_alert(alert_id)
+    if fresh is None or fresh.status not in ("unread", "read"):
+        return None
+    return await asyncio.to_thread(one_card, fresh, _caller_viewer(request))
 
 
 @router.post("/alerts/{alert_id}/say", response_model=SayResponse)
@@ -1040,7 +1215,10 @@ async def say_on_card(alert_id: int, body: SayBody, request: Request) -> SayResp
     - a watch's card takes it as a correction to the watch;
     - any other card that takes words rewrites what it will do (its plan,
       options and button) from it, and when they said to go ahead, does it
-      at once, through the same Approve as a tap.
+      at once, through the same Approve as a tap;
+    - a question or an ask on a watch's card or a plan's card ("send me the
+      link", "why is it a miss?") is answered by a real Executive turn in
+      the card's own chat (``_talk``), and the card stays open.
 
     Both what they said and what the Executive said back stay on the card.
     """
@@ -1060,23 +1238,23 @@ async def say_on_card(alert_id: int, body: SayBody, request: Request) -> SayResp
     person = _caller_person_id(request)
     viewer = _caller_viewer(request)
 
-    def _card() -> ProposalItem | None:
+    async def _card() -> ProposalItem | None:
         # The card as it reads now; None once it is answered or closed.
         fresh = store.get_alert(alert_id)
         if fresh is None or fresh.status not in ("unread", "read"):
             return None
-        return one_card(fresh, viewer)
+        return await asyncio.to_thread(one_card, fresh, viewer)
 
     if kind == "ask":
         answered = await _answer(alert_id, line, request)
         card_talk.add_turn(alert_id, "you", line, person_id=person)
         reply = "Got it. I'm on it."
         card_talk.add_turn(alert_id, "me", reply, person_id=person)
-        return SayResponse(reply=reply, card=_card(), approval=answered)
+        return SayResponse(reply=reply, card=await _card(), approval=answered)
 
     # The plan they saw, as the card draws it: one only for them to know, or
     # a signal from outside, shows none.
-    drawn = one_card(existing, viewer)
+    drawn = await asyncio.to_thread(one_card, existing, viewer)
     hidden = not (drawn is not None and drawn.view is not None and drawn.view.plan_title)
     seen = "" if hidden else body.seen_plan.strip()
 
@@ -1109,12 +1287,15 @@ async def say_on_card(alert_id: int, body: SayBody, request: Request) -> SayResp
             card_talk.add_turn(alert_id, "you", line, person_id=person)
             reply, approval = await _start(shown, "On it.")
             card_talk.add_turn(alert_id, "me", reply, person_id=person)
-            return SayResponse(reply=reply, card=_card(), approval=approval)
+            return SayResponse(reply=reply, card=await _card(), approval=approval)
         steered = await _steer(alert_id, line, request)
+        if steered.talk:
+            await _talk_after_steer(existing, line, request, person, steered)
+            return SayResponse(reply="", card=await _card(), talking=True)
         card_talk.add_turn(alert_id, "you", line, person_id=person)
         card_talk.add_turn(alert_id, "me", steered.reply, person_id=person)
         return SayResponse(
-            reply=steered.reply, card=_card(),
+            reply=steered.reply, card=await _card(),
             closed_alert_ids=[i for i in steered.closed_alert_ids if i != alert_id],
             stopped=steered.stopped,
         )
@@ -1125,12 +1306,30 @@ async def say_on_card(alert_id: int, body: SayBody, request: Request) -> SayResp
         new = await replan.rewrite_plan(existing, line, caller_key=api_caller.caller(request).email)
     except replan.ReplanError as exc:
         raise _refuse(exc) from exc
-
     previous = (existing.suggested_action or "").strip()
     # Words that ask for no step ("thanks", a question) leave the plan as it
     # is, and a card with none without one.
     changed = bool(new.plan.strip()) and new.plan.strip() != previous
     plan = new.plan if changed else existing.suggested_action or ""
+    if new.talk and not new.go:
+        # A question or an ask: a talk turn answers it on the card. A change
+        # to the plan the same line made stands, and the card says so first.
+        if changed:
+            _replan_from_words(existing, new, plan, request, person)
+        noted = new.reply if changed else ""
+        try:
+            await _talk(store.get_alert(alert_id) or existing, line, request, person, noted=noted)
+        except HTTPException as exc:
+            if not changed:
+                raise
+            # The plan did change: the card keeps that and shows it, and
+            # says the rest couldn't be answered.
+            missed = f"I couldn't answer the rest just now: {exc.detail}"
+            card_talk.add_turn(alert_id, "you", line, person_id=person)
+            card_talk.add_turn(alert_id, "me", noted, person_id=person)
+            card_talk.add_turn(alert_id, "me", missed, person_id=person)
+            return SayResponse(reply=f"{noted} {missed}".strip(), card=await _card())
+        return SayResponse(reply="", card=await _card(), talking=True)
     # A go runs the plan through the same Approve as a tap. Whether they
     # said go is read from their words and the plans alone, never from the
     # card, so text from outside on the card can't make its plan run.
@@ -1151,30 +1350,49 @@ async def say_on_card(alert_id: int, body: SayBody, request: Request) -> SayResp
     if asked_same and not replan.wait_for_ok(alert_id, expected=existing.suggested_action or ""):
         raise HTTPException(status_code=409, detail="This card just changed. Try again.")
     if changed:
-        # The model call takes seconds: only an open card still showing the
-        # plan the model read takes the new one.
-        change = replan.apply_change(
-            alert_id, expected=existing.suggested_action or "", plan=plan,
-            person_id=person, label=new.label,
-        )
-        if change is None:
-            raise HTTPException(status_code=409, detail="This card just changed. Try again.")
-        _log_plan_change(alert_id, change.id, api_caller.actor(request), via="words")
-    # Words that ask for no step keep the card's options as they are.
-    if plan.strip() and new.plan.strip():
-        had = card_talk.read([existing]).get(alert_id)
-        own = card_talk.CardOption(label=new.label or ("" if changed else existing.action_label) or "Do it", plan=plan)
-        card_talk.keep_options(
-            alert_id, plan.strip(), had.happened if had else "",
-            [own, *(card_talk.CardOption(label=label, plan=text) for label, text in new.others)],
-        )
+        _replan_from_words(existing, new, plan, request, person)
+    elif plan.strip() and new.plan.strip():
+        # Words that ask for no step keep the card's options as they are.
+        _keep_word_options(existing, new, plan, changed=False)
     reply = new.reply if go or not new.go or not plan.strip() else "Here's the plan now. Pick it to go ahead."
     card_talk.add_turn(alert_id, "you", line, person_id=person)
     approval = None
     if go:
         reply, approval = await _start(plan, reply)
     card_talk.add_turn(alert_id, "me", reply, person_id=person)
-    return SayResponse(reply=reply, card=_card(), approval=approval)
+    return SayResponse(reply=reply, card=await _card(), approval=approval)
+
+
+def _replan_from_words(
+    existing: Alert, new: NewPlan, plan: str, request: Request, person: int | None
+) -> None:
+    """Put the plan someone's words made on the card, with its options.
+    409 when the card moved on during the model call: only an open card
+    still showing the plan the model read takes the new one."""
+    from openexecutive.alerts import replan
+    from openexecutive.api import caller as api_caller
+
+    alert_id = int(existing.id or 0)
+    change = replan.apply_change(
+        alert_id, expected=existing.suggested_action or "", plan=plan,
+        person_id=person, label=new.label,
+    )
+    if change is None:
+        raise HTTPException(status_code=409, detail="This card just changed. Try again.")
+    _log_plan_change(alert_id, change.id, api_caller.actor(request), via="words")
+    _keep_word_options(existing, new, plan, changed=True)
+
+
+def _keep_word_options(existing: Alert, new: NewPlan, plan: str, *, changed: bool) -> None:
+    from openexecutive.alerts import card_talk
+
+    alert_id = int(existing.id or 0)
+    had = card_talk.read([existing]).get(alert_id)
+    own = card_talk.CardOption(label=new.label or ("" if changed else existing.action_label) or "Do it", plan=plan)
+    card_talk.keep_options(
+        alert_id, plan.strip(), had.happened if had else "",
+        [own, *(card_talk.CardOption(label=label, plan=text) for label, text in new.others)],
+    )
 
 
 class ReviewResponse(BaseModel):

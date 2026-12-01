@@ -260,6 +260,18 @@ def test_newer_team_facts_never_crowd_out_an_about_me_fact(
     assert "Head of Sales" in facts.render_facts_for_draft("Lunch on Friday?", reader=roster.sam)
 
 
+def test_a_fact_a_background_pass_filed_is_not_on_every_email(roster: SimpleNamespace) -> None:
+    """Their private fact that a memory pass or workflow wrote (an EIN from
+    their chat) goes on an email that is about it, never on every one."""
+    facts.record_fact(subject="Company EIN", statement="The EIN is 43-2598724.", source_quote="q",
+                      source_channel="dream", private_to_person_id=roster.sam)
+    facts.record_fact(subject="Sign-off", statement="Sam signs as Sam.", source_quote="q",
+                      source_channel="web", private_to_person_id=roster.sam)
+    out = facts.render_facts_for_draft("Lunch on Friday?", reader=roster.sam)
+    assert "Sam signs as Sam" in out and "43-2598724" not in out
+    assert "43-2598724" in facts.render_facts_for_draft("Confirming the company EIN 43-2598724", reader=roster.sam)
+
+
 def _waiting(conn: sqlite3.Connection, **row: Any) -> int:
     cols = {"kind": "fact", "subject": "Cedar Court unit count", "subject_key": "cedar court unit count",
             "statement": "Cedar Court has 38 units.", "created_at": datetime.now(UTC).isoformat(),

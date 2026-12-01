@@ -265,6 +265,8 @@ def _recipient(email: str, roster: dict[str, Any]) -> Any:
     relation = "on their team" if person.kind == "team" else "one of their contacts"
     if person.role:
         relation = f"{relation}, {person.role}"
+    if person.company:
+        relation = f"{relation} at {person.company}"
     return Recipient(email=email, name=person.full_name, relation=relation)
 
 

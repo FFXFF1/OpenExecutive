@@ -129,7 +129,7 @@ def test_schedule_lists_all_five_kinds_soonest_first(db: Path) -> None:
     assert by_kind["follow_up"]["stop_key"] == f"action:{follow_up}"
     assert by_kind["follow_up"]["detail"] == "I'll follow up with Priya Nair"
     assert by_kind["standing"]["stop_key"].startswith("job:")
-    assert by_kind["standing"]["href"] == "/delegate#as-me"
+    assert by_kind["standing"]["href"] == "/delegate#standing"
     assert by_kind["workflow"] == {
         **by_kind["workflow"], "href": "/jobs/price_check", "cadence": "every week", "stop_key": None,
     }

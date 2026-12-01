@@ -31,12 +31,13 @@ test("texts card: a hidden tab waits, and coming back looks at once", () => {
   assert.ok(card.includes('document.removeEventListener("visibilitychange", back);'));
 });
 
-test("texts card: sits right under How far it goes as you", () => {
-  const acts = readFileSync(new URL("../src/components/settings/ActAsMeCard.tsx", import.meta.url), "utf8");
+test("texts card: its own job on the Delegate page, only where Texts is available", () => {
   const page = readFileSync(new URL("../src/app/delegate/page.tsx", import.meta.url), "utf8");
-  assert.ok(page.includes("texts={<TextsCard />}"));
-  const grid = acts.slice(acts.indexOf("<ReachCard"));
-  assert.ok(grid.indexOf("{texts}") > 0 && grid.indexOf("{texts}") < grid.indexOf("<CalendarSection"));
+  assert.ok(/<div hidden=\{view !== TEXTS_ANCHOR\}>[\s\S]*?<TextsCard \/>/.test(page));
+  // No card at all while texts are off here.
+  assert.ok(page.includes("{texts?.available && ("));
+  // Your email no longer holds it.
+  assert.ok(page.includes("texts={null}"));
 });
 
 test("texts page: walks through setup there until Texts is ready", () => {

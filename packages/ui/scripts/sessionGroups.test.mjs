@@ -216,3 +216,25 @@ test("topic layout: six days ago is still this week, seven is quiet", async () =
     ],
   );
 });
+
+test("chats with a reply the person hasn't opened go first, under New", () => {
+  const groups = groupSessionsByDate(
+    [
+      // As the API lists them: pinned first.
+      { ...at("pinned", daysAgo(0, 14)), pinned_at: daysAgo(3) },
+      { ...at("old-report", daysAgo(9)), unread: 2, pinned_at: daysAgo(10) },
+      { ...at("report", daysAgo(0, 13)), unread: 1 },
+      at("plain", daysAgo(0, 9)),
+    ],
+    NOW,
+  );
+  assert.deepEqual(
+    groups.map((g) => [g.key, g.items.map((i) => i.session_id)]),
+    [
+      ["new", ["report", "old-report"]],
+      ["pinned", ["pinned"]],
+      ["today", ["plain"]],
+    ],
+  );
+  assert.equal(groups[0].label, "New");
+});

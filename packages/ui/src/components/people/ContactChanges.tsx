@@ -127,12 +127,17 @@ export function PersonContactNote({
   note,
   personId,
   onChange,
+  compact = false,
 }: {
   note: ContactNote | null;
   personId?: number;
   onChange?: (note: ContactNote | null) => void;
+  // Under the person's card: two lines with More, three topics, one line of
+  // when you were last in touch.
+  compact?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
+  const [more, setMore] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -231,27 +236,41 @@ export function PersonContactNote({
           </div>
         </div>
       ) : (
-        note?.note && <p className="text-[15px] text-fg mt-1.5 break-words">{note.note}</p>
+        note?.note && (
+          <p className={`text-[15px] text-fg mt-1.5 break-words ${compact && !more ? "line-clamp-2" : ""}`}>{note.note}</p>
+        )
       )}
       {error && <p className="mt-2 text-sm text-fg-muted">{error}</p>}
       {!editing && note && note.topics.length > 0 && (
-        <ul className="flex flex-wrap gap-1.5 mt-2.5" aria-label="Good to ask about">
-          {note.topics.map((t) => (
+        <ul className="flex flex-wrap items-center gap-1.5 mt-2.5" aria-label="Good to ask about">
+          {compact && <li className="text-[13px] text-fg-subtle">Ask about</li>}
+          {(compact && !more ? note.topics.slice(0, 3) : note.topics).map((t) => (
             <li key={t} className="rounded-full border border-line px-2.5 py-0.5 text-[13px] text-fg-muted">
               {t}
             </li>
           ))}
         </ul>
       )}
-      {!editing && lines.length > 0 && (
+      {!editing && lines.length > 0 && compact && !more && (
+        <p className="mt-2.5 text-[13px] text-fg-subtle">{lines[0]}</p>
+      )}
+      {!editing && lines.length > 0 && (!compact || more) && (
         <ul className="mt-2.5 space-y-0.5 text-[13px] text-fg-subtle">
           {lines.map((l) => (
             <li key={l}>{l}</li>
           ))}
         </ul>
       )}
+      {/* Two lines hold about 60 characters on a phone. Also with no note written: the rest of the topics and lines. */}
+      {!editing && compact && note && (note.note.length > 60 || note.topics.length > 3 || lines.length > 1) && (
+        <button type="button" onClick={() => setMore((m) => !m)} className="mt-1 text-sm font-medium text-accent hover:underline">
+          {more ? "Less" : "More"}
+        </button>
+      )}
       <p className="mt-2.5 text-[12px] text-fg-subtle">
-        {note?.edited_by_you
+        {compact
+          ? "Only you see this."
+          : note?.edited_by_you
           ? "Your words. It keeps them as you wrote them. Only you see this."
           : "From your own emails and meetings. Only you see this."}
       </p>

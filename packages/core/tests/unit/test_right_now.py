@@ -21,6 +21,13 @@ def _db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(narrative_cache, "DB_PATH", tmp_path / "rn.db")
 
 
+
+def _midday() -> datetime:
+    """Today at noon UTC: the times a test sets a little before or after it
+    stay on one day whatever time the suite runs (just after midnight UTC
+    they would cross into yesterday)."""
+    return datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+
 def test_split_reads_opener_points_and_move() -> None:
     parts = right_now.split_narrative(HEADER)
     assert parts.lead == "Northwind signed, so the renewal is the one thing to move today."
@@ -51,7 +58,7 @@ def test_point_key_follows_the_bold_subject_across_rewording() -> None:
 
 
 def test_a_point_keeps_its_first_time_across_rewrites() -> None:
-    now = datetime.now(UTC)
+    now = _midday()
     first = (now - timedelta(minutes=30)).isoformat()
     later = now.isoformat()
     right_now.record_points("principal", HEADER, first)
@@ -74,7 +81,7 @@ def test_seen_is_per_scope() -> None:
 
 
 def test_record_points_says_what_is_new_today() -> None:
-    now = datetime.now(UTC)
+    now = _midday()
     first = right_now.record_points("principal", HEADER, (now - timedelta(minutes=30)).isoformat())
     assert len(first.new) == 2
 
@@ -85,7 +92,7 @@ def test_record_points_says_what_is_new_today() -> None:
 
 
 def test_point_sources_are_the_latest_headers_alone() -> None:
-    now = datetime.now(UTC)
+    now = _midday()
     day = narrative_cache.local_today(now)
     mail = {"kind": "mail", "message_id": "m1", "thread_id": "t1"}
     right_now.record_sources("principal", now.isoformat(), {"northwind contract": mail})
@@ -139,7 +146,7 @@ def test_a_full_day_still_takes_a_point_dismissed_again(monkeypatch: pytest.Monk
 def test_a_reworded_subject_keeps_its_time_and_is_not_new() -> None:
     """The header rewords its subjects through the day ("Pricing and Alex",
     "Pricing and the Alex demo"): the same item must not turn new again."""
-    now = datetime.now(UTC)
+    now = _midday()
     first = (now - timedelta(minutes=30)).isoformat()
     right_now.record_points("principal", "**Opener.**\n- **Pricing and Alex** — due today.", first)
 
@@ -156,7 +163,7 @@ def test_a_reworded_subject_keeps_its_time_and_is_not_new() -> None:
 
 
 def test_a_new_subject_about_the_same_email_keeps_its_time() -> None:
-    now = datetime.now(UTC)
+    now = _midday()
     first = (now - timedelta(minutes=30)).isoformat()
     mail = {"kind": "mail", "message_id": "m1", "thread_id": "t1"}
     right_now.record_points("principal", "**O.**\n- **Dog bite report** — forwarded.", first,

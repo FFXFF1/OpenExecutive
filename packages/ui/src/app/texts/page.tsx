@@ -1,18 +1,28 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 
 import TextsCard from "@/components/delegate/TextsCard";
 import FoldList from "@/components/lists/FoldList";
+import PageAsks, { askInBackground } from "@/components/lists/PageAsks";
 import SettingsCard from "@/components/settings/SettingsCard";
 import { PageSpinner } from "@/components/ui/Spinner";
 import { BetaTag } from "@/components/ui/BetaTag";
-import { getTexts, getTextThreads, TEXTS_CHANGED_EVENT, type TextThread, type TextThreads } from "@/lib/api";
+import {
+  cancelBookedText,
+  getBookedTexts,
+  getTexts,
+  getTextThreads,
+  moveBookedText,
+  TEXTS_CHANGED_EVENT,
+  type BookedText,
+  type TextThread,
+  type TextThreads,
+} from "@/lib/api";
 import type { FoldEntry, FoldTone } from "@/lib/foldList";
+import { localInput, textAsk } from "@/lib/textAsk";
 import { groupOf } from "@/lib/textGroups";
-import { remember, STORAGE_KEYS } from "@/lib/firstRun";
 
 // Texts: the person's own texts the Executive read and sent for them,
 // through Google Messages in their browser (delegation/texts.py). Shown like
@@ -20,16 +30,22 @@ import { remember, STORAGE_KEYS } from "@/lib/firstRun";
 // have, stays open under Needs a look (lib/textGroups.ts); the rest fold by
 // day or by person, one line per conversation that opens to the Executive's
 // own line on what it did, and what was said. Nobody else's
-// texts show here. "Text someone" hands the ask to the Executive in a new
-// chat, as if typed there, so Approvals decide like any other send. The menu
-// shows Texts only while it is on for this person (AppSidebar).
+// texts show here. "Text someone" hands the ask to the Executive in a chat
+// answered on the server, as if typed there, so Approvals decide like any
+// other send; the person stays here and the ask shows as a row under Now
+// (components/lists/PageAsks.tsx) until it is done. One for Later is booked:
+// it sits under Coming up, where they change its time or cancel it, and goes
+// from their phone then. The menu shows Texts only while it is on for this
+// person (AppSidebar).
 
 const RECHECK_MS = 15_000;
-// The home page asks at most 2000 characters; leave room for "Text <who> (<number>): ".
+// The step that does what Text someone asks: an ask is done once it ran.
+const TEXT_TOOLS = ["send_text"] as const;
+// Keep the ask short; leave room for "Text <who> (<number>): ".
 const MAX_WORDS = 1600;
 const MAX_WHO = 120;
 // Where Texts is set later, with the rest of what the Executive does as you.
-const SETTINGS_HREF = "/delegate#as-you";
+const SETTINGS_HREF = "/delegate#texts";
 
 const STATUS: Record<TextThread["status"], { words: string; tone: FoldTone }> = {
   sent: { words: "Sent as you", tone: "good" },
@@ -64,25 +80,111 @@ function when(iso: string): string {
   return d.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-/** What a new chat is asked, as if the person typed it there. */
-function textAsk(who: string, number: string, what: string): string {
-  const to = [who.trim(), number.trim() ? `(${number.trim()})` : ""].filter(Boolean).join(" ");
-  return `Text ${to}: ${what.trim()}`;
+function BookedItem({ text, onChanged }: { text: BookedText; onChanged: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(() => localInput(new Date(text.at)));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const showNumber = text.number && text.number !== text.who;
+
+  const run = async (work: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await work();
+      setEditing(false);
+      onChanged();
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "That didn't work.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <li className="px-4 sm:px-5 py-4">
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+        <div className="min-w-0">
+          <p className="text-[15px] font-semibold text-fg">{text.who || text.number || "Someone"}</p>
+          <p className="text-sm text-fg-muted">
+            {showNumber ? `${text.number} · ` : ""}
+            {when(text.at)}
+          </p>
+        </div>
+        <span className="whitespace-nowrap rounded-full bg-accent/15 px-2.5 py-0.5 text-xs font-semibold text-accent">Booked</span>
+      </div>
+      <p className="mt-2 text-[15px] leading-relaxed text-fg whitespace-pre-line break-words">{text.text}</p>
+      {editing ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <input
+            type="datetime-local"
+            value={value}
+            min={localInput(new Date())}
+            onChange={(e) => setValue(e.target.value)}
+            aria-label="New time"
+            className="rounded-lg border border-line bg-surface px-3 py-2 text-[15px] text-fg"
+          />
+          <button
+            type="button"
+            disabled={busy || !value}
+            onClick={() => void run(() => moveBookedText(text.id, new Date(value)))}
+            className="rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+          >
+            Save
+          </button>
+          <button type="button" onClick={() => setEditing(false)} className="px-2 py-2 text-sm text-fg-muted hover:underline">
+            Keep it
+          </button>
+        </div>
+      ) : (
+        <div className="mt-2 flex gap-4">
+          <button type="button" onClick={() => setEditing(true)} className="text-sm font-medium text-accent hover:underline">
+            Change time
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void run(() => cancelBookedText(text.id))}
+            className="text-sm font-medium text-rose-600 hover:underline disabled:opacity-50 dark:text-rose-400"
+          >
+            Cancel text
+          </button>
+        </div>
+      )}
+      {error ? <p className="mt-2 text-sm text-rose-500">{error}</p> : null}
+    </li>
+  );
 }
 
 function TextSomeone() {
-  const router = useRouter();
   const [who, setWho] = useState("");
   const [number, setNumber] = useState("");
   const [what, setWhat] = useState("");
-  const ready = (who.trim() || number.trim()) && what.trim();
+  const [later, setLater] = useState(false);
+  const [at, setAt] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const ready = (who.trim() || number.trim()) && what.trim() && (!later || at);
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!ready) return;
-    // Asked in a new chat as if typed there (the home page reads it once).
-    remember(STORAGE_KEYS.firstQuestion, textAsk(who, number, what));
-    router.push("/");
+    if (!ready || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      // Worked on in the background; its row shows under Now.
+      const ask = textAsk({ who, number, what, at: later && at ? new Date(at) : null });
+      await askInBackground("texts", who.trim() || number.trim(), what, ask);
+      setWho("");
+      setNumber("");
+      setWhat("");
+      setLater(false);
+      setAt("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't start that. Try again.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const field = "w-full rounded-lg border border-line bg-surface px-3 py-2 text-[15px] text-fg placeholder:text-fg-muted";
@@ -103,16 +205,35 @@ function TextSomeone() {
           maxLength={MAX_WORDS}
           className={field}
         />
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[15px] text-fg">
+          <label className="flex items-center gap-2">
+            <input type="radio" name="text-when" checked={!later} onChange={() => setLater(false)} /> Now
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="radio" name="text-when" checked={later} onChange={() => setLater(true)} /> Later
+          </label>
+          {later ? (
+            <input
+              type="datetime-local"
+              value={at}
+              min={localInput(new Date())}
+              onChange={(e) => setAt(e.target.value)}
+              aria-label="When to text"
+              className="rounded-lg border border-line bg-surface px-3 py-2 text-[15px] text-fg"
+            />
+          ) : null}
+        </div>
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-fg-muted">The Executive asks first if your Approvals say to.</p>
+          <p className="text-sm text-fg-muted">The Executive asks first if your Approvals say to. You&apos;ll see it below.</p>
           <button
             type="submit"
-            disabled={!ready}
+            disabled={!ready || busy}
             className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
           >
-            Text
+            {busy ? "Starting…" : later ? "Book the text" : "Text"}
           </button>
         </div>
+        {error ? <p className="text-sm text-rose-500">{error}</p> : null}
       </form>
     </SettingsCard>
   );
@@ -157,11 +278,18 @@ function ThreadDetail({ thread }: { thread: TextThread }) {
 
 export default function TextsPage() {
   const [data, setData] = useState<TextThreads | null | undefined>(undefined);
+  const [booked, setBooked] = useState<BookedText[]>([]);
+  // A booked text was moved or cancelled here: look again now.
+  const [edits, setEdits] = useState(0);
+  const onEdited = useCallback(() => setEdits((n) => n + 1), []);
   const [error, setError] = useState<string | null>(null);
   // Whether this company has Texts at all (an admin's switch), so the page
   // walks the person through setup only where there is something to set up.
   const [available, setAvailable] = useState<boolean | undefined>(undefined);
   const [flips, setFlips] = useState(0);
+  // An ask from the form did its step: look at the list again now.
+  const [settled, setSettled] = useState(0);
+  const onSettled = useCallback(() => setSettled((n) => n + 1), []);
 
   useEffect(() => {
     const onFlip = () => setFlips((n) => n + 1);
@@ -182,8 +310,11 @@ export default function TextsPage() {
 
   useEffect(() => {
     const ctrl = new AbortController();
-    const look = () =>
-      getTextThreads(ctrl.signal).then(
+    const look = () => {
+      getBookedTexts(ctrl.signal).then(setBooked, () => {
+        /* Coming up keeps what it last showed */
+      });
+      return getTextThreads(ctrl.signal).then(
         (next) => {
           setData(next);
           setError(null);
@@ -194,13 +325,14 @@ export default function TextsPage() {
           setData((now) => (now === undefined ? null : now));
         },
       );
+    };
     void look();
     const timer = window.setInterval(() => void look(), RECHECK_MS);
     return () => {
       ctrl.abort();
       window.clearInterval(timer);
     };
-  }, [flips]);
+  }, [flips, settled, edits]);
 
   const all = data?.conversations ?? [];
 
@@ -216,7 +348,7 @@ export default function TextsPage() {
             Texts your Executive read and sent for you from your own number, through Google Messages in Chrome.
             Only you see them, and they&apos;re kept for 30 days. Change how it works in{" "}
             <Link href={SETTINGS_HREF} className="text-accent hover:underline">
-              Delegate → As you
+              Handled → Your texts
             </Link>
             .
           </p>
@@ -240,6 +372,17 @@ export default function TextsPage() {
             {data?.enabled ? (
               <>
                 <TextSomeone />
+                <PageAsks page="texts" doneWords="Sent" doneTools={TEXT_TOOLS} onSettled={onSettled} />
+                {booked.length > 0 ? (
+                  <section aria-label="Coming up" className="space-y-2">
+                    <h2 className="px-1 text-xs font-semibold uppercase tracking-wide text-fg-muted">Coming up</h2>
+                    <ul className="rounded-2xl border border-line bg-surface-elevated overflow-hidden divide-y divide-line">
+                      {booked.map((b) => (
+                        <BookedItem key={`${b.id}:${b.at}`} text={b} onChanged={onEdited} />
+                      ))}
+                    </ul>
+                  </section>
+                ) : null}
                 {error ? <p className="text-sm text-rose-500">{error}</p> : null}
                 {all.length === 0 ? (
                   <SettingsCard>

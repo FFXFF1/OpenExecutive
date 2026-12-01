@@ -52,6 +52,8 @@ router = APIRouter()
 class PersonCreate(BaseModel):
     full_name: str = Field(min_length=1, max_length=200)
     role: str = Field(default="", max_length=200)
+    company: str = Field(default="", max_length=200)
+    relationship: str = Field(default="", max_length=80)
     is_principal: bool = False
     kind: PersonKind = "team"
     department_slugs: list[str] = Field(default_factory=list)
@@ -75,6 +77,8 @@ class PersonCreate(BaseModel):
 class PersonPatch(BaseModel):
     full_name: str | None = Field(default=None, max_length=200)
     role: str | None = Field(default=None, max_length=200)
+    company: str | None = Field(default=None, max_length=200)
+    relationship: str | None = Field(default=None, max_length=80)
     kind: PersonKind | None = None
     email: str | None = None
     # The full list; replaces the current one. Omit to leave it unchanged.
@@ -163,7 +167,9 @@ def _visible_person(person_id: int, request: Request) -> Person:
 def _shown(people: list[Person], request: Request) -> list[Person]:
     """``people`` as the caller may see them: a person's phone, website and
     other details (some read from their email signature) go only to the
-    principal and to that person. Fails closed."""
+    principal and to that person; who someone is to the principal
+    (``relationship``, the principal's own words) goes to the principal
+    only. Fails closed."""
     from openexecutive.api.routes.chat import _resolve_caller_person_id
 
     try:
@@ -172,15 +178,18 @@ def _shown(people: list[Person], request: Request) -> list[Person]:
     except Exception:
         logger.exception("people: caller check failed — details stay hidden")
         caller, principal = None, False
-    if principal:
-        return people
-    return [p if not p.details or (caller is not None and p.id == caller) else p.model_copy(update={"details": []})
-            for p in people]
+    from openexecutive.people.models import as_seen_by
+
+    return as_seen_by(people, viewer_id=caller, viewer_is_principal=bool(principal))
 
 
 class PeopleViewer(BaseModel):
     person_id: int | None
     is_principal: bool
+    # May change the company's administration (People, the company profile):
+    # the same answer ``require_people_admin`` gives, so a page shows its
+    # editors only to someone whose save would go through.
+    can_administer: bool = False
 
 
 # --------------------------------------------------------------------------- #
@@ -201,12 +210,19 @@ def list_people(
 @router.get("/people/me", response_model=PeopleViewer)
 def people_viewer(request: Request) -> PeopleViewer:
     """Who the caller is on the roster, so the UI can offer contacts (the
-    principal's alone) only to the principal."""
+    principal's alone) only to the principal, and administration only to
+    whoever ``require_people_admin`` lets through."""
     from openexecutive.api.routes.chat import _resolve_caller_person_id
 
+    try:
+        require_people_admin(request)
+        can_administer = True
+    except HTTPException:
+        can_administer = False
     return PeopleViewer(
         person_id=_resolve_caller_person_id(request),
         is_principal=caller_is_principal(request),
+        can_administer=can_administer,
     )
 
 
@@ -450,6 +466,8 @@ def create_person(body: PersonCreate, request: Request) -> Person:
         on_leave_until=body.on_leave_until,
         reports_to_person_id=body.reports_to_person_id,
         kind=body.kind,
+        company=body.company.strip(),
+        relationship=body.relationship.strip(),
     )
     if details:
         people_store.set_person_details(pid, details)
@@ -527,6 +545,8 @@ def patch_person(person_id: int, body: PersonPatch, request: Request) -> Person:
             person_id,
             full_name=body.full_name,
             role=body.role,
+            company=body.company.strip() if body.company is not None else None,
+            relationship=body.relationship.strip() if body.relationship is not None else None,
             email=body.email,
             slack_user_id=body.slack_user_id,
             telegram_chat_id=body.telegram_chat_id,
@@ -556,7 +576,8 @@ def patch_person(person_id: int, body: PersonPatch, request: Request) -> Person:
     person = people_store.get_person(person_id)
     if person is None:
         raise HTTPException(status_code=500, detail="Person vanished")
-    return person
+    # As GET shows them: what this caller may not see stays hidden here too.
+    return _shown([person], request)[0]
 
 
 @router.post("/people/{person_id}/archive", status_code=status.HTTP_204_NO_CONTENT)
@@ -566,6 +587,49 @@ def archive_person(person_id: int, request: Request) -> Response:
     people_store.archive_person(person_id)
     people_registry.invalidate()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+class MergeIn(BaseModel):
+    into_person_id: int
+
+
+@router.post("/people/{person_id}/merge", response_model=Person)
+def merge_person(person_id: int, body: MergeIn, request: Request) -> Person:
+    """Delete ``person_id`` and move its addresses, contact details and any
+    role, company or relationship the other lacks onto ``into_person_id``
+    (``people.merge``). Who may: as for archive."""
+    from openexecutive.people.merge import MergeError, merge_into
+
+    _require_roster_owner(request)
+    _visible_person(person_id, request)
+    _visible_person(body.into_person_id, request)
+    try:
+        merged = merge_into(person_id, body.into_person_id)
+    except MergeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    people_registry.invalidate()
+    _after_roster_write()
+    return _shown([merged], request)[0]
+
+
+class LikelySame(BaseModel):
+    id: int
+    full_name: str
+
+
+@router.get("/people/{person_id}/likely-same", response_model=list[LikelySame])
+def likely_same_people(person_id: int, request: Request) -> list[LikelySame]:
+    """Who ``person_id`` is probably a duplicate of, best first, for the
+    card's Merge offer (``people.merge.likely_same``). Contacts only to the
+    principal, as everywhere on People."""
+    from openexecutive.people.merge import likely_same
+
+    _visible_person(person_id, request)
+    return [
+        LikelySame(id=p.id, full_name=p.full_name)
+        for p in likely_same(person_id, include_contacts=caller_is_principal(request))
+        if p.id is not None
+    ]
 
 
 # --------------------------------------------------------------------------- #

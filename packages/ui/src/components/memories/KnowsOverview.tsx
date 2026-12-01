@@ -21,6 +21,7 @@ import {
 import type { HistoryNote } from "@/lib/history";
 import { lessonUseLine, totalUses, weekUseLine } from "@/lib/lessonUse";
 import type { PulseData } from "./PulseHeader";
+import FirstLookMemory from "./FirstLookMemory";
 import { NewSinceCard } from "./MemoryChanges";
 import { Skeleton, formatDate } from "./shared";
 
@@ -327,6 +328,7 @@ export default function KnowsOverview({ pulse, lastVisit }: { pulse: PulseData; 
       <NewSinceCard since={lastVisit} />
 
       <AboutYouBlock />
+      <FirstLookMemory />
 
       <Card
         title="About the company"

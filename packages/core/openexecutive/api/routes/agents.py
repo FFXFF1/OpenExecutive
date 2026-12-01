@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 
 from openexecutive.agents.base import AgentVisibility
@@ -14,6 +14,7 @@ from openexecutive.agents.overrides import (
     AgentHistoryEntry,
     append_instructions,
     clear_override,
+    get_history_entry,
     get_override,
     list_history,
     rollback_to,
@@ -406,6 +407,20 @@ def _build_detail(name: str) -> AgentDetail:
     )
 
 
+def _require_company_admin(request: Request) -> None:
+    """The agents' prompts, instructions, models and voices are company-wide
+    settings, which are administration: the principal, or anyone while no
+    principal is on the roster yet, as for the workspace settings
+    (``chat._caller_is_principal_or_unclaimed``). Anyone else gets the same
+    answer as for the company's memory (``episodic._require_principal``).
+    Reads and test runs, which change nothing, stay open."""
+    from openexecutive.api.routes.chat import _caller_is_principal_or_unclaimed
+    from openexecutive.api.routes.episodic import _require_principal
+
+    if not _caller_is_principal_or_unclaimed(request):
+        _require_principal(request, "change the agents")
+
+
 @router.get("/agents/models", response_model=list[str])
 def list_models(agent_id: str | None = None) -> list[str]:
     """Return the model allowlist. ``agent_id`` is accepted (and forwarded)
@@ -501,7 +516,7 @@ def list_presets() -> QualityPresets:
 
 
 @router.post("/agents/presets/{preset_id}", response_model=QualityPresets)
-def apply_preset(preset_id: str) -> QualityPresets:
+def apply_preset(preset_id: str, request: Request) -> QualityPresets:
     """Move every agent onto a preset by writing ordinary overrides.
 
     Only the model and deep-reasoning fields change; prompts, roles, voice
@@ -510,6 +525,7 @@ def apply_preset(preset_id: str) -> QualityPresets:
     override left with nothing in it is removed, so Balanced returns an
     untouched agent to its plain defaults.
     """
+    _require_company_admin(request)
     if preset_id not in PRESETS:
         raise HTTPException(status_code=404, detail="Unknown preset")
     pid: PresetId = PRESETS[preset_id].id
@@ -565,7 +581,8 @@ def get_agent(agent_id: str) -> AgentDetail:
 
 
 @router.patch("/agents/{agent_id}", response_model=AgentDetail)
-def patch_agent(agent_id: str, patch: AgentPatch) -> AgentDetail:
+def patch_agent(agent_id: str, patch: AgentPatch, request: Request) -> AgentDetail:
+    _require_company_admin(request)
     if not _is_known_agent(agent_id):
         raise HTTPException(status_code=404, detail="Unknown agent")
 
@@ -629,7 +646,8 @@ def patch_agent(agent_id: str, patch: AgentPatch) -> AgentDetail:
 
 
 @router.delete("/agents/{agent_id}/override", status_code=status.HTTP_204_NO_CONTENT)
-def reset_agent(agent_id: str) -> Response:
+def reset_agent(agent_id: str, request: Request) -> Response:
+    _require_company_admin(request)
     if not _is_known_agent(agent_id):
         raise HTTPException(status_code=404, detail="Unknown agent")
     clear_override(agent_id)
@@ -650,12 +668,15 @@ def get_history(agent_id: str, limit: int = 50) -> list[AgentHistoryEntry]:
     "/agents/{agent_id}/rollback/{history_id}",
     response_model=AgentDetail,
 )
-def rollback_agent(agent_id: str, history_id: int) -> AgentDetail:
+def rollback_agent(agent_id: str, history_id: int, request: Request) -> AgentDetail:
+    _require_company_admin(request)
     if not _is_known_agent(agent_id):
         raise HTTPException(status_code=404, detail="Unknown agent")
-    restored = rollback_to(history_id)
-    if restored is None or restored.agent_id != agent_id:
+    # Checked before restoring: another agent's entry must not be written.
+    entry = get_history_entry(history_id)
+    if entry is None or entry.agent_id != agent_id:
         raise HTTPException(status_code=404, detail="Unknown history entry")
+    rollback_to(history_id)
     return (
         _build_executive_detail()
         if agent_id == EXECUTIVE_ID

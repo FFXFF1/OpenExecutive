@@ -164,6 +164,36 @@ _APP_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"contact|people|person"), PERSON),
 )
 
+# A connected app's server name (the part before ``__``) -> its website, so
+# the step shows the app's own icon (``api/routes/favicon``). Only well-known
+# names: a server someone named themselves keeps the generic app picture.
+_APP_SITES: dict[str, str] = {
+    "airtable": "airtable.com",
+    "asana": "asana.com",
+    "atlassian": "atlassian.com",
+    "box": "box.com",
+    "clickup": "clickup.com",
+    "confluence": "atlassian.com",
+    "dropbox": "dropbox.com",
+    "figma": "figma.com",
+    "github": "github.com",
+    "gitlab": "gitlab.com",
+    "hubspot": "hubspot.com",
+    "intercom": "intercom.com",
+    "jira": "atlassian.com",
+    "linear": "linear.app",
+    "monday": "monday.com",
+    "notion": "notion.so",
+    "pipedrive": "pipedrive.com",
+    "quickbooks": "quickbooks.intuit.com",
+    "salesforce": "salesforce.com",
+    "sentry": "sentry.io",
+    "shopify": "shopify.com",
+    "stripe": "stripe.com",
+    "xero": "xero.com",
+    "zendesk": "zendesk.com",
+}
+
 # The browser tools that open an address. The site a step was on comes from
 # what the browser reports after it ran, never from the address asked for.
 _OPENS = frozenset({"browser_navigate", "browser_open_tab"})
@@ -194,6 +224,16 @@ def icon_for(tool: str, kind: str = "") -> str:
         # An installed extension's own tool.
         return APP
     return THINK if kind == "work" else ""
+
+
+def app_site(tool: str) -> str:
+    """The website of the connected app a ``server__tool`` call reaches
+    (``stripe__list_customers`` -> ``stripe.com``), or ``""`` when the
+    server isn't one this knows."""
+    server, sep, _ = (tool or "").removeprefix("oe__").partition("__")
+    if not sep:
+        return ""
+    return _APP_SITES.get(server.lower().replace("-", "_"), "")
 
 
 def site_of(url: Any) -> str:

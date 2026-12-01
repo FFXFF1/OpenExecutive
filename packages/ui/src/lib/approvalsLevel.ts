@@ -55,3 +55,14 @@ export const AUTHORITY_LEVELS: { value: "escalate" | "propose_only" | "auto_exec
   { value: "propose_only", label: LEVEL_NAMES.outsiders },
   { value: "auto_execute", label: LEVEL_NAMES.trust },
 ];
+
+/** A radio group's keys on a row of `count` choices: where an arrow key,
+ *  Home or End moves from `from`, or -1 for any other key. */
+export function radioKeyTarget(key: string, from: number, count: number): number {
+  const last = count - 1;
+  if (key === "ArrowRight" || key === "ArrowDown") return Math.min(from + 1, last);
+  if (key === "ArrowLeft" || key === "ArrowUp") return Math.max(from - 1, 0);
+  if (key === "Home") return 0;
+  if (key === "End") return last;
+  return -1;
+}

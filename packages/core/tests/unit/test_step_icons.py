@@ -35,3 +35,16 @@ def test_the_activity_never_carries_the_asked_for_address() -> None:
     evt = summarize_activity([{"id": "1", "name": "browser_open_tab", "input": {"url": "https://www.papajohns.com/"}}])
     assert evt is not None and "site" not in evt
     assert step_icons.opens_page("oe__browser_navigate") and not step_icons.opens_page("browser_look")
+
+
+def test_a_known_apps_call_carries_its_site() -> None:
+    assert step_icons.app_site("stripe__list_customers") == "stripe.com"
+    assert step_icons.app_site("oe__hubspot__update_deal") == "hubspot.com"
+    # A server someone named themselves, and a built-in tool, carry none.
+    assert step_icons.app_site("acme_crm__list_deals") == ""
+    assert step_icons.app_site("my_calendar") == ""
+    evt = summarize_activity([
+        {"id": "1", "name": "call_tool", "input": {"name": "sentry__search_issues", "arguments": {}}},
+    ])
+    assert evt is not None and evt["site"] == "sentry.io"
+    assert evt["label"].endswith("· Sentry…")

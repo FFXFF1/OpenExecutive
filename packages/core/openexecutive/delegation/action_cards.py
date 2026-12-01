@@ -247,6 +247,10 @@ def _check_contact(action: dict[str, Any], speaker: Any) -> dict[str, Any] | str
         return "add_contact: pass a valid `email`."
     if find_person_by_email(email, include_contacts=True) is not None:
         return f"add_contact: {email} is already on the roster."
+    from openexecutive.people.merge import handle_name
+
+    if handle_name(name, email):
+        return f"add_contact: {name!r} is the start of their address, not their name: use their real name."
     role = _one_line(action.get("role"), NAME_MAX)
     shown = f"Add contact {name}, {email}" + (f" ({role})" if role else "")
     return {

@@ -35,6 +35,147 @@ def test_upsert_insert_returns_id(db: Path) -> None:
     assert p.archived is False
 
 
+def test_company_and_relationship_survive_a_whole_row_upsert(db: Path) -> None:
+    pid = people_store.upsert_person(full_name="Casey", company="Disney", relationship="Wife", kind="contact")
+    people_store.upsert_person(full_name="Casey Johnson", person_id=pid)
+    p = people_store.get_person(pid)
+    assert p is not None
+    assert (p.full_name, p.company, p.relationship) == ("Casey Johnson", "Disney", "Wife")
+    assert people_store.update_person(pid, relationship="Spouse")
+    p = people_store.get_person(pid)
+    assert p is not None and p.relationship == "Spouse"
+
+
+def test_an_older_people_table_gains_company_and_relationship(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "CREATE TABLE people (id INTEGER PRIMARY KEY AUTOINCREMENT, full_name TEXT NOT NULL,"
+            " role TEXT NOT NULL DEFAULT '', is_principal INTEGER NOT NULL DEFAULT 0,"
+            " department_slugs_json TEXT NOT NULL DEFAULT '[]', email TEXT, slack_user_id TEXT,"
+            " telegram_chat_id TEXT, preferred_channel TEXT NOT NULL DEFAULT 'any',"
+            " response_sla_hours INTEGER NOT NULL DEFAULT 24, on_leave_until TEXT,"
+            " reports_to_person_id INTEGER, archived INTEGER NOT NULL DEFAULT 0,"
+            " created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+        )
+        conn.execute("INSERT INTO people (full_name, created_at, updated_at) VALUES ('Old', 'x', 'x')")
+    monkeypatch.setattr(people_store, "DB_PATH", path)
+    people_store.initialize_db()
+    [old] = people_store.list_people()
+    assert (old.company, old.relationship) == ("", "")
+
+
+
+def test_a_relation_told_before_relationship_existed_moves_out_of_the_role(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    from openexecutive.people import contact_changes
+
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "CREATE TABLE people (id INTEGER PRIMARY KEY AUTOINCREMENT, full_name TEXT NOT NULL,"
+            " role TEXT NOT NULL DEFAULT '', is_principal INTEGER NOT NULL DEFAULT 0,"
+            " department_slugs_json TEXT NOT NULL DEFAULT '[]', email TEXT, slack_user_id TEXT,"
+            " telegram_chat_id TEXT, preferred_channel TEXT NOT NULL DEFAULT 'any',"
+            " response_sla_hours INTEGER NOT NULL DEFAULT 24, on_leave_until TEXT,"
+            " reports_to_person_id INTEGER, archived INTEGER NOT NULL DEFAULT 0,"
+            " created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+        )
+        for name, role in (
+            ("JR", "Son"), ("Dana", "Accountant"), ("Lee", "CFO"), ("Pat", "Accountant"), ("Max", "Business partner"),
+            ("Ana", "Wife"),
+        ):
+            conn.execute(
+                "INSERT INTO people (full_name, role, created_at, updated_at) VALUES (?, ?, 'x', 'x')",
+                (name, role),
+            )
+    monkeypatch.setattr(people_store, "DB_PATH", path)
+    # Undo writes an audit row; keep it out of the default database.
+    monkeypatch.setattr("openexecutive.audit.log_event", lambda *a, **k: None)
+    # JR: told, still says so. Dana: told, then typed over. Lee: read from mail.
+    told_jr = contact_changes.record(
+        action="update", field="role", reason="told", status="applied", person_id=1, new_value="Son", db_path=path,
+    )
+    contact_changes.record(
+        action="update", field="role", reason="told", status="applied", person_id=2, new_value="Wife", db_path=path,
+    )
+    contact_changes.record(
+        action="update", field="role", reason="signature", status="applied", person_id=3, new_value="CFO",
+        db_path=path,
+    )
+    # Pat: a signature role ("Controller") that the told relation replaced.
+    pat_told = contact_changes.record(
+        action="update", field="role", reason="told", status="applied", person_id=4,
+        old_value="Controller", new_value="Accountant", db_path=path,
+    )
+    # Max: told twice in a row, over a signature role ("Director").
+    for old_value, new_value in (("Director", "Son"), ("Son", "Business partner")):
+        contact_changes.record(
+            action="update", field="role", reason="told", status="applied", person_id=5,
+            old_value=old_value, new_value=new_value, db_path=path,
+        )
+    # Ana: a signature role "CFO" the principal took back, then a told "Wife",
+    # and a told "Épouse" they turned down.
+    contact_changes.record(
+        action="update", field="role", reason="signature", status="undone", person_id=6, new_value="CFO",
+        db_path=path,
+    )
+    contact_changes.record(
+        action="update", field="role", reason="told", status="applied", person_id=6,
+        old_value="CFO", new_value="Wife", db_path=path,
+    )
+    contact_changes.record(
+        action="update", field="role", reason="told", status="undone", person_id=6, new_value="Épouse",
+        email="ana@x.example", db_path=path,
+    )
+    contact_changes.block("ana@x.example", "role", "Épouse", db_path=path)
+    # A told relation still suggested, and one turned down (undone) for Lee.
+    waiting = contact_changes.record(
+        action="update", field="role", reason="told", status="suggested", person_id=3,
+        old_value="CFO", new_value="Brother",
+        email="lee@x.example", db_path=path,
+    )
+    contact_changes.record(
+        action="update", field="role", reason="told", status="undone", person_id=3, new_value="Cousin",
+        email="lee@x.example", db_path=path,
+    )
+    contact_changes.block("lee@x.example", "role", "Cousin", db_path=path)
+    people_store.initialize_db()
+    suggested = contact_changes.get_change(waiting, db_path=path)
+    assert suggested is not None and (suggested.field, suggested.old_value) == ("relationship", "")
+    assert contact_changes.is_blocked("lee@x.example", "relationship", "cousin", db_path=path)
+    jr, dana, lee = (people_store.get_person(i) for i in (1, 2, 3))
+    assert jr is not None and (jr.role, jr.relationship) == ("", "Son")
+    assert dana is not None and (dana.role, dana.relationship) == ("Accountant", "")
+    assert lee is not None and (lee.role, lee.relationship) == ("CFO", "")
+    ana = people_store.get_person(6)
+    assert ana is not None and (ana.role, ana.relationship) == ("", "Wife")
+    assert contact_changes.is_blocked("ana@x.example", "relationship", "épouse", db_path=path)
+    max_ = people_store.get_person(5)
+    assert max_ is not None and (max_.role, max_.relationship) == ("Director", "Business partner")
+    assert {
+        (c.field, c.old_value, c.new_value) for c in contact_changes.list_changes(db_path=path) if c.person_id == 5
+    } == {("relationship", "", "Son"), ("relationship", "Son", "Business partner")}
+    pat = people_store.get_person(4)
+    assert pat is not None and (pat.role, pat.relationship) == ("Controller", "Accountant")
+    pat_change = contact_changes.get_change(pat_told, db_path=path)
+    assert pat_change is not None and (pat_change.field, pat_change.old_value) == ("relationship", "")
+    with sqlite3.connect(path) as conn:  # Undo is the keeper's on a contact
+        conn.execute("UPDATE people SET kind = 'contact' WHERE id = 4")
+    contact_changes.undo(pat_told, db_path=path)
+    pat = people_store.get_person(4)
+    assert pat is not None and (pat.role, pat.relationship) == ("Controller", "")
+    moved = contact_changes.get_change(told_jr, db_path=path)
+    assert moved is not None and moved.field == "relationship"
+    people_store.initialize_db()  # once only: a later start leaves it alone
+    jr = people_store.get_person(1)
+    assert jr is not None and (jr.role, jr.relationship) == ("", "Son")
+
 def test_upsert_update_existing(db: Path) -> None:
     pid = people_store.upsert_person(full_name="Alex", role="CEO")
     people_store.upsert_person(full_name="Alex Rivera", role="Founder & CEO", person_id=pid)

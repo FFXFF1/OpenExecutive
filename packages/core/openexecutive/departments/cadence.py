@@ -21,7 +21,7 @@ Phase 5 surfaces two public entry points:
   chain the next occurrence forward.
 
 Cadence specs are stored on the ``DepartmentConfig.cadences`` dict under
-the key ``"check_in"``.  Three formats are supported:
+the key ``"check_in"``.  These formats are supported:
 
 * ``"daily@HH:MM"``            — fires every day at HH:MM
 * ``"weekly@DOW@HH:MM"``       — fires every week on DOW (3-letter,
@@ -29,6 +29,8 @@ the key ``"check_in"``.  Three formats are supported:
                                   either ``@`` or ``-`` may separate DOW from time
 * ``"quarterly@DD-HH:MM"``     — fires on day DD of each quarter-start
                                   month (Jan/Apr/Jul/Oct) at HH:MM
+* ``"every@Nm"`` / ``"every@Nh"`` — fires every N minutes or hours
+                                  (``every@1h`` is hourly, on the hour)
 
 (times of day in the company's time zone).
 
@@ -54,7 +56,26 @@ _DOW_MAP: dict[str, int] = {
 _DAILY_RE = re.compile(r"^daily@(\d{2}):(\d{2})$")
 _WEEKLY_RE = re.compile(r"^weekly@(\w{3})[@-](\d{2}):(\d{2})$")
 _QUARTERLY_RE = re.compile(r"^quarterly@(\d{2})-(\d{2}):(\d{2})$")
+_EVERY_RE = re.compile(r"^every@(\d{1,5})([mh])$")
 _QUARTER_START_MONTHS = [1, 4, 7, 10]
+
+
+def every_minutes(spec: str) -> int | None:
+    """The minutes between runs of an ``every@Nm`` / ``every@Nh`` spec, or
+    None for any other spec (or N of 0)."""
+    m = _EVERY_RE.match((spec or "").strip().lower())
+    if not m:
+        return None
+    minutes = int(m.group(1)) * (60 if m.group(2) == "h" else 1)
+    return minutes or None
+
+
+def every_words(minutes: int) -> str:
+    """"every hour", "every 2 hours", "every 30 minutes", "every 90 minutes"."""
+    if minutes % 60 == 0:
+        hours = minutes // 60
+        return "every hour" if hours == 1 else f"every {hours} hours"
+    return "every minute" if minutes == 1 else f"every {minutes} minutes"
 
 
 def _at_local(day: date, hour: int, minute: int, tz: tzinfo) -> datetime:
@@ -86,6 +107,23 @@ def _parse_cadence_spec(
     after_utc = after.astimezone(UTC)
     after_local = after.astimezone(tz)
     today = after_local.date()
+
+    step = every_minutes(spec)
+    if step is not None:
+        # On a fixed grid counted from the epoch on the company's clock, so a
+        # run that finishes late doesn't push the next one along and every@1h
+        # lands on the hour there (+05:30 zones too).
+        # Counted on the wall clock and turned back into an instant there,
+        # as ``_at_local`` does, so summer time doesn't shift the grid.
+        seconds = step * 60
+        wall = int(after_local.replace(tzinfo=UTC).timestamp())
+        slot = (wall // seconds + 1) * seconds
+        while True:
+            naive = datetime.fromtimestamp(slot, UTC).replace(tzinfo=None)
+            candidate = naive.replace(tzinfo=tz).astimezone(UTC)
+            if candidate > after_utc:
+                return candidate
+            slot += seconds
 
     daily_m = _DAILY_RE.match(spec)
     if daily_m:
@@ -138,8 +176,9 @@ def _parse_cadence_spec(
 
 
 CADENCE_FORMATS_HINT = (
-    "daily@HH:MM, weekly@DOW@HH:MM (e.g. weekly@mon@09:00) "
-    "or quarterly@DD-HH:MM, times in the company's time zone"
+    "daily@HH:MM, weekly@DOW@HH:MM (e.g. weekly@mon@09:00), "
+    "quarterly@DD-HH:MM, or every@Nm / every@Nh (e.g. every@1h for hourly, "
+    "every@15m), times in the company's time zone"
 )
 
 

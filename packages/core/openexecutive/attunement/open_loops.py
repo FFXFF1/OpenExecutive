@@ -983,6 +983,66 @@ def close_loops_for_person(person_id: int, *, reason: str, db_path: Path | None 
     return sum(1 for loop_id in ids if close_open_loop(loop_id, reason=reason, db_path=db_path))
 
 
+def move_loops(from_person_id: int, to_person_id: int, *, db_path: Path | None = None) -> int:
+    """Give every open loop ``from_person_id`` owns to ``to_person_id``
+    (used when one People entry is merged into another). Returns how many."""
+    from openexecutive.memory.episodic import _get_conn
+
+    resolved = _db(db_path)
+    if not resolved.exists():
+        return 0
+    with _get_conn(resolved) as conn:
+        rows = conn.execute(
+            "SELECT id, intent_text, private_to_person_id FROM scheduled_actions WHERE kind = ? "
+            "AND awaiting_response_since IS NOT NULL AND assigned_to_person_id = ?",
+            (OPEN_LOOP_KIND, from_person_id),
+        ).fetchall()
+        from openexecutive.people.store import get_person
+
+        try:
+            was, now = get_person(from_person_id), get_person(to_person_id)
+        except Exception:
+            was = now = None
+        old_name = was.full_name if was is not None else ""
+        new_name = now.full_name if now is not None else ""
+        # As a reassignment does (update_open_loop): the owner, where nudges
+        # go, the name the task reads with, and the key that keeps the same
+        # task from being added twice.
+        moved = 0
+        for row in rows:
+            text = _renamed(row["intent_text"] or "", old_name, new_name)
+            key = _scope_key(to_person_id, text, row["private_to_person_id"])
+            # They already owe the same task: this one is its duplicate and
+            # closes with the deleted entry (one open task per key).
+            if conn.execute(
+                "SELECT 1 FROM scheduled_actions WHERE kind = ? AND awaiting_response_since IS NOT NULL"
+                " AND scope_key = ? AND id != ?",
+                (OPEN_LOOP_KIND, key, row["id"]),
+            ).fetchone() is not None:
+                continue
+            conn.execute(
+                "UPDATE scheduled_actions SET assigned_to_person_id = ?, channel_ref = ?, intent_text = ?,"
+                " scope_key = ? WHERE id = ?",
+                (to_person_id, f"person:{to_person_id}", text, key, row["id"]),
+            )
+            moved += 1
+        return moved
+
+
+def _renamed(description: str, old: str, new: str) -> str:
+    """``description`` with the owner named ``new`` where it named ``old``
+    ("q117 committed to: …" -> "Quinton committed to: …")."""
+    if not old or not new or old == new:
+        return description
+    if description.startswith(f"{old} committed to: "):
+        return f"{new}{description[len(old):]}"
+    m = _PREFIX_RE.match(description)
+    asked = f" asked {old} for: "
+    if m and m.group("prefix").endswith(asked):
+        return f"{m.group('prefix')[: -len(asked)]} asked {new} for: {m.group('title')}"
+    return description
+
+
 def expire_open_loops(
     now: datetime | None = None,
     *,

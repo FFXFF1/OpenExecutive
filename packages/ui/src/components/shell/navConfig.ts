@@ -37,6 +37,8 @@ interface BuildOpts {
   isOnboarded?: boolean;
   /** Pending + needs-revision count shown on the Review entry. */
   reviewBadge?: number;
+  /** The caller's own chats with a reply they haven't opened yet. */
+  chatsBadge?: number;
   /**
    * "solo" (one person using Open Executive just for themselves) swaps the
    * Company group — Departments, People, Company profile — for "You":
@@ -202,7 +204,7 @@ const WORK_TABS: NavItem[] = [
 // The older tabs' addresses land on their block.
 export const DELEGATE_NAV_ITEM: NavItem = {
   href: "/delegate",
-  label: "Delegate",
+  label: "Handled",
   icon: "check-circle",
   description: "What your Executive does as you and in its own name, and what waits for your yes.",
 };
@@ -335,6 +337,7 @@ export const TEXTS_DESTINATION: Destination = {
 export function buildDestinations({
   isOnboarded = true,
   reviewBadge = 0,
+  chatsBadge = 0,
   mode = "team",
   roleKind = null,
   hasDepartments = true,
@@ -356,6 +359,7 @@ export function buildDestinations({
       href: "/chats",
       label: "Chats",
       icon: "chat",
+      badge: chatsBadge,
       description: "Every conversation, searchable — including Slack, Telegram and Discord.",
     },
     ...(textsEnabled ? [TEXTS_DESTINATION] : []),

@@ -9,6 +9,12 @@ their own and how many waited for them, As you (their reply cards) and As me
 routed to the reader). Of those that waited, how many they approved and
 declined, and the most common reason, in their words.
 
+"Went on its own" is what nobody asked for: a step someone asked for in chat
+that went straight out was asked for, so it isn't counted there. "Waited"
+is every card the level, Your rules or In training held for the reader: a
+step it wanted to take (As me), one asked for in chat (``department_gate``)
+and a change in the app (``app_control``).
+
 **Could go on its own** (``offers``): things the reader approved
 ``take_the_lead.SUGGEST_AFTER`` times unchanged, not allowed yet. As me: the
 owner's training suggestions (``take_the_lead.suggestions``). As you: people
@@ -27,6 +33,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+# The done log's source for a step someone asked for in chat
+# (``take_the_lead._went_on_its_own``): asked for, so not "on its own".
+ASKED_IN_CHAT = "chat"
 
 AS_YOU = "as_you"
 AS_ME = "as_me"
@@ -86,6 +96,11 @@ class Week:
     because_count: int = 0
     because: str = ""
     items: list[Waited] = field(default_factory=list)
+    # The same counts split by side, for each job on the Delegate page.
+    went_as_you: int = 0
+    went_as_me: int = 0
+    waited_as_you: int = 0
+    waited_as_me: int = 0
 
 
 @dataclass(frozen=True)
@@ -122,21 +137,24 @@ def week(
     from openexecutive.delegation.handle_it import REASONS
     from openexecutive.delegation.inbox import DECISION_CLASS as REPLY_CLASS
     from openexecutive.memory import decision_ledger as ledger
-    from openexecutive.orchestrator import take_the_lead
+    from openexecutive.orchestrator import app_control, department_gate, take_the_lead
 
     since = (datetime.now(UTC) - timedelta(days=days)).isoformat()
-    went = 0
+    went_as_me = 0
+    went_as_you = 0
     items: list[Waited] = []
     reasons: Counter[str] = Counter()
     if as_me_done:
         try:
-            went += sum(
+            went_as_me += sum(
                 1 for d in take_the_lead.done([take_the_lead.SCOPE_EXECUTIVE], days=days, limit=5000, db_path=db_path)
-                if d.status == "done"
+                if d.status == "done" and d.source != ASKED_IN_CHAT
             )
         except Exception:
             logger.warning("go_on_its_own: couldn't read what it did as itself", exc_info=True)
-    classes = ([REPLY_CLASS] if as_you else []) + [take_the_lead.DECISION_CLASS]
+    classes = ([REPLY_CLASS] if as_you else []) + [
+        take_the_lead.DECISION_CLASS, department_gate.DECISION_CLASS, app_control.DECISION_CLASS,
+    ]
     cards = []
     if person_id is not None:
         try:
@@ -147,10 +165,12 @@ def week(
         mine = card.decision_class == REPLY_CLASS
         if card.status == ledger.STATUS_EXECUTED:
             if mine and (card.resolved_at or "") >= since:
-                went += 1
+                went_as_you += 1
             continue
         if card.status == ledger.STATUS_FAILED or card.created_at < since:
             continue
+        if card.status == ledger.STATUS_CLOSED_EXTERNALLY and card.reversal_reason in app_control.NEVER_SHOWN:
+            continue  # never reached anyone: the step said it couldn't be done
         if card.gate_mode == "auto_execute" and card.status == ledger.STATUS_EXECUTING:
             continue  # going on its own right now
         try:
@@ -168,7 +188,12 @@ def week(
             because = _AS_YOU_BECAUSE.get(code, "")
         else:
             code = str(payload.get("kind") or "")
-            label = str(payload.get("headline") or payload.get("summary") or "Something it wanted to do")
+            label = str(
+                payload.get("headline") or payload.get("summary")
+                # An app change: its card's first line says what it would do.
+                or str(payload.get("card") or "").partition("\n")[0] or payload.get("title")
+                or "Something it wanted to do"
+            )
             reason = str(payload.get("reason") or "").strip()
             why = f"It waited because {reason}." if reason else ""
             because = _AS_ME_BECAUSE.get(code, "")
@@ -179,14 +204,19 @@ def week(
             outcome=_outcome(card.status),
         ))
     top = reasons.most_common(1)
+    waited_as_you = sum(1 for i in items if i.side == AS_YOU)
     return Week(
-        went=went,
+        went=went_as_you + went_as_me,
         waited=len(items),
         approved=sum(1 for i in items if i.outcome == APPROVED),
         declined=sum(1 for i in items if i.outcome == DECLINED),
         because_count=top[0][1] if top else 0,
         because=top[0][0] if top else "",
         items=items[:ITEMS_MAX],
+        went_as_you=went_as_you,
+        went_as_me=went_as_me,
+        waited_as_you=waited_as_you,
+        waited_as_me=len(items) - waited_as_you,
     )
 
 

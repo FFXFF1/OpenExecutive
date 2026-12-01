@@ -22,7 +22,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from openexecutive.orchestrator import tool_labels
+from openexecutive.orchestrator import step_icons, tool_labels
 
 # Shown when a round contains only tools with no entry in `_LABELS`. Going
 # silent is not an option — a round with no label is the exact failure this
@@ -276,6 +276,26 @@ def _extension_label(name: Any, arguments: Any = None) -> str | None:
     return extensions.activity_label(name, arguments)
 
 
+def _app_site(tool_use: dict[str, Any]) -> str:
+    """The website of the connected app this call reaches, for its icon on
+    the step: a gateway call's server (``step_icons.app_site``) or what an
+    extension tool says (``extensions.site_for``); ``""`` for anything else."""
+    name = tool_use.get("name")
+    tool_input = tool_use.get("input")
+    if name == "call_tool":
+        raw = tool_input.get("name") if isinstance(tool_input, dict) else None
+        return step_icons.app_site(raw) if isinstance(raw, str) else ""
+    if not isinstance(name, str) or name in _LABELS:
+        return ""
+    from openexecutive.orchestrator import extensions
+
+    # An extension tool's site is only what it says, even with "__" in its
+    # name; a gateway server's comes from the known apps.
+    if extensions.registered(name):
+        return extensions.site_for(name, tool_input)
+    return step_icons.app_site(name) if "__" in name else ""
+
+
 def _is_nameable(tool_use: dict[str, Any]) -> bool:
     name = tool_use.get("name")
     return name in _LABELS or name == "call_tool" or _extension_label(name) is not None
@@ -338,8 +358,12 @@ def summarize_activity(
     if not tool_uses:
         return None
 
-    label, tool = _label_for(_pick(tool_uses))
+    picked = _pick(tool_uses)
+    label, tool = _label_for(picked)
     payload: dict[str, Any] = {"type": "activity", "label": label, "tool": tool}
+    site = _app_site(picked)
+    if site:
+        payload["site"] = site
     if iteration is not None:
         payload["iteration"] = iteration
     return payload

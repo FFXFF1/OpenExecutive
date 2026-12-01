@@ -189,3 +189,33 @@ def test_the_page_a_browser_step_ran_on_reaches_the_timeline_only(
     assert all(e["type"] != "step_site" for e in events)
     final = next(e for e in events if e["type"] == "timeline" and e["done"])
     assert (final["steps"][0]["label"], final["steps"][0]["site"]) == ("Opened papajohns.com", "papajohns.com")
+
+
+def test_the_stream_says_you_to_the_person_its_steps_name(
+    temp_db: Path, patched_deps: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openexecutive.people import you
+
+    # The asker is Dana: the steps are saved with the name, and read "you"
+    # on Dana's own stream.
+    monkeypatch.setattr(you, "names_for", lambda _pid: ("Dana Lee", "Dana"))
+    _stub(
+        monkeypatch,
+        [
+            {"type": "progress", "task": "Calling Dana", "now": "Calling Dana"},
+            {"type": "activity", "label": "Messaging Dana", "tool": "message_person"},
+            "Done.",
+        ],
+    )
+    events = _events(_client().post("/chat", json={"message": "call me"}).text)
+    timelines = [e for e in events if e["type"] == "timeline"]
+    assert timelines
+    for e in timelines:
+        labels = [e.get("task") or ""] + [s["label"] for s in e["steps"]]
+        assert not any("Dana" in label for label in labels), labels
+    final = next(e for e in timelines if e["done"])
+    assert [s["label"] for s in final["steps"]] == ["Calling you"]
+
+    session_id = next(e["session_id"] for e in events if e["type"] == "done")
+    saved = session_store.load_messages(session_id, db_path=temp_db)[-1]["steps"]
+    assert [s["label"] for s in saved["steps"]] == ["Calling Dana"]

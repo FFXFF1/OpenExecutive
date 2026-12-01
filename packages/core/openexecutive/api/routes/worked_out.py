@@ -7,12 +7,13 @@ principal under local login. Anyone else gets 403.
 
 Routes:
   GET    /memories/worked-out        — the caller's figures, newest first
-  PATCH  /memories/worked-out/{id}   — change one to their own wording
+  PATCH  /memories/worked-out/{id}   — change one to their own wording, or
+                                       move it between Work and Personal
   DELETE /memories/worked-out/{id}   — remove one of them
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
@@ -31,12 +32,14 @@ class FigureOut(BaseModel):
     as_of: str | None
     private: bool
     created_at: str
+    life: str
 
 
 class FigureEdit(BaseModel):
     subject: str | None = None
     figure: str | None = None
     source: str | None = None
+    life: Literal["work", "personal"] | None = None
 
 
 class WorkedOutOut(BaseModel):
@@ -72,7 +75,7 @@ async def edit_worked_out(request: Request, figure_id: int, body: FigureEdit) ->
     assert person.id is not None
     try:
         row = worked_out.edit_figure(figure_id, person_id=person.id, subject=body.subject,
-                                     figure=body.figure, source=body.source)
+                                     figure=body.figure, source=body.source, life=body.life)
     except ValueError as exc:
         raise _refuse(422, "not_allowed", str(exc)) from None
     if row is None:

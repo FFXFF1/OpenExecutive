@@ -1,6 +1,7 @@
 import type { DelegationSettings, OutsideContentMode, ReachStep } from "@/lib/api";
 
-// Delegate is one page (app/delegate/page.tsx) in three blocks. How far it
+// Delegate (named Handled in the menu) is one page (app/delegate/page.tsx):
+// the jobs it handles for you, each opening its own view. How far it
 // goes as you is one setting on the server (PUT /delegation/reach), shown as
 // one picker in the As you block: Off, When you ask, Your inbox. What goes on
 // its own from the inbox is the Approvals level's call (the Before anything
@@ -23,16 +24,35 @@ export const REACH_ORDER: ReachStep[] = ["off", "when_asked", "inbox"];
 // Short names for the As you tab's badge, the same as the picker's choices.
 export const REACH_LABEL: Record<ReachStep, string> = { off: "Off", when_asked: "When you ask", inbox: "Your inbox" };
 
-// The page's three tabs, named by their anchors so the old links still land
-// on the right one.
-export type DelegateTab = typeof AS_YOU_ANCHOR | typeof AS_ME_ANCHOR | typeof APPROVALS_ANCHOR;
-export const DELEGATE_TABS: DelegateTab[] = [AS_YOU_ANCHOR, AS_ME_ANCHOR, APPROVALS_ANCHOR];
+// The page's views, named by their anchors so the old links still land on
+// the right one. No anchor is the page itself: the jobs it handles, each a
+// card that opens its own view, and When it asks you first on top.
+export const HOME_VIEW = "home";
+export const TEXTS_ANCHOR = "texts";
+export const STANDING_ANCHOR = "standing";
+export const TEXTS_HREF = `/delegate#${TEXTS_ANCHOR}`;
+export const STANDING_HREF = `/delegate#${STANDING_ANCHOR}`;
+export type DelegateTab =
+  | typeof HOME_VIEW
+  | typeof AS_YOU_ANCHOR
+  | typeof TEXTS_ANCHOR
+  | typeof AS_ME_ANCHOR
+  | typeof STANDING_ANCHOR
+  | typeof APPROVALS_ANCHOR;
+export const DELEGATE_TABS: DelegateTab[] = [
+  HOME_VIEW,
+  AS_YOU_ANCHOR,
+  TEXTS_ANCHOR,
+  AS_ME_ANCHOR,
+  STANDING_ANCHOR,
+  APPROVALS_ANCHOR,
+];
 
-// Which tab a link's #hash opens. Anything else opens As you.
+// Which view a link's #hash opens. Anything else opens the page itself.
 export function tabFromHash(hash: string): DelegateTab {
   const raw = hash.replace(/^#/, "");
   const id = raw === OLD_APPROVALS_ANCHOR ? APPROVALS_ANCHOR : raw;
-  return (DELEGATE_TABS as string[]).includes(id) ? (id as DelegateTab) : AS_YOU_ANCHOR;
+  return id !== HOME_VIEW && (DELEGATE_TABS as string[]).includes(id) ? (id as DelegateTab) : HOME_VIEW;
 }
 
 // What goes on its own from your inbox at each Approvals level
@@ -88,7 +108,7 @@ export function sentTodayLine(n: number): string {
 // The tab a click on a link opens on this page, or null when it leaves the
 // page alone: a click that opens a new tab or window (a modifier key, a
 // button other than the left one, a target other than this one), or a link
-// to somewhere other than Delegate. A plain /delegate link opens As you.
+// to somewhere other than Delegate. A plain /delegate link opens the page.
 export function tabForClick(click: {
   button: number;
   modified: boolean;
@@ -101,4 +121,22 @@ export function tabForClick(click: {
   const url = new URL(click.href, click.origin);
   if (url.origin !== click.origin || url.pathname !== "/delegate") return null;
   return tabFromHash(url.hash);
+}
+
+// How many history entries the open view is past the page, so going back to
+// the page can step back that far instead of adding the page again. A link
+// clicked from one view to another adds an entry; a pick that only replaces
+// the address (replaced) doesn't. Null when it isn't known (a reload, Back,
+// Forward or a typed address), and going back then replaces the address.
+export function stepsAfter(
+  steps: number | null,
+  from: DelegateTab,
+  to: DelegateTab,
+  replaced = false,
+): number | null {
+  if (to === HOME_VIEW) return 0;
+  if (from === to) return steps;
+  if (from === HOME_VIEW) return replaced ? null : 1;
+  if (replaced) return steps;
+  return steps === null ? null : steps + 1;
 }

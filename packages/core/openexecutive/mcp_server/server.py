@@ -385,13 +385,11 @@ async def people_roster() -> str:
     # The team, never the principal's contacts (as GET /people gives it).
     who = await _require_person()
     people = await asyncio.to_thread(list_people)
-    # A teammate's phone, website and other details go only to the principal
-    # and to that person (as GET /people shows them).
-    shown = [
-        p if who.is_principal or not p.details or p.id == who.person_id
-        else p.model_copy(update={"details": []})
-        for p in people
-    ]
+    # As GET /people shows them: details to the principal and that person,
+    # a relationship to the principal only.
+    from openexecutive.people.models import as_seen_by
+
+    shown = as_seen_by(people, viewer_id=who.person_id, viewer_is_principal=who.is_principal)
     return _json([p.model_dump(mode="json") for p in shown])
 
 
