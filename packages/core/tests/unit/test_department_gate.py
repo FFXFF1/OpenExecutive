@@ -23,6 +23,7 @@ from openexecutive.memory import episodic
 from openexecutive.orchestrator import department_gate as gate
 from openexecutive.orchestrator import levels
 from openexecutive.orchestrator import take_the_lead as ttl
+from openexecutive.orchestrator.schedule_tools import current_session
 from openexecutive.orchestrator.session import Session
 from openexecutive.people import registry as people_registry
 from openexecutive.people import store as people_store
@@ -845,3 +846,147 @@ def test_a_card_for_several_calls_takes_no_words(
     )
     res = client.post(f"/decisions/{decision_id}/say", json={"text": "rename it"}, headers=OWNER)
     assert res.status_code == 409 and turns == []
+
+
+# ── a held note ───────────────────────────────────────────────────────────────
+
+
+_NOTE = {
+    "subject": "Invoice 4417 is overdue", "body": "Acme says it was due Friday.",
+    "source": "email", "external_id": "m-1",
+}
+
+
+def _raise_from_card(payload: dict[str, Any], *, by_principal: bool) -> Any:
+    from unittest.mock import patch
+
+    scheduled: list[Any] = []
+    with (
+        patch("openexecutive.alerts.pipeline.schedule_evaluation", scheduled.append),
+        patch("openexecutive.audit.log_event"),
+    ):
+        out = json.loads(asyncio.run(ttl.carry_out(payload, by_principal=by_principal)))
+    assert out["status"] == "alert_scheduled"
+    (event,) = scheduled
+    return event
+
+
+def test_a_teammates_held_note_is_their_card_and_their_tap_raises_it_as_theirs(team: dict[str, Person]) -> None:
+    from openexecutive.alerts.models import TEAM_RAISED_SOURCE
+
+    sam = team["sam"]
+    held = json.loads(levels.hold("create_alert", dict(_NOTE), mcp=False, reason=levels.OWN_MAIL,
+                                  session=_ask_as(sam)))
+    instance = ledger.get_decision_instance(held["decision_instance_id"])
+    assert instance is not None and instance.approver_person_id == sam.id
+    payload = json.loads(instance.proposed_payload_json)
+    # The card says what the note says before it reaches anyone.
+    assert payload["summary"] == "Flag for review: Invoice 4417 is overdue"
+    assert "private_turn" not in payload
+    # Their tap runs with nobody speaking: the note is still theirs, and
+    # claims no source or message id a real alert could arrive with.
+    event = _raise_from_card(payload, by_principal=False)
+    assert event.raised_by_person_id == sam.id and event.source == TEAM_RAISED_SOURCE
+    assert event.external_id != "m-1" and event.private is not True
+    assert not ttl.carrying_out() and ttl.carried_for() is None
+    # Archived before anyone taps: no longer a team member raising it.
+    people_store.archive_person(sam.id)
+    people_registry.invalidate()
+    later = _raise_from_card(payload, by_principal=True)
+    assert later.raised_by_person_id is None and later.source != TEAM_RAISED_SOURCE
+
+
+def test_a_note_held_on_a_private_turn_stays_the_owners_alone(team: dict[str, Person]) -> None:
+    owner = team["owner"]
+    session = _ask_as(owner)
+    session.private_to_principal = True
+    token = current_session.set(session)
+    try:
+        held = json.loads(levels.hold("create_alert", {**_NOTE, "department": "sales"}, mcp=False,
+                                      reason=levels.OWN_MAIL, session=session))
+    finally:
+        current_session.reset(token)
+    instance = ledger.get_decision_instance(held["decision_instance_id"])
+    assert instance is not None and instance.approver_person_id == owner.id
+    payload = json.loads(instance.proposed_payload_json)
+    assert payload["private_turn"] is True
+    # A private note reaches the owner alone, so the card names no one else.
+    assert payload["summary"] == "Flag for review: Invoice 4417 is overdue"
+    assert "department" not in payload["input"]
+    assert not [d for d in payload["details"] if d["field"] in ("Department", "Assigned to")]
+    event = _raise_from_card(payload, by_principal=True)
+    # The owner's own note: no one else is named as raising it, and it is
+    # private as it would have been raised on that turn.
+    assert event.private is True and event.raised_by_person_id is None
+    assert not ttl.carried_private()
+
+
+def test_a_note_raised_from_its_card_is_never_asked_which_card_it_joins(
+    team: dict[str, Person], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No turn is there to answer: with the person's other cards open, the
+    # tap still raises it.
+    from openexecutive.alerts import one_card
+
+    monkeypatch.setattr(one_card, "open_cards_from", lambda *a, **k: [(7, "Invoice 4417", "")])
+    held = json.loads(levels.hold("create_alert", dict(_NOTE), mcp=False, reason=levels.OWN_MAIL,
+                                  session=_ask_as(team["owner"])))
+    instance = ledger.get_decision_instance(held["decision_instance_id"])
+    assert instance is not None
+    event = _raise_from_card(json.loads(instance.proposed_payload_json), by_principal=True)
+    assert event.joins_alert_id is None
+
+
+def test_a_note_held_on_mail_from_someone_not_in_people_is_raised_as_on_that_turn(team: dict[str, Person]) -> None:
+    from openexecutive.orchestrator import outside_content as oc
+
+    session = Session(
+        session_id="s-mail", origin_channel="email", email_from="casey@else.example", sender_off_team=True,
+    )
+    token = current_session.set(session)
+    state = oc.begin_turn(session)
+    try:
+        assert oc.answers_off_team_mail()
+        held = json.loads(levels.hold(
+            "create_alert",
+            {**_NOTE, "department": "finance", "assigned_to_person_id": team["sam"].id,
+             "source": "slack", "from_address": "ceo@co.example"},
+            mcp=False, reason=levels.STRANGER, session=session,
+        ))
+    finally:
+        oc.end_turn(state)
+        current_session.reset(token)
+    instance = ledger.get_decision_instance(held["decision_instance_id"])
+    assert instance is not None and instance.approver_person_id == team["owner"].id
+    payload = json.loads(instance.proposed_payload_json)
+    assert payload["private_turn"] is True and payload["off_team_from"] == "casey@else.example"
+    # It reaches the owner alone, so the card names no one else.
+    assert payload["summary"] == "Flag for review: Invoice 4417 is overdue"
+    assert not {"department", "assigned_to_person_id"} & set(payload["input"])
+    # Approved with no turn: still the principal's alone, routed to no one,
+    # and from the mail's real sender, whatever the mail asked it to say.
+    event = _raise_from_card(payload, by_principal=True)
+    assert event.private is True
+    assert not (event.channel or "").startswith("department:") and event.routed_to_person_id is None
+    assert event.source == "email" and event.from_ == "casey@else.example"
+    assert ttl.carried_off_team_from() is None
+
+
+def test_a_held_notes_card_says_who_it_goes_to(team: dict[str, Person]) -> None:
+    # Who it goes to is the first thing the card says, with or without what
+    # the note says, and the tap sends it there.
+    held = json.loads(levels.hold("create_alert", {**_NOTE, "department": "sales"}, mcp=False,
+                                  reason=levels.OWN_MAIL, session=_ask_as(team["owner"])))
+    instance = ledger.get_decision_instance(held["decision_instance_id"])
+    assert instance is not None
+    payload = json.loads(instance.proposed_payload_json)
+    assert payload["summary"] == "Flag for the sales department to review: Invoice 4417 is overdue"
+    assert {"field": "Department", "value": "sales"} in payload["details"]
+    assert ttl.title("create_alert", {**_NOTE, "department": "sales"}, private=True) == (
+        "Flag something for the sales department to review"
+    )
+    assert ttl.summarize("create_alert", {**_NOTE, "assigned_to_person_id": team["sam"].id}) == (
+        "Flag for Sam Seller to review: Invoice 4417 is overdue"
+    )
+    event = _raise_from_card(payload, by_principal=True)
+    assert event.channel == "department:sales" and event.private is not True

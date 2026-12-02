@@ -140,12 +140,20 @@ def team_member_speaker(session: Any) -> Person | None:
 
 def _team_member_raising(session: Any) -> Person | None:
     """The team member an alert raised now comes from: the speaker, else the
-    creator of the workflow raising it, unless that is the principal. A
-    creator the roster can't place still counts as a team member."""
+    creator of the workflow raising it, else the person whose held note is
+    being raised from its card (``take_the_lead.carried_for``: a tap runs
+    with nobody speaking, and the note is still theirs), unless that is the
+    principal. A creator or asker the roster can't place still counts as a
+    team member."""
     speaker = team_member_speaker(session)
     if speaker is not None:
         return speaker
     owner_id = _workflow_owner.get()
+    carried = owner_id is None
+    if carried:
+        from openexecutive.orchestrator import take_the_lead
+
+        owner_id = take_the_lead.carried_for()
     if owner_id is None:
         return None
     try:
@@ -153,11 +161,17 @@ def _team_member_raising(session: Any) -> Person | None:
 
         owner = get_person(owner_id)
     except Exception:
-        logger.warning("create_alert: couldn't read the workflow's creator", exc_info=True)
+        logger.warning("create_alert: couldn't read who is raising it", exc_info=True)
         owner = None
     if owner is None:
         return Person(id=owner_id, full_name="", kind="team")
-    return None if owner.is_principal else owner
+    if owner.is_principal:
+        return None
+    # A card's asker is whoever asked: only a team member still on the team
+    # raises it as theirs, as a speaker would (``department_gate.speaker``).
+    if carried and (owner.archived or owner.kind != "team"):
+        return None
+    return owner
 
 
 def _origin_for(speaker: Person | None, tool_input: dict[str, Any]) -> tuple[str, str, str, str]:
@@ -244,6 +258,12 @@ def _matter_choice(event: Any, joins: Any) -> str | None:
     A message passed on as written joins by its chat instead
     (``one_card.chat_conversation``). Never raises."""
     if event.as_written:
+        return None
+    from openexecutive.orchestrator import take_the_lead
+
+    if take_the_lead.carrying_out() and joins is None:
+        # Raised from its card: no turn is there to answer, so it folds as
+        # the pipeline folds any card (``alerts.one_card``).
         return None
     try:
         from openexecutive.alerts import one_card
@@ -359,22 +379,33 @@ async def handle_create_alert(tool_input: dict[str, Any], *, as_written: bool = 
     from openexecutive.alerts.models import AlertEvent
     from openexecutive.alerts.pipeline import schedule_evaluation
     from openexecutive.audit import log_event as audit_log
+    from openexecutive.orchestrator import take_the_lead
     from openexecutive.orchestrator.schedule_tools import current_session
 
     # A turn about the principal's private mail raises a private alert (the
     # pipeline routes it to the principal whatever was asked below), and its
     # audit rows — which name the sender and quote the body — are the
     # principal's alone to read.
-    private = getattr(current_session.get(), "private_to_principal", False) is True
+    # A note held on such a turn and raised from its card keeps that
+    # (``take_the_lead.carried_private``).
+    private = (
+        getattr(current_session.get(), "private_to_principal", False) is True
+        or take_the_lead.carried_private()
+    )
     # A turn answering mail from someone not in People: the alert is for the
     # principal alone, routed to no one else, and names the mail's real
     # sender rather than whatever the mail asked it to say
     # (orchestrator.outside_content.SENDER).
     from openexecutive.orchestrator.outside_content import answers_off_team_mail
 
+    # A note held on such a turn and raised from its card is raised the same
+    # way (``take_the_lead.carried_off_team_from``).
+    off_team_from = take_the_lead.carried_off_team_from()
     if answers_off_team_mail():
+        off_team_from = getattr(current_session.get(), "email_from", "") or ""
+    if off_team_from is not None:
         private = True
-        sender = getattr(current_session.get(), "email_from", "") or ""
+        sender = off_team_from
         tool_input = {
             **{k: v for k, v in tool_input.items() if k not in ("department", "assigned_to_person_id")},
             "source": "email",

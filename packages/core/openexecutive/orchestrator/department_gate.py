@@ -125,6 +125,8 @@ def hold(
         get_live_by_idem,
     )
 
+    tool_input = take_the_lead.as_held(tool, tool_input)
+    more = [take_the_lead.as_held(tool, step) for step in more] if more else more
     base = "department_action:" + hashlib.sha256(
         # Someone on no People entry is told apart by their chat.
         json.dumps(
@@ -170,6 +172,7 @@ def hold(
         "tool": tool, "input": tool_input, "mcp": mcp, "summary": summary,
         "requested_by_person_id": person.id, "requested_by": who,
         **take_the_lead.documents_for(verdict.approver_person_id),
+        **take_the_lead.private_turn_for(),
         # A text from someone's own phone: whose phone, and who it reaches.
         **take_the_lead.own_device_for(tool, tool_input),
         "department": verdict.department, "level": verdict.level, "reason": verdict.reason,

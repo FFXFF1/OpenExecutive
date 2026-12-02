@@ -190,13 +190,17 @@ def test_an_app_link_is_for_the_turn_that_asked() -> None:
     assert "open_in_app" in levels.TURN_OWN and not levels.carriable("open_in_app", mcp=False)
 
 
-def test_a_look_up_or_a_card_is_never_put_on_a_card() -> None:
+def test_a_look_up_is_never_put_on_a_card() -> None:
     # Its answer is for the turn that asked, gone by the time anyone taps.
     assert not levels.carriable("google_workspace__search_gmail_messages", mcp=True)
     assert not levels.carriable("google_workspace__get_drive_file_content", mcp=True)
     assert levels.carriable("google_workspace__update_drive_file", mcp=True)
-    # Approving a card that makes a card would only make a note to oneself.
-    assert not levels.carriable("create_alert", mcp=False)
+
+
+def test_a_held_note_waits_on_a_card() -> None:
+    # The person reads what it says before it reaches anyone: a stop with
+    # nothing to tap helped no one.
+    assert "create_alert" not in levels.TURN_OWN and levels.carriable("create_alert", mcp=False)
 
 
 def test_hold_returns_the_card_and_the_chip_carries_it(monkeypatch: pytest.MonkeyPatch) -> None:
