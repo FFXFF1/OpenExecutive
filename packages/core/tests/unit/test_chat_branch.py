@@ -109,6 +109,58 @@ def test_a_move_takes_the_turn_and_everything_after_and_leaves_a_note(people: di
     assert came == {"move_id": moved["move_id"], "session_id": sid, "title": "Recent Sentry issues review", "summary": "- bg"}
 
 
+def _filed(sid: str) -> tuple[Any, Any]:
+    with episodic._get_conn(episodic.DB_PATH) as conn:
+        row = conn.execute("SELECT topic_id, topic_source FROM sessions WHERE session_id = ?", (sid,)).fetchone()
+    return row["topic_id"], row["topic_source"]
+
+
+def test_a_chat_in_a_focus_area_moves_into_a_chat_in_the_same_area(people: dict[str, int]) -> None:
+    from openexecutive.memory import chat_topics
+
+    sid = _sentry_then_stripe(people["alex"])
+    area = chat_topics.make_focus_area(people["alex"], "Launch")
+    assert chat_topics.file_session(sid, people["alex"], topic_id=area)
+    moved = chat_branch.move_turns(sid, _reply_ids(sid)[1], "web-2", "Stripe", "", people["alex"])
+    assert moved is not None
+    # Filed as the owner filed the old one, so naming never refiles it.
+    assert _filed("web-2") == (area, "owner")
+    assert _filed(sid) == (area, "owner")
+
+
+def test_a_chat_the_model_filed_in_a_focus_area_moves_into_that_area(people: dict[str, int]) -> None:
+    from openexecutive.memory import chat_topics
+
+    area = chat_topics.make_focus_area(people["alex"], "Launch")
+    sid = _sentry_then_stripe(people["alex"])
+    assert chat_topics.set_auto_topic(sid, people["alex"], "Launch") == (area, False)
+    assert chat_branch.move_turns(sid, _reply_ids(sid)[1], "web-2", "Stripe", "", people["alex"]) is not None
+    assert _filed("web-2") == (area, "owner")
+
+
+def test_a_model_picked_topic_is_left_for_the_backfill_and_an_ungrouped_chat_stays_ungrouped(
+    people: dict[str, int],
+) -> None:
+    from openexecutive.memory import chat_topics
+
+    # The model filed it under Sentry; the moved turns are about something
+    # else, so the new chat waits for the backfill to file it by its title.
+    sid = _sentry_then_stripe(people["alex"])
+    chat_topics.set_auto_topic(sid, people["alex"], "Sentry")
+    assert chat_branch.move_turns(sid, _reply_ids(sid)[1], "web-2", "Stripe", "", people["alex"]) is not None
+    assert _filed("web-2") == (None, None)
+
+    # The owner took this chat out of every topic: its move stays out too.
+    other = _sentry_then_stripe(people["alex"], "web-9")
+    assert chat_topics.file_session(other, people["alex"], topic_id=None)
+    assert chat_branch.move_turns(other, _reply_ids(other)[1], "web-10", "Stripe", "", people["alex"]) is not None
+    assert _filed("web-10") == (None, "owner")
+
+    plain = _sentry_then_stripe(people["alex"], "web-11")
+    assert chat_branch.move_turns(plain, _reply_ids(plain)[1], "web-12", "Stripe", "", people["alex"]) is not None
+    assert _filed("web-12") == (None, None)
+
+
 def test_the_whole_chat_or_a_foreign_reply_moves_nothing(people: dict[str, int]) -> None:
     sid = _sentry_then_stripe(people["alex"])
     first = _reply_ids(sid)[0]

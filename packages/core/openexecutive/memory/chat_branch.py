@@ -32,7 +32,8 @@ def move_turns(
 
     The turn starts after the reply before it, so a person's message and its
     answer always move together. Who the old chat is shared with can read
-    the new one too. Returns ``{"move_id", "message_count"}``, or None when
+    the new one too, and where the owner filed the old chat (a focus area,
+    a topic, or none) holds for the new one. Returns ``{"move_id", "message_count"}``, or None when
     ``from_reply_id`` is not one of the chat's replies or the move would
     take the whole chat (there is nothing to move it away from)."""
     now = datetime.now(UTC).isoformat()
@@ -76,6 +77,19 @@ def move_turns(
             "UPDATE sessions SET mail_private = (SELECT mail_private FROM sessions WHERE session_id = ?), "
             "host_wrote = (SELECT host_wrote FROM sessions WHERE session_id = ?) WHERE session_id = ?",
             (session_id, session_id, new_session_id),
+        )
+        # Where the owner filed the old chat (one of their focus areas or
+        # topics, or none) holds for the new one too, so a chat in a focus
+        # area stays in it, however it got there. Any other topic the model
+        # picked is not carried: the talk
+        # changed topic, so the new chat is left for the backfill to file by
+        # its own title. Only on the owner's own move: a topic is one person's.
+        conn.execute(
+            "UPDATE sessions SET topic_id = (SELECT topic_id FROM sessions WHERE session_id = ?), "
+            "topic_source = 'owner' WHERE session_id = ? AND EXISTS "
+            "(SELECT 1 FROM sessions WHERE session_id = ? AND caller_person_id = ? AND (topic_source = 'owner' "
+            "OR topic_id IN (SELECT id FROM chat_topics WHERE focus = 1 AND owner_person_id = ?)))",
+            (session_id, new_session_id, session_id, owner_person_id, owner_person_id),
         )
         conn.execute(
             "UPDATE chat_messages SET session_id = ? WHERE session_id = ? AND id > ?",
