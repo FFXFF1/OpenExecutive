@@ -153,6 +153,7 @@ _LABELS: dict[str, str] = {
     "recall_history": "Checking your notes…",
     # Earlier chats: the speaker's own
     "search_past_chats": "Checking our earlier chats…",
+    "look_up": "Looking up what I know…",
 
     # MCP gateway. `call_tool` is dynamic and handled in `_label_for`.
     "search_tools": "Looking for the right tool…",

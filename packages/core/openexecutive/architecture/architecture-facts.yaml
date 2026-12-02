@@ -3301,6 +3301,34 @@ memory:
       (session_store.recent_own_chats), so "again" / "we did it earlier"
       reaches search_past_chats first. A mail_private chat is counted, not
       named, unless the chat in progress is mail_private too.
+    - look_up (orchestrator/links_tools.py) returns what memory links to one
+      person or company in one step: who they are and where they work, the
+      facts and decisions that name them, the speaker's own notes with them,
+      figures worked out about them, their own chats about them and the
+      documents those chats cited. Offered where search_past_chats is, and an
+      own-recall tool like it (private rows, redacted, checked like a mail
+      read). A note or a mail_private chat enters only after _keep_private
+      and stays out when that fails. A name that fits several returns the
+      choices.
+    - The index is memory/links.py. memory_things holds one row per company
+      named in People's company field; memory_links holds pointers from a
+      row (note, fact, figure, chat, person) to the person, company,
+      department or document it is about. A link holds no text and no
+      reader. Plain code makes every link (no model). A person works at
+      their company (own field, or a shared non-free mail domain). A note is
+      with the person its counterpart names, by address then by name, only
+      when exactly one person fits. A note, fact, figure or chat title names
+      a person by full name or a company by name (a one-word company only as
+      written). A decision is in its department. A chat is linked to its
+      focus area's people and to the documents its replies cited.
+    - Invariant for links. The index never decides who reads a row.
+      links.linked_rows returns ids only, and look_up loads each row through
+      its own store as the speaker (facts.readable, history.get_note where
+      recall_person allows, the speaker's own figures, links.own_chats, People
+      as contacts_reachable_now shows it). ensure_fresh makes the code-made
+      links again whenever a source row changed (a signature of the source
+      tables, and once a day), so an expired note or a retired fact takes
+      its links with it. Links someone made by hand are kept.
     - The owner's briefs read the owner's own notes (memory.history_brief):
       the morning brief a FROM YOUR NOTES - DUE SOON block, the end-of-day
       digest a FROM YOUR NOTES - TODAY block. Only on the scheduler's

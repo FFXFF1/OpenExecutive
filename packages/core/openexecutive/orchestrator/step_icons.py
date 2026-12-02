@@ -103,6 +103,7 @@ _BY_TOOL: dict[str, str] = {
     # Memory
     "recall_history": MEMORY,
     "search_past_chats": MEMORY,
+    "look_up": MEMORY,
     "remember_fact": MEMORY,
     "keep_figure": MEMORY,
     "forget_fact": MEMORY,

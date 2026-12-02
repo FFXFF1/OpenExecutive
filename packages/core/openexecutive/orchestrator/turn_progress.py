@@ -162,6 +162,7 @@ _READ_KINDS: dict[str, str] = {
     "ask_about_person": "person",
     "run_executive_research": "web search",
     "search_past_chats": "earlier chat",
+    "look_up": "lookup",
     "recall_history": "note",
     "read_user_guide": "guide page",
     "call_tool": "connected app",

@@ -151,6 +151,11 @@ from openexecutive.orchestrator.history_tools import (
     HISTORY_TOOLS,
     recall_person,
 )
+from openexecutive.orchestrator.links_tools import (
+    LINKS_TOOL_HANDLERS,
+    LINKS_TOOL_NAMES,
+    LINKS_TOOLS,
+)
 from openexecutive.orchestrator.mcp_gateway import (
     MCP_TOOL_NAMES,
     MCP_TOOLS,
@@ -269,9 +274,10 @@ def _with_refusal(collected: str, refused_chars: int) -> str:
     kept = collected[: max(0, len(collected) - refused_chars)].strip()
     return f"{kept}\n\n{REFUSED_REPLY}" if kept else REFUSED_REPLY
 
-# The tools that read the speaker's own notes or earlier chats: private rows,
-# withheld from the process log, and checked like a mail read.
-_OWN_RECALL_TOOL_NAMES: frozenset[str] = HISTORY_TOOL_NAMES | CHAT_SEARCH_TOOL_NAMES
+# The tools that read the speaker's own notes or earlier chats, or what is
+# linked to a name across them (look_up): private rows, withheld from the
+# process log, and checked like a mail read.
+_OWN_RECALL_TOOL_NAMES: frozenset[str] = HISTORY_TOOL_NAMES | CHAT_SEARCH_TOOL_NAMES | LINKS_TOOL_NAMES
 
 
 def _own_tool_names(handlers: Any, *, scripts: bool, withheld: Collection[str] = ()) -> set[str]:
@@ -2636,6 +2642,10 @@ class Executive:
         if not mcp_client and not replaying and search_person(current_session.get()) is not None:
             delegation_tools = [*delegation_tools, *CHAT_SEARCH_TOOLS]
             turn_handlers = {**turn_handlers, **CHAT_SEARCH_TOOL_HANDLERS}
+            # look_up (links_tools) joins with it: what is linked to one
+            # person or company across the speaker's own memory.
+            delegation_tools = [*delegation_tools, *LINKS_TOOLS]
+            turn_handlers = {**turn_handlers, **LINKS_TOOL_HANDLERS}
         # The inbox's work turn on a reply card (delegation.card_work):
         # update_reply_card hands back what it did, with Act as me's tools.
         if ghostwrite_offered and reply_card_tools.offered(current_session.get()):
