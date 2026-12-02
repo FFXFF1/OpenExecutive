@@ -796,6 +796,15 @@ def test_the_lockdown_follows_the_safety_level(
             "upsert_person", {"full_name": "Eve", "email": "eve@x.example"}
         ) is private
         assert not lockdown.mail_turn_withholds("message_person", {})
+        # A connected app's look-up carries on at every level, a flagged
+        # read included; a tool of that app that may change something waits
+        # while the lockdown holds.
+        assert not lockdown.mail_turn_withholds(
+            "call_tool", {"name": "notes__search_notes", "arguments": {"text": "contract terms"}}
+        )
+        assert lockdown.mail_turn_withholds(
+            "call_tool", {"name": "notes__update_note", "arguments": {"id": "1"}}
+        ) is holds
         # This round reads mail: its reads aren't checked yet.
         if mode != "trust":
             assert lockdown.mail_turn_withholds("run_executive_research", {}, reading_now=True)

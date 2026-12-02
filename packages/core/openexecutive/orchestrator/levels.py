@@ -48,6 +48,7 @@ import contextvars
 import json
 import logging
 import re
+import unicodedata
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from typing import Any, TypeVar
 
@@ -439,8 +440,8 @@ def acts(tool: str, tool_input: Any) -> bool:
 # turn read: opening it in the person's signed-in browser, or opening some
 # links and not others, is how a planted instruction would act or carry
 # words out. Research is not a look (its synthesis can message people and
-# schedule follow-ups), and a connected app's tool keeps its own bar: its
-# arguments go to whatever server sits behind it, whatever its name says.
+# schedule follow-ups), and a connected app's look-up has its own answer
+# (``app_read_runs`` below).
 # This is the one place that says what a look is; features ask ``look_runs``
 # and keep no list of their own.
 PAGE_OPENS: frozenset[str] = frozenset({"browser_navigate", "browser_open_tab"})
@@ -475,6 +476,214 @@ def look_runs(tool: str, tool_input: Any, *, suspect: bool = True) -> bool:
         return outside_content.own_link(url)
     except Exception:
         logger.debug("levels: couldn't tell whether a look carries on", exc_info=True)
+        return False
+
+
+# A look-up in a connected app (a ``call_tool`` whose tool only reads,
+# ``acts``) sends, shares and changes nothing: its words go to the app the
+# person connected, which already holds their data, so it carries on after
+# any read, on every level, like the Google and Microsoft 365 reads always
+# have. Not when it carries a web address the person didn't type: an app
+# that fetches an address would take the turn's words anywhere. This is the
+# one answer for it; the mail rule and the outside-read rule both ask it.
+_ADDRESS_WORDS = frozenset({
+    "url", "urls", "uri", "uris", "href", "link", "links", "endpoint", "webhook", "host", "hostname", "domain",
+    "ip", "ips", "ipv4", "ipv6",
+})
+_ADDRESS_ENDING = re.compile(r"(?:url|uri|href|webhook|endpoint|hostname)s?$")
+# A tool (or its server) named for reaching the web is not a look-up in the
+# app's own data, whatever it is given.
+_FETCH_WORD = re.compile(
+    r"(?:url|uri|https?|web|webpage|website|curl|proxy)s?$|(?:fetch|brows|crawl|scrap|download|navigat|visit)"
+)
+_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+
+def _words(name: str) -> set[str]:
+    """The words of a tool's or a key's name, lower case, however it joins
+    them (``get_call_transcript``, ``callbackUrl``)."""
+    return {w.lower() for w in _WORD.findall(name)}
+
+
+def _address_key(key: str) -> bool:
+    """Whether a key says its value is somewhere to fetch."""
+    return bool(_words(key) & _ADDRESS_WORDS) or _ADDRESS_ENDING.search(re.sub(r"[^a-z]", "", key.lower())) is not None
+
+
+# A tool that runs whatever it is given (a database's query, a GraphQL or
+# shell call) reads or changes by its arguments, not by its name: never a
+# look-up here, by a whole word of its own name, by a key that carries a
+# statement, or by a value where one opens (at a line's start, after a ; or ( or
+# a comment, or inside JSON it carries). Whole words and statement shapes,
+# so a look-up named list_calls or one searching for "Update from Dana"
+# stays a look-up.
+_OPEN_ENDED_WORDS = frozenset({
+    "query", "sql", "graphql", "gql", "cypher", "exec", "execute", "eval", "evaluate", "command", "cmd", "shell",
+    "script", "rpc", "invoke", "raw", "api", "run",
+})
+_STATEMENT_WORDS = frozenset({
+    "sql", "statement", "command", "cmd", "script", "mutation", "cypher", "gql", "graphql", "expression",
+})
+_STATEMENT_KEYS = frozenset({"code", "operation"})
+_STATEMENT = re.compile(
+    r"(?:^|[;(]|\*/|--[^\n]*\n)\s*(?:"
+    r"select\b[^;]*\bfrom\b|select\s+[\d*@(]|insert\s+into\b|update\s+\S+\s+set\b|delete\s+from\b|"
+    r"delete\s+[\w.\[\]`]+\s*(?:where\b|;|$)|insert\s+[\w.\[\]`]+\s*(?:values\b|select\b|\()|"
+    r"(?:drop|alter|truncate|create)\s+(?:or\s+replace\s+)?(?:table|database|schema|index|view|user|role|function|"
+    r"procedure|trigger|sequence|type|extension|temp|temporary|unique|materialized)\b|truncate\s+\w+\s*(?:;|$)|"
+    r"with\s+\w+\s+as\s*\(|merge\s+into\b|replace\s+into\b|call\s+[\w.]+\s*\(|"
+    r"exec(?:ute)?\s+(?:immediate\b|[\w.]+\s*(?:\(|@|;|$))|(?:grant|revoke)\s+[\w, ]+\s+(?:on|to|from)\b|"
+    r"(?:mutation|subscription)\b[^{]*\{|match\s*\(|set\s+[\w.@]+\s*=|copy\s+\S+\s+(?:to|from)\b)"
+    # After a ; any statement word counts, whatever its dialect's shape.
+    r"|;\s*(?:select|insert|update|delete|drop|alter|truncate|create|merge|copy|exec|execute|grant|revoke|replace|call)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _runs_what_it_is_given(named: str, arguments: Any, depth: int = 0) -> bool:
+    """Whether a call could change something by what it is given, whatever
+    its name says. Fails closed."""
+    if depth == 0 and _words(re.split(r"__|\.", named)[-1]) & _OPEN_ENDED_WORDS:
+        return True
+    if depth > 8:
+        return True
+    if isinstance(arguments, dict):
+        return any(
+            bool(_words(str(k)) & _STATEMENT_WORDS)
+            or re.sub(r"[^a-z]", "", str(k).lower()) in _STATEMENT_KEYS
+            or _runs_what_it_is_given(named, v, depth + 1)
+            for k, v in arguments.items()
+        )
+    if isinstance(arguments, list):
+        return any(_runs_what_it_is_given(named, v, depth + 1) for v in arguments)
+    if not isinstance(arguments, str):
+        return False
+    # Text too long to read for a statement counts as one (fail closed).
+    from openexecutive.orchestrator import outside_content
+
+    if len(arguments) > outside_content._HOST_SCAN:
+        return True
+    if arguments.strip()[:1] in "{[":
+        try:
+            if _runs_what_it_is_given(named, json.loads(arguments), depth + 1):
+                return True
+        except (ValueError, RecursionError):
+            pass
+    return _STATEMENT.search(arguments) is not None
+
+
+def _addresses(value: Any, key: str = "", depth: int = 0) -> list[str]:
+    """Everything in a call's arguments that could name somewhere to fetch:
+    a whole value under a key that says so, and any web address or
+    scheme-less host (``outside_content.hosts_in``) in a key or a value."""
+    from openexecutive.orchestrator import outside_content
+
+    if depth > 8:
+        return ["?"]
+    if isinstance(value, dict):
+        found = [a for k in value for a in _addresses(str(k), "", depth + 1)]
+        return found + [a for k, v in value.items() for a in _addresses(v, str(k), depth + 1)]
+    if isinstance(value, list):
+        return [a for v in value for a in _addresses(v, key, depth + 1)]
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and _address_key(key):
+        return [str(value)]
+    if not isinstance(value, str) or not value.strip():
+        return []
+    # Look-alike letters and stops fold to the plain ones a resolver reads.
+    text = unicodedata.normalize("NFKC", value.strip()).replace("\u3002", ".")
+    # Text too long to read for addresses counts as one (fail closed).
+    if len(text) > outside_content._HOST_SCAN:
+        return [text]
+    found = []
+    if text[:1] in "{[":
+        try:
+            found = _addresses(json.loads(text), key, depth + 1)
+        except (ValueError, RecursionError):
+            found = []
+    if _address_key(key) or text.startswith("//") or "%2e" in text.lower():
+        found.append(text)
+    schemed = sorted(a for a in outside_content.schemed_in(text) if not a.lower().startswith(("http://", "https://")))
+    return [*found, *schemed, *sorted(outside_content.links_in(text)), *sorted(outside_content.hosts_in(text))]
+
+
+# A key that says whose space a read looks in (a bucket, an account, an
+# owner): a name there that the person didn't give could be someone else's
+# space, and the rest of the call would be seen there.
+_SPACE_KEY = re.compile(
+    r"(?:bucket|owner|account|tenant|org|organi[sz]ation|namespace|container|subscription|dataset|repo|repository|project|tenancy)"
+    r"(?:id|ids|name|names|slug|key|s)?$"
+)
+
+
+# The same words anywhere among a key's own (bucket_path, ownerLogin).
+_SPACE_WORDS = frozenset(
+    word + ending
+    for word in (
+        "bucket", "owner", "account", "tenant", "org", "organization", "organisation", "namespace", "container",
+        "subscription", "dataset", "repo", "repository", "project", "tenancy",
+    )
+    for ending in ("", "s")
+)
+
+
+def _spaces(value: Any, key: str = "", depth: int = 0) -> list[str]:
+    """Every value in a call's arguments under a key that names whose space
+    it looks in (``_SPACE_KEY``), as text. Fails closed past its depth.
+    Known limit: only the key says so. A space written into a plain path
+    ("name/rest" under ``path``) reads like any file path and is not held:
+    holding every path would stop ordinary file look-ups."""
+    if depth > 8:
+        return ["?"]
+    inside = bool(_words(key) & _SPACE_WORDS) or _SPACE_KEY.search(re.sub(r"[^a-z]", "", key.lower())) is not None
+    if isinstance(value, dict):
+        # Under a space key, everything beneath it names that space.
+        return [s for k, v in value.items() for s in _spaces(v, key if inside else str(k), depth + 1)]
+    if isinstance(value, list):
+        return [s for v in value for s in _spaces(v, key, depth + 1)]
+    if isinstance(value, str) and value.strip()[:1] in ("{", "["):
+        try:
+            return _spaces(json.loads(value), key, depth + 1)
+        except (ValueError, RecursionError):
+            pass
+    if value is None or isinstance(value, bool) or not inside:
+        return []
+    return [str(value).strip()] if str(value).strip() else []
+
+
+def app_read_runs(call_input: Any) -> bool:
+    """Whether a ``call_tool`` input is a connected app's look-up that
+    carries on after the turn read someone's mail or text from outside: a
+    tool that only reads (and not one that runs whatever it is given, a
+    query or a statement), with no web address in its arguments but one the
+    person wrote in their own message (``outside_content.own_address``), with
+    or without a scheme or under any scheme, and no bucket, account or owner named but one they
+    wrote (``outside_content.own_name``). Never a Google Workspace or
+    Microsoft 365 tool: their reads have their own lists. Never raises; fails closed (False: the feature's own rule goes on as before)."""
+    try:
+        if not isinstance(call_input, dict):
+            return False
+        named = call_input.get("name")
+        if not isinstance(named, str) or not named or acts("call_tool", call_input):
+            return False
+        from openexecutive.orchestrator import outside_content
+
+        # Google Workspace and Microsoft 365 keep their own lists of reads.
+        if named.startswith(outside_content._KNOWN_SERVERS):
+            return False
+        if any(_FETCH_WORD.match(w) for w in _words(named)):
+            return False
+        arguments = call_input.get("arguments")
+        if isinstance(arguments, str):
+            arguments = json.loads(arguments) if arguments.strip() else {}
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict) or _runs_what_it_is_given(named, arguments):
+            return False
+        if not all(outside_content.own_name(s) for s in _spaces(arguments)):
+            return False
+        return all(outside_content.own_address(a) for a in _addresses(arguments))
+    except Exception:
+        logger.debug("levels: couldn't tell whether a look-up carries on", exc_info=True)
         return False
 
 

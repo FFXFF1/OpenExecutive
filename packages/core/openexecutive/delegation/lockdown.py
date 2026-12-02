@@ -161,8 +161,9 @@ MAIL_TOUCHED_ALLOWED_TOOLS: frozenset[str] = frozenset({
     "remove_watchlist_entry",
     # Only a contact the speaker named this turn (speaker_named_contact).
     "upsert_person",
-    # Only PRIVATE_TURN_MCP_TOOLS: reads, and sends whose every recipient the
-    # gateway checks (mail_touched_withholds).
+    # PRIVATE_TURN_MCP_TOOLS (reads, and sends whose every recipient the
+    # gateway checks) and a connected app's look-up (levels.app_read_runs):
+    # mail_touched_withholds.
     "call_tool",
     # App control (orchestrator/app_control.py): after a mail read every
     # action is a card the speaker taps; the list and the links stay in the app.
@@ -392,9 +393,12 @@ def mail_touched_withholds(tool_name: str, tool_input: Any) -> bool:
     """Whether a call to ``tool_name`` is refused once the turn has read the
     owner's mail. Anything unclassified is (fail closed)."""
     if tool_name == "call_tool":
+        from openexecutive.orchestrator import levels
         from openexecutive.orchestrator.schedule_tools import private_turn_allows_mcp_call
 
-        return not private_turn_allows_mcp_call(tool_input)
+        # A connected app's look-up carries on after a mail read, as after
+        # any read (``levels.app_read_runs``).
+        return not (private_turn_allows_mcp_call(tool_input) or levels.app_read_runs(tool_input))
     if tool_name == "upsert_person":
         return not speaker_named_contact(tool_input)
     if tool_name in MAIL_TOUCHED_ALLOWED_TOOLS or own_inbox_watch(tool_name, tool_input):

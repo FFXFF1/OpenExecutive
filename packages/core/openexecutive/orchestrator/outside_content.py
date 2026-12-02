@@ -1226,6 +1226,25 @@ def links_in(value: Any) -> set[str]:
         return set()
 
 
+def _typed() -> str | None:
+    """What the person typed in their own message this turn
+    (``delegation.settings.own_words``), or None: no turn, nobody speaking,
+    an attachment on the message. Text after a tag left open is dropped: a
+    block no one closed, so nothing after it is theirs."""
+    state = current()
+    if state is None:
+        return None
+    from openexecutive.delegation.settings import own_words
+    from openexecutive.orchestrator.schedule_tools import current_session
+
+    if getattr(current_session.get(), "unattended", False) is True:
+        return None
+    typed = own_words(state.own_words if state.own_words is not None else state.user_message)
+    if typed is None:
+        return None
+    return _OPEN_TAG.split(typed, maxsplit=1)[0]
+
+
 def own_link(url: Any) -> bool:
     """Whether ``url`` is, character for character, a web address the person
     typed in their own message this turn (``delegation.settings.own_words``:
@@ -1237,20 +1256,77 @@ def own_link(url: Any) -> bool:
     clean: which of them to open is a choice a planted instruction could
     make, and a choice carries words out. Never raises; False when unsure."""
     try:
-        state = current()
-        if state is None or not isinstance(url, str) or not url.strip():
+        if not isinstance(url, str) or not url.strip():
             return False
-        from openexecutive.delegation.settings import own_words
-        from openexecutive.orchestrator.schedule_tools import current_session
+        typed = _typed()
+        return typed is not None and url.strip() in links_in(typed)
+    except Exception:
+        return False
 
-        if getattr(current_session.get(), "unattended", False) is True:
+
+# Text that could name somewhere on the web without a scheme: a host with a
+# dot and a letters-only ending (with a mailbox before it or a path after),
+# a numeric address (dotted, bracketed, or one long number before a path), or
+# this machine. A file name or a dotted name reads the
+# same, and is treated the same: asked about, never guessed at.
+_HOST = re.compile(
+    r"(?<![\w.+%@-])(?:[\w.+%-]+@)?(?:(?:[\w-]+\.)+[^\W\d_]{2,}|\d{1,3}(?:\.\d{1,3}){3}|localhost|\[[0-9a-f:.]+\]"
+    r"|(?<![\w:.])(?:(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}"
+    r"|(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?)(?![\w:])"
+    r"|(?:\d{8,10}|0x[0-9a-f]{2,8}(?:\.[0-9a-fx]+){0,3}|\d{1,3}(?:\.\d{1,8}){1,2})(?=[/:?#]))"
+    r"(?:[/:?#][^\s\"'<>]*)?",
+    re.IGNORECASE,
+)
+
+
+# An address under any scheme (s3://bucket/key, gs://, ftp://) or a cloud
+# resource name (arn:...): somewhere to fetch that is not a web link.
+_SCHEMED = re.compile(r"(?:(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://|\barn:)[^\s\"'<>]+", re.IGNORECASE)
+
+
+def schemed_in(text: str) -> set[str]:
+    """Every ``scheme://`` address in ``text``, as written."""
+    return set(_SCHEMED.findall(text))
+
+
+_HOST_SCAN = 8000
+
+
+def hosts_in(text: str) -> set[str]:
+    """Every scheme-less address in ``text`` (``_HOST``), as ``link_key``
+    keeps them. Only the first ``_HOST_SCAN`` characters are read: a caller
+    that must not miss one treats longer text as an address itself."""
+    text = text[:_HOST_SCAN]
+    return {link_key(m.group(0)) for m in _HOST.finditer(text)}
+
+
+def own_address(token: Any) -> bool:
+    """Whether ``token`` is, character for character, a web address or a
+    scheme-less one (a host, an email address) the person typed in their own
+    message this turn, as ``own_link`` says for a link. Never raises; False
+    when unsure."""
+    try:
+        if not isinstance(token, str) or not token.strip():
             return False
-        typed = own_words(state.own_words if state.own_words is not None else state.user_message)
+        typed = _typed()
         if typed is None:
             return False
-        # A tag left open is a block no one closed: nothing after it is theirs.
-        typed = _OPEN_TAG.split(typed, maxsplit=1)[0]
-        return url.strip() in links_in(typed)
+        return token.strip() in links_in(typed) or token.strip() in hosts_in(typed) or token.strip() in schemed_in(typed)
+    except Exception:
+        return False
+
+
+def own_name(token: Any) -> bool:
+    """Whether ``token`` is a whole word (or run of words) the person typed
+    in their own message this turn, character for character: a name they gave, as
+    ``own_address`` says for an address. Never raises; False when unsure."""
+    try:
+        if not isinstance(token, str) or not token.strip():
+            return False
+        typed = _typed()
+        if typed is None:
+            return False
+        return re.search(r"(?<![\w.-])" + re.escape(token.strip()) + r"(?![\w-])", typed) is not None
     except Exception:
         return False
 
@@ -1715,7 +1791,14 @@ def outside_withholds(tool_name: str, tool_input: Any, *, pending: Any = ()) -> 
 
         return not speaker_named_contact(tool_input)
     if tool_name == "call_tool":
-        return not outside_allows_mcp_call(tool_input)
+        if outside_allows_mcp_call(tool_input):
+            return False
+        # A connected app's look-up carries on too (``levels.app_read_runs``).
+        # Never for mail from someone not in People: the one asking there is
+        # the sender, and the reply is theirs to read.
+        from openexecutive.orchestrator import levels
+
+        return answers_off_team_mail() or not levels.app_read_runs(tool_input)
     from openexecutive.delegation.lockdown import mail_touched_withholds
 
     return mail_touched_withholds(tool_name, tool_input)
