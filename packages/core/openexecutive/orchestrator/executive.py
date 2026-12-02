@@ -4405,9 +4405,21 @@ class Executive:
         standing_facts: str | None = None,
         cards: list[int] | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
+        inbox: TurnInbox | None = None,
     ) -> str:
         """Non-streaming chat — collects and returns the full response.
         A turn the model refused ends on ``REFUSED_REPLY``.
+
+        ``inbox``, when given, holds what the person sends while this turn
+        runs (``orchestrator.turn_inbox``), as the web chat's does: the turn
+        takes it at its next step, for a caller with no stream of its own
+        (a chat app, a voice channel). It is closed when the turn ends, so a
+        message that came too late is refused and the caller sends it as the
+        next turn; ``inbox.taken`` then says which ones the answer took. The
+        turn adds them to the conversation, but the caller audits and stores
+        them, as it does the turn's own message (the web chat route writes a
+        "User (added while working)" row and saves each one): nothing here
+        knows whose rows they are.
 
         ``on_progress``, when given, sees each ``activity`` and ``progress``
         event as the turn runs (what the web chat's progress card shows),
@@ -4460,19 +4472,27 @@ class Executive:
             common_kwargs["peer_memory_context"] = peer_memory_context
         if standing_facts is not None:
             common_kwargs["standing_facts"] = standing_facts
-        # A chat app turn from the person's own account: messages to them go
-        # here next, unless they picked a channel (people.reach).
-        if session.origin_channel:
-            from openexecutive.people.reach import note_talked
+        if inbox is not None:
+            common_kwargs["inbox"] = inbox
+        try:
+            # A chat app turn from the person's own account: messages to them go
+            # here next, unless they picked a channel (people.reach).
+            if session.origin_channel:
+                from openexecutive.people.reach import note_talked
 
-            await asyncio.to_thread(note_talked, session)
-        # The files a chat app read for this message (turn_files.offer): bound
-        # for the turn and kept for the conversation, as a web upload is.
-        offered = turn_files.take_offered()
-        if offered:
-            from openexecutive.orchestrator import conversation_files
+                await asyncio.to_thread(note_talked, session)
+            # The files a chat app read for this message (turn_files.offer): bound
+            # for the turn and kept for the conversation, as a web upload is.
+            offered = turn_files.take_offered()
+            if offered:
+                from openexecutive.orchestrator import conversation_files
 
-            await asyncio.to_thread(conversation_files.keep, session.session_id, offered)
+                await asyncio.to_thread(conversation_files.keep, session.session_id, offered)
+        except BaseException:
+            # The turn never started: nothing will read its inbox.
+            if inbox is not None:
+                inbox.close()
+            raise
         stream = (
             self.stream_chat_with_committee(**common_kwargs)
             if committee_review
@@ -4499,6 +4519,10 @@ class Executive:
                             cards.append(decision_id)
         finally:
             _REFUSED.reset(refusing)
+            if inbox is not None:
+                # Whatever is still waiting was never read: the caller sends
+                # it as the next turn.
+                inbox.close()
         if rewritten:
             # A retry that wrote nothing streams the first reply again
             # (_kept_if_unwritten).
