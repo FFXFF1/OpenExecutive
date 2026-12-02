@@ -86,9 +86,12 @@ SEND_TEXT_TOOL: dict[str, Any] = {
 
 TEXT_TOOLS: list[dict[str, Any]] = [READ_TEXTS_TOOL, SEND_TEXT_TOOL]
 
+# Where to turn them on, not how: the page walks through the steps for the
+# phone they have, and the steps differ by phone.
 _OFF_NOTE = (
-    "Texts are off for them. They turn them on in Handled > Your texts, with Google Messages open in Chrome "
-    "and the Open Executive extension."
+    "Texts are off for them. The Texts page walks them through turning them on, step by step for their phone "
+    "(the same steps are under Handled > Your texts). Read the user guide's delegate section before describing "
+    "the steps."
 )
 
 

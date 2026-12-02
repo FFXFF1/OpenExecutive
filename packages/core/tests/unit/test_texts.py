@@ -491,6 +491,18 @@ def test_read_lists_only_their_own(ids: dict[str, int], as_turn_for: Any) -> Non
     assert "error" in json.loads(asyncio.run(text_tools.handle_read_texts({"conversation_id": theirs.id})))
 
 
+def test_texts_off_points_to_the_page_that_walks_through_setup(ids: dict[str, int], as_turn_for: Any) -> None:
+    # It named one phone's steps (Google Messages in Chrome) to everyone. The
+    # page shows the steps for the phone they have, so it points there.
+    as_turn_for(ids["principal"])
+    note = json.loads(asyncio.run(text_tools.handle_read_texts({})))["note"]
+    assert "Texts page" in note and "Google Messages" not in note
+    # The guide's index shows titles only: it names the section the steps are in.
+    assert "delegate section" in note
+    said = json.loads(asyncio.run(text_tools.handle_send_text({"to": "555 201 3344", "text": "Ok"})))["error"]
+    assert said.startswith("Nothing went.") and "Texts page" in said
+
+
 def test_a_text_goes_through_their_browser(ids: dict[str, int], as_turn_for: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     owner = ids["principal"]
     _on(owner)
