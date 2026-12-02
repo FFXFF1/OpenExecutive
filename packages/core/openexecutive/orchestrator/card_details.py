@@ -882,6 +882,60 @@ def stack_of(payload: dict[str, Any]) -> tuple[str, str]:
         return "", ""
 
 
+# A field ``step_words`` keeps: one short value.
+_STEP_VALUE_MAX = 90
+# The fields that say what a step is (by their plain label): who, where,
+# when, which thing. Anything else (a call's brief, a message, notes) is the
+# step's working, left out however short.
+_STEP_FIELDS = frozenset({
+    "Who", "To", "Cc", "Bcc", "Guests", "With", "Subject", "Title", "Name", "File name", "File",
+    "Doc", "Sheet", "Slides", "Folder", "When", "At", "Start", "End", "Where", "Owner",
+    "Assigned to", "For",
+})
+_STEP_WORDS_MAX = 240
+
+
+def step_words(payload: dict[str, Any], zone: tzinfo | None = None) -> str:
+    """What a held step does, in one line of its short fields
+    ("Who: Logan Brooks; To: (605) 555-0147; At: Thu Dec 3, 10:30 AM"), so
+    a summary of the card can say what the decision is. A date and time
+    reads in the company's time zone; only the fields that say what it is
+    (``_STEP_FIELDS``) are kept, and none long or many-line. "" when nothing short is there."""
+    tool, tool_input = payload.get("tool"), payload.get("input")
+    if not isinstance(tool, str) or not isinstance(tool_input, dict):
+        return ""
+    zone = zone or workspace_settings.get_user_timezone()
+    parts: list[str] = []
+    for row in plain(tool, tool_input):
+        value = row.get("value")
+        if not isinstance(value, str) or row.get("field") not in _STEP_FIELDS:
+            continue
+        shown = when(value, zone=zone) or " ".join(value.split())
+        if not shown or "\n" in value.strip() or len(shown) > _STEP_VALUE_MAX:
+            continue
+        parts.append(f"{row.get('field')}: {shown}")
+    line = "; ".join(parts)
+    return line if len(line) <= _STEP_WORDS_MAX else line[: _STEP_WORDS_MAX - 1].rstrip() + "…"
+
+
+def held_payload(decision_id: int, *, viewer_id: int | None, principal: bool) -> dict[str, Any] | None:
+    """A held step's stored payload by its decision, for a reader who may
+    open that decision as ``GET /decisions/{id}`` would let them
+    (``api.routes.decisions.shown_to``). None for anyone else, or when it
+    can't be read."""
+    from openexecutive.api.routes.decisions import shown_to
+    from openexecutive.memory.decision_ledger import get_decision_instance
+
+    try:
+        instance = get_decision_instance(decision_id)
+        if instance is None or not shown_to(instance, viewer_id, principal=principal):
+            return None
+        payload = json.loads(instance.proposed_payload_json or "")
+    except Exception:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
 def held_top(decision_id: int, viewer_id: int | None) -> dict[str, str] | None:
     """``top`` for a held step's card by its decision, or None when it
     can't be read."""

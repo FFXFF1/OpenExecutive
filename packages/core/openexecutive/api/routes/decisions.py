@@ -326,6 +326,26 @@ def _visible_instance(instance_id: int, request: Request) -> DecisionInstance:
     return instance
 
 
+def shown_to(instance: DecisionInstance, reader: int | None, *, principal: bool) -> bool:
+    """``_visible_instance`` for a reader known without a request: whether
+    ``reader`` (a People id, None for nobody in particular; ``principal``
+    when they are the principal) may open ``instance``. Fails closed."""
+    from openexecutive.alerts import own_chat
+
+    try:
+        if not own_chat.decision_shown_to(instance, reader):
+            return False
+        is_approver = reader is not None and reader == instance.approver_person_id
+        if _approver_only(instance):
+            return is_approver
+        if _principal_and_approver(instance):
+            return principal or is_approver
+        return principal or not _is_private(instance)
+    except Exception:
+        logger.exception("decisions: couldn't tell who may open a decision — hiding it")
+        return False
+
+
 _NOT_YOURS = (
     "Only the person this went to for approval, or the owner, can decide it."
 )

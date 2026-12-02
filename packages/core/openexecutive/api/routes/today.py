@@ -2517,7 +2517,10 @@ def _header_live(include_private: bool, now: datetime | None = None) -> tuple[An
     hour = now.astimezone(tz).replace(minute=0, second=0, microsecond=0)
     start = _live_start(now, tz)
     window = "today so far" if start == hour.replace(hour=0) else f"since {start:%a %H:%M}"
-    now_label = f"{hour:%A %d %B}, between {hour:%H}:00 and {(hour + timedelta(hours=1)):%H}:00 local time"
+    # Only the hour, so the key moves at most hourly. Said as a time, not a
+    # span: "between 15:00 and 16:00" read as a window, and a header told the
+    # reader to decide "before the 16:00 end of this window".
+    now_label = f"{hour:%A %d %B}, some time after {hour:%H}:00 local time"
     signals = gather_live_signals(
         start.astimezone(UTC), now=now, include_private=include_private,
     )
@@ -2646,6 +2649,10 @@ def _header_context(
     )
     standing_facts = render_facts_for_prompt(reader=facts_reader)
 
+    today_data = _with_held_steps(
+        today_data, tz, viewer_id=getattr(viewer, "id", None), principal=own,
+    )
+
     def render(activity: list[dict[str, Any]]) -> HeaderContext:
         return render_header_context(
             period_label=narrative_cache.local_today(),
@@ -2683,6 +2690,46 @@ def _header_context(
     if sources_out is not None:
         sources_out.update(ctx.sources)
     return ctx.text, activity
+
+
+def _with_held_steps(
+    today_data: dict[str, Any], tz: tzinfo, *, viewer_id: int | None, principal: bool,
+) -> dict[str, Any]:
+    """``today_data`` with each held step's card carrying what the step does
+    (``card_details.step_words``) under ``step``, so Right now can say what
+    the decision is: a held step's own title is often only "Call to Dana".
+    Only for a reader who may open that step's decision (``held_payload``):
+    the whole-company header gets none. Never raises."""
+    if not principal and viewer_id is None:
+        return today_data
+    from openexecutive.alerts.store import get_alert
+    from openexecutive.memory.decision_ledger import DECISION_ALERT_SOURCE, instance_id_of
+    from openexecutive.orchestrator.card_details import held_payload, step_words
+
+    proposals = today_data.get("proposals") or []
+    if not proposals:
+        return today_data
+    out: list[Any] = []
+    for p in proposals:
+        step = ""
+        alert_id = p.get("alert_id") if isinstance(p, dict) else None
+        # Only a held step's card is read (``instance_id_of`` checks it).
+        if (
+            isinstance(alert_id, int) and not isinstance(alert_id, bool)
+            and p.get("source") == DECISION_ALERT_SOURCE
+        ):
+            try:
+                alert = get_alert(alert_id)
+                decision = instance_id_of(alert) if alert is not None else None
+                payload = (
+                    held_payload(decision, viewer_id=viewer_id, principal=principal)
+                    if decision is not None else None
+                )
+                step = step_words(payload, tz) if payload else ""
+            except Exception:
+                logger.warning("today: couldn't read a held step for Right now", exc_info=True)
+        out.append({**p, "step": step} if step else p)
+    return {**today_data, "proposals": out}
 
 
 def _narrative_reader(scope: str | None, viewer: PersonBriefItem | None) -> Reader | None:
