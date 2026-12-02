@@ -8276,27 +8276,6 @@ export interface MovedOut {
   moved_at: string;
 }
 
-/** Start a new chat for this? Shown under reply `reply_id`. */
-export interface BranchOffer {
-  reply_id: number;
-  topic: string;
-  from_topic: string;
-}
-
-/** Whether the chat's latest turn changed topic enough to offer a new chat
- *  for it (the owner's own chats only). Null when not, or on a failure. */
-export async function getBranchOffer(sessionId: string, signal?: AbortSignal): Promise<BranchOffer | null> {
-  const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/branch-offer`, { signal });
-  if (!res.ok) return null;
-  const data = (await res.json()) as { offer?: BranchOffer | null };
-  return data.offer ?? null;
-}
-
-/** Keep here: the offer goes away and isn't made again for its topic. */
-export async function keepBranchOffer(sessionId: string): Promise<void> {
-  await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/branch-offer/keep`, { method: "POST" });
-}
-
 export interface MovedChat {
   session_id: string;
   title: string;

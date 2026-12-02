@@ -2696,12 +2696,10 @@ memory:
     since the new turn could do it again.
   chat_branch: |
     A chat that changed topic can move on into a new chat
-    (memory/chat_branch.py, the branch-offer / move / undo routes in
-    api/routes/sessions.py). Under the latest reply the web chat asks once
-    per topic, never on a chat's first turn, when one fast-model call per
-    reply (cached, and saved with the reply) says the latest message is a
-    clearly new subject that stands on its own; Keep here closes it. Any of
-    the owner's messages can also be moved from its menu. A move takes the
+    (memory/chat_branch.py, the move / undo routes in
+    api/routes/sessions.py), only when the owner asks from a message's menu.
+    The chat never offers a move by itself: an automatic "new topic" card
+    misread follow-ups as new subjects and was removed. A move takes the
     turn and everything after it, row ids kept, into a new chat whose shares
     are the old chat's, records a chat_moves row and leaves a Moved to note
     in the old chat. The chat's kept files (conversation_files) are copied

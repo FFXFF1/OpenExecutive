@@ -743,8 +743,8 @@ def initialize_db(db_path: Path | None = None) -> None:
                 f"SELECT {cols} FROM chat_messages WHERE note IS NOT NULL"
             )
             conn.execute("DELETE FROM chat_messages WHERE note IS NOT NULL")
-        # The topics a chat was already offered a new chat for, or kept
-        # (JSON list, lower case), so each is offered once.
+        # Held the chat's automatic new-chat offers, which were removed (a
+        # chat moves only when its owner asks); no longer written.
         if "branch_topics" not in _sessions_existing:
             try:
                 conn.execute("ALTER TABLE sessions ADD COLUMN branch_topics TEXT")

@@ -1,5 +1,5 @@
 """Moving the end of a chat into a new chat when the talk changed topic
-(memory/chat_branch.py, the branch-offer / move / undo routes in
+(memory/chat_branch.py, the move / undo routes in
 api/routes/sessions.py, and the carried background in orchestrator/session.py)."""
 from __future__ import annotations
 
@@ -25,7 +25,6 @@ SABIN = {"x-caller-email": "sabin@example.com"}
 def _reset(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
     chat_route._sessions.clear()
     chat_route._session_starters.clear()
-    sessions_route._branch_cache.clear()
     events: list[tuple[str, dict[str, Any]]] = []
     monkeypatch.setattr(
         "openexecutive.audit.log_event",
@@ -54,7 +53,6 @@ def llm(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     """The fast model: answers by tag, and records each call."""
     calls: list[tuple[str, str]] = []
     answers: dict[str, dict[str, Any] | None] = {
-        "branch_offer": {"new_topic": True, "topic": "Stripe", "from_topic": "Sentry"},
         "branch_move": {
             "title": "Stripe paid subscriptions",
             "background": ["15 Sentry issues this week, none assigned.", "Stripe was reconnected today."],
@@ -163,58 +161,6 @@ def test_the_executive_reads_the_carried_background_with_the_first_message() -> 
     assert session.conversation_history[0]["content"] == "How many paid subscriptions?"
 
 
-def test_the_offer_shows_once_per_topic_and_keep_here_closes_it(
-    client: TestClient, people: dict[str, int], llm: list[tuple[str, str]]
-) -> None:
-    sid = _sentry_then_stripe(people["alex"])
-    last = _reply_ids(sid)[-1]
-    resp = client.get(f"/sessions/{sid}/branch-offer", headers=ALEX)
-    assert resp.json() == {"offer": {"reply_id": last, "topic": "Stripe", "from_topic": "Sentry"}}
-    # Reopening the chat shows the same offer without asking the model again.
-    sessions_route._branch_cache.clear()
-    assert client.get(f"/sessions/{sid}/branch-offer", headers=ALEX).json()["offer"]["topic"] == "Stripe"
-    assert [tag for tag, _ in llm] == ["branch_offer"]
-
-    assert client.post(f"/sessions/{sid}/branch-offer/keep", headers=ALEX).status_code == 204
-    # That reply was answered: reopening never asks about it again.
-    assert client.get(f"/sessions/{sid}/branch-offer", headers=ALEX).json() == {"offer": None}
-    assert len(llm) == 1
-    # On the next reply the model still says Stripe, but Stripe was offered already.
-    session_store.save_message(sid, "user", "And refunds this month?", sender_person_id=people["alex"])
-    session_store.save_message(sid, "assistant", "One refund, $20.")
-    assert client.get(f"/sessions/{sid}/branch-offer", headers=ALEX).json() == {"offer": None}
-    assert "ALREADY OFFERED: stripe" in llm[-1][1]
-
-
-def test_a_reply_with_no_new_topic_is_judged_once(
-    client: TestClient, people: dict[str, int], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    calls: list[str] = []
-
-    async def _same(_s: str, _p: str, _m: int, tag: str) -> dict[str, Any]:
-        calls.append(tag)
-        return {"new_topic": False}
-
-    monkeypatch.setattr(chat_route, "_fast_json_call", _same)
-    sid = _sentry_then_stripe(people["alex"])
-    assert client.get(f"/sessions/{sid}/branch-offer", headers=ALEX).json() == {"offer": None}
-    sessions_route._branch_cache.clear()  # a restart, or another worker
-    assert client.get(f"/sessions/{sid}/branch-offer", headers=ALEX).json() == {"offer": None}
-    assert calls == ["branch_offer"]
-
-
-def test_no_offer_on_a_chats_first_turn_or_to_someone_else(
-    client: TestClient, people: dict[str, int], llm: list[tuple[str, str]]
-) -> None:
-    session_store.create_session("web-9", "One", "2026-11-30T17:00:00+00:00", caller_person_id=people["alex"])
-    session_store.save_message("web-9", "user", "hi", sender_person_id=people["alex"])
-    session_store.save_message("web-9", "assistant", "hello")
-    assert client.get("/sessions/web-9/branch-offer", headers=ALEX).json() == {"offer": None}
-    sid = _sentry_then_stripe(people["alex"])
-    assert client.get(f"/sessions/{sid}/branch-offer", headers=SABIN).status_code == 404
-    assert llm == []
-
-
 def test_move_route_makes_the_new_chat_and_undo_takes_it_back(
     client: TestClient, people: dict[str, int], llm: list[tuple[str, str]], _reset: list[tuple[str, dict[str, Any]]]
 ) -> None:
@@ -222,7 +168,6 @@ def test_move_route_makes_the_new_chat_and_undo_takes_it_back(
     conversation_files.keep(sid, {"q3.pdf": b"%PDF"})
     conversation_files.keep(sid, {"inv.pdf": b"%PDF"}, from_mail=True)
     second = _reply_ids(sid)[1]
-    assert client.get(f"/sessions/{sid}/branch-offer", headers=ALEX).json()["offer"] is not None
     resp = client.post(f"/sessions/{sid}/move", json={"from_reply_id": second}, headers=ALEX)
     assert resp.status_code == 200
     body = resp.json()
@@ -254,8 +199,17 @@ def test_move_route_makes_the_new_chat_and_undo_takes_it_back(
         row = conn.execute("SELECT undone_at FROM chat_moves WHERE id = ?", (body["move_id"],)).fetchone()
     assert row is not None and row[0]
     assert len(session_store.load_messages(sid)) == 6
-    # The offer was answered by the move: Undo doesn't bring it back.
-    assert client.get(f"/sessions/{sid}/branch-offer", headers=ALEX).json() == {"offer": None}
+
+
+def test_a_chat_never_asks_to_move_on_by_itself(
+    client: TestClient, people: dict[str, int], llm: list[tuple[str, str]]
+) -> None:
+    """A follow-up is often read as a new topic, so the chat doesn't offer a
+    new chat: it just continues, and moving is only ever by hand."""
+    sid = _sentry_then_stripe(people["alex"])
+    assert client.get(f"/sessions/{sid}/branch-offer", headers=ALEX).status_code == 404
+    assert client.post(f"/sessions/{sid}/branch-offer/keep", headers=ALEX).status_code == 404
+    assert llm == []
 
 
 def test_move_falls_back_to_a_plain_title_when_the_model_fails(
@@ -408,18 +362,6 @@ def test_undo_brings_back_the_notes_of_moves_made_from_the_new_chat(people: dict
     assert _reply_ids(sid) == [_reply_ids(sid)[0], second, third]
 
 
-def test_an_old_reply_is_never_offered(
-    client: TestClient, people: dict[str, int], llm: list[tuple[str, str]]
-) -> None:
-    import sqlite3
-
-    sid = _sentry_then_stripe(people["alex"])
-    with sqlite3.connect(episodic.DB_PATH) as conn:
-        conn.execute("UPDATE chat_messages SET created_at = '2026-03-01T10:00:00+00:00'")
-    assert client.get(f"/sessions/{sid}/branch-offer", headers=ALEX).json() == {"offer": None}
-    assert llm == []
-
-
 def test_texts_booked_in_the_moved_turns_go_with_them(people: dict[str, int]) -> None:
     import sqlite3
 
@@ -459,20 +401,6 @@ def test_texts_booked_in_the_moved_turns_go_with_them(people: dict[str, int]) ->
     assert where(later.id) == (sid, sid)
 
 
-def test_a_manual_move_from_another_turn_isnt_named_after_the_offer(
-    client: TestClient, people: dict[str, int], llm: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    sid = _sentry_then_stripe(people["alex"])
-    assert client.get(f"/sessions/{sid}/branch-offer", headers=ALEX).json()["offer"]["topic"] == "Stripe"
-
-    async def _fail(*_a: Any, **_k: Any) -> None:
-        return None
-
-    monkeypatch.setattr(chat_route, "_fast_json_call", _fail)
-    resp = client.post(f"/sessions/{sid}/move", json={"from_reply_id": _reply_ids(sid)[1]}, headers=ALEX)
-    assert resp.json()["title"] == "How many paid subscriptions do we"
-
-
 async def test_a_moved_chat_picks_its_background_up_when_reopened(
     people: dict[str, int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -500,17 +428,6 @@ async def test_a_moved_chat_picks_its_background_up_when_reopened(
     monkeypatch.setattr(chat_branch, "carried", _boom)
     session = await chat_route._get_or_create_session(new_id, None)  # type: ignore[arg-type]
     assert session.carried_background == ""
-
-
-def test_a_late_second_ask_never_brings_back_a_kept_offer(people: dict[str, int]) -> None:
-    sid = _sentry_then_stripe(people["alex"])
-    last = _reply_ids(sid)[-1]
-    offer = {"reply_id": last, "topic": "Stripe", "from_topic": "Sentry"}
-    assert chat_branch.note_offer(sid, offer)
-    chat_branch.close_offer(sid)  # Keep here
-    # The other tab's ask for the same reply comes back now.
-    assert not chat_branch.note_offer(sid, dict(offer))
-    assert chat_branch.saved_offer(sid, last) is None
 
 
 def test_what_was_kept_of_the_moved_turns_goes_with_them(people: dict[str, int]) -> None:

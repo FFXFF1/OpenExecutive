@@ -20,7 +20,7 @@ import InfoTip from "./InfoTip";
 import OverflowMenu from "./ui/OverflowMenu";
 import { SharePanel } from "./sessions/ChatHistory";
 import { MemoryUpdatedChip } from "./memories/MemoryChanges";
-import { BranchOfferCard, CarriedCard, MovedNote } from "./ChatBranch";
+import { CarriedCard, MovedNote } from "./ChatBranch";
 import {
   ACCEPTED_FILE_TYPES,
   MAX_FILES_PER_TURN,
@@ -37,13 +37,10 @@ import {
   FALLBACK_ACTIVITY_LABEL,
   getBrowserStarters,
   getBrowserStatus,
-  getBranchOffer,
   getFollowupSuggestion,
   getSession,
-  keepBranchOffer,
   moveToNewChat,
   undoChatMove,
-  type BranchOffer,
   type CarriedFrom,
   type MovedOut,
   getSessionMessages,
@@ -362,12 +359,12 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     setFollowup(null);
   }
 
-  // A chat that moved on into a new one (components/ChatBranch): the offer
-  // under the latest reply, where this chat's messages went, and what it
-  // carried over from the chat it came out of. Kept with its chat.
+  // A chat that moved on into a new one (components/ChatBranch): where this
+  // chat's messages went, and what it carried over from the chat it came out
+  // of. Kept with its chat. The chat never offers a move by itself: a
+  // follow-up read as a new topic broke into the talk, so moving is by hand.
   const [branchOf, setBranchOf] = useState<{
     sessionId: string;
-    offer: BranchOffer | null;
     carried?: CarriedFrom;
     moved: MovedOut[];
   } | null>(null);
@@ -375,22 +372,16 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   const branchCtrlRef = useRef<AbortController | null>(null);
   const branch = branchOf && branchOf.sessionId === sessionId ? branchOf : null;
 
-  function loadBranch(id: string, offer: boolean) {
+  function loadBranch(id: string) {
     branchCtrlRef.current?.abort();
     const ctrl = new AbortController();
     branchCtrlRef.current = ctrl;
-    void Promise.all([
-      getSession(id).catch(() => null),
-      // Only the chat's owner moves it, and a channel's chat lives in that app.
-      offer && !member && !id.includes(":") ? getBranchOffer(id, ctrl.signal).catch(() => null) : null,
-    ]).then(([meta, found]) => {
-      if (branchCtrlRef.current !== ctrl) return;
-      setBranchOf({ sessionId: id, offer: found, carried: meta?.carried_from, moved: meta?.moved_out ?? [] });
-    });
-  }
-
-  function clearBranchOffer() {
-    setBranchOf((prev) => (prev ? { ...prev, offer: null } : prev));
+    void getSession(id)
+      .catch(() => null)
+      .then((meta) => {
+        if (branchCtrlRef.current !== ctrl) return;
+        setBranchOf({ sessionId: id, carried: meta?.carried_from, moved: meta?.moved_out ?? [] });
+      });
   }
 
   async function handleMove(fromReplyId: number) {
@@ -417,7 +408,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
         // Undone from the chat the messages went back to: it stays open,
         // so read it again in place (opening the same chat changes nothing).
         await reloadMessages();
-        loadBranch(back, false);
+        loadBranch(back);
       }
       // Also refreshes the chat list, where the new chat is gone.
       onOpenChat?.(back);
@@ -445,7 +436,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   // Later session switches are handled in the sync effect below.
   useEffect(() => {
     if (initialSessionId && endsOnReply(initialMessages)) loadFollowup(initialSessionId);
-    if (initialSessionId) loadBranch(initialSessionId, endsOnReply(initialMessages));
+    if (initialSessionId) loadBranch(initialSessionId);
     return () => {
       followupCtrlRef.current?.abort();
       branchCtrlRef.current?.abort();
@@ -475,7 +466,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     setStepsOpen(null);
     setSharing(false);
     if (initialSessionId && endsOnReply(initialMessages)) loadFollowup(initialSessionId);
-    if (initialSessionId) loadBranch(initialSessionId, endsOnReply(initialMessages));
+    if (initialSessionId) loadBranch(initialSessionId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialSessionId]);
 
@@ -755,7 +746,6 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
       setFileError(null);
     }
     clearFollowup();
-    clearBranchOffer();
     setMessages((prev) => [...prev, { role: "user", content: userBubbleContent }]);
     pinScrollPendingRef.current = true;
     setPinned(true);
@@ -982,7 +972,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
         // Only a complete, persisted reply gets a follow-up: a stopped one
         // is half an answer, and without an id there is nothing to key on.
         if (!wasStopped && replyId && doneSessionId) loadFollowup(doneSessionId);
-        if (replyId && doneSessionId) loadBranch(doneSessionId, !wasStopped);
+        if (replyId && doneSessionId) loadBranch(doneSessionId);
         if (replyId && doneSessionId) {
           const watched = { sessionId: doneSessionId, since: turnSince };
           const id = replyId;
@@ -1729,23 +1719,6 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                         onUndo={member ? undefined : () => void handleUndoMove(m.move_id)}
                       />
                     ))}
-                {!member &&
-                  !isLoading &&
-                  onOpenChat &&
-                  msg.role === "assistant" &&
-                  i === messages.length - 1 &&
-                  branch?.offer &&
-                  branch.offer.reply_id === msg.id && (
-                    <BranchOfferCard
-                      offer={branch.offer}
-                      busy={branchBusy}
-                      onMove={() => void handleMove(branch.offer?.reply_id as number)}
-                      onKeep={() => {
-                        clearBranchOffer();
-                        if (sessionId) void keepBranchOffer(sessionId);
-                      }}
-                    />
-                  )}
                 {msg.role === "assistant" && i === messages.length - 1 && browserDismissed !== i && msg.browser_needed && (
                   <BrowserExtensionCard
                     storeUrl={msg.browser_needed.store_url}

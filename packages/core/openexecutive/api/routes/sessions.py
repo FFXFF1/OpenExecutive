@@ -1023,29 +1023,11 @@ async def get_followup_suggestion(session_id: str, request: Request) -> dict[str
     return {"suggestion": suggestion}
 
 
-# A chat that changed topic can move on into a new chat (memory.chat_branch).
-# Under the latest reply the web chat asks whether to (``branch-offer``); any
-# of the owner's messages can be moved by hand (``move``).
+# A chat that changed topic can move on into a new chat (memory.chat_branch):
+# any of the owner's messages can be moved by hand (``move``).
 
 _BRANCH_MAX_EARLIER = 8
 _BRANCH_MAX_CHARS = 600
-_BRANCH_TTL_S = 3600
-# A reply is judged for a new topic only this soon after it was written.
-_BRANCH_FRESH_S = 6 * 3600
-_branch_cache: dict[tuple[str, int], tuple[float, dict[str, Any] | None]] = {}
-
-_BRANCH_OFFER_SYSTEM = """You read the end of a chat between a person and their executive assistant and decide whether the person's LATEST message started a clearly new topic, one that would be better in a chat of its own.
-
-Answer only with a JSON object: {"new_topic": true|false, "topic": "...", "from_topic": "..."}
-
-new_topic is true only when ALL of these hold:
-- The latest message is about a different subject from the EARLIER messages (a different system, matter, person or task), not another side of the same one.
-- It makes sense on its own: it does not lean on earlier answers ("that one", "the third", "it", "those", "do the same for").
-- The EARLIER messages were about one thing the person could come back to.
-
-Otherwise new_topic is false. When in doubt, false.
-topic: the new subject in one to three words, as the person would say it (e.g. "Stripe"). from_topic: what the earlier messages were about, the same way (e.g. "Sentry").
-Never answer true for a topic listed under ALREADY OFFERED."""
 
 _BRANCH_MOVE_SYSTEM = """A chat between a person and their executive assistant changed topic, and the MOVED messages are going into a new chat of their own. Write that new chat's title and the background it carries over from the EARLIER messages.
 
@@ -1073,104 +1055,6 @@ def _turn_start(messages: list[dict[str, Any]], reply_index: int) -> int:
         if messages[i].get("role") == "assistant":
             return i + 1
     return 0
-
-
-class BranchOffer(BaseModel):
-    """Start a new chat for this? ``reply_id`` is the reply it shows under,
-    and what Move takes from."""
-
-    reply_id: int
-    topic: str
-    from_topic: str
-
-
-class BranchOfferResponse(BaseModel):
-    offer: BranchOffer | None = None
-
-
-@router.get("/sessions/{session_id:session}/branch-offer", response_model=BranchOfferResponse)
-async def get_branch_offer(session_id: str, request: Request) -> BranchOfferResponse:
-    """Whether the chat's latest turn started a clearly new topic, offered
-    as a new chat under its reply. At most once per topic in a chat, never
-    on the chat's first turn, and only to the chat's owner, who is the one
-    who can move it. ``offer`` is null otherwise, and when the fast model
-    fails."""
-    _require_owner(request, session_id)
-    if _is_channel_namespaced(session_id) or chat_route.turn_running(session_id):
-        return BranchOfferResponse()
-    messages = await asyncio.to_thread(load_messages, session_id)
-    if not messages or messages[-1].get("role") != "assistant" or not messages[-1].get("id"):
-        return BranchOfferResponse()
-    reply_id = int(messages[-1]["id"])
-    start = _turn_start(messages, len(messages) - 1)
-    earlier = [m for m in messages[:start] if m.get("role") in ("user", "assistant")]
-    if not any(m.get("role") == "assistant" for m in earlier):
-        return BranchOfferResponse()
-    saved = await asyncio.to_thread(chat_branch.saved_offer, session_id, reply_id)
-    if saved is not None:
-        return BranchOfferResponse(offer=BranchOffer(**saved))
-    if await asyncio.to_thread(chat_branch.checked_reply, session_id) >= reply_id:
-        # Already judged (offered and answered, or no new topic): an old
-        # reply is never asked about again, nor offered weeks later.
-        return BranchOfferResponse()
-    written = await asyncio.to_thread(chat_branch.reply_written_at, reply_id)
-    if written is None or (datetime.now(UTC) - written).total_seconds() > _BRANCH_FRESH_S:
-        # Only a reply from just now: an old chat opened for the first time
-        # since moves existed never gets an offer under a months-old reply.
-        await asyncio.to_thread(chat_branch.note_checked, session_id, reply_id)
-        return BranchOfferResponse()
-    key = (session_id, reply_id)
-    now = time.monotonic()
-    hit = _branch_cache.get(key)
-    if hit is not None and (now - hit[0]) < _BRANCH_TTL_S:
-        return BranchOfferResponse(offer=BranchOffer(**hit[1]) if hit[1] else None)
-
-    offered = await asyncio.to_thread(chat_branch.branch_topics, session_id)
-    prompt = (
-        f"EARLIER:\n{_branch_lines(earlier[-_BRANCH_MAX_EARLIER:])}\n\n"
-        f"LATEST:\n{_branch_lines(messages[start:])}\n\n"
-        f"ALREADY OFFERED: {', '.join(offered) if offered else 'none'}"
-    )
-    data = await chat_route._fast_json_call(_BRANCH_OFFER_SYSTEM, prompt, 120, "branch_offer")
-    if data is None:
-        # Not cached: a blip shouldn't hide the offer on this reply.
-        return BranchOfferResponse()
-    offer: dict[str, Any] | None = None
-    topic = " ".join(str(data.get("topic") or "").split())[:40]
-    from_topic = " ".join(str(data.get("from_topic") or "").split())[:40]
-    if (
-        data.get("new_topic") is True
-        and topic
-        and from_topic
-        and topic.lower() not in offered
-        and topic.lower() != from_topic.lower()
-    ):
-        offer = {"reply_id": reply_id, "topic": topic, "from_topic": from_topic}
-        if not await asyncio.to_thread(chat_branch.note_offer, session_id, offer):
-            offer = None  # answered meanwhile (another tab asked too)
-    else:
-        await asyncio.to_thread(chat_branch.note_checked, session_id, reply_id)
-    if len(_branch_cache) >= 512:
-        _branch_cache.clear()
-    _branch_cache[key] = (now, offer)
-    return BranchOfferResponse(offer=BranchOffer(**offer) if offer else None)
-
-
-@router.post("/sessions/{session_id:session}/branch-offer/keep", status_code=status.HTTP_204_NO_CONTENT)
-def keep_branch_offer(session_id: str, request: Request) -> Response:
-    """Keep here: the offer goes away, and its topic isn't offered again in
-    this chat."""
-    _require_owner(request, session_id)
-    chat_branch.close_offer(session_id)
-    _drop_offer_cache(session_id)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-def _drop_offer_cache(session_id: str) -> None:
-    """Forget the chat's cached offers, once it was answered (kept, moved,
-    or a move taken back), so a closed offer never comes back from it."""
-    for key in [k for k in _branch_cache if k[0] == session_id]:
-        _branch_cache.pop(key, None)
 
 
 def _carry_turn_marks(from_id: str, to_id: str | None) -> None:
@@ -1201,9 +1085,7 @@ class MoveResponse(BaseModel):
     message_count: int
 
 
-def _fallback_title(messages: list[dict[str, Any]], topic: str | None) -> str:
-    if topic:
-        return topic[:1].upper() + topic[1:]
+def _fallback_title(messages: list[dict[str, Any]]) -> str:
     first = next((m for m in messages if m.get("role") == "user"), None)
     words = " ".join(str((first or {}).get("content") or "").split()).split(" ")
     title = " ".join(words[:6]).strip(" ?.!,")
@@ -1238,20 +1120,13 @@ async def move_to_new_chat(session_id: str, body: MoveRequest, request: Request)
     if chat_route.turn_running(session_id):
         # Checked again under the lock; this only spares the model call.
         raise HTTPException(status_code=409, detail="The Executive is still answering in this chat.")
-    offer = (
-        await asyncio.to_thread(chat_branch.saved_offer, session_id, int(messages[-1].get("id") or 0))
-        if messages
-        else None
-    )
     prompt = (
         f"EARLIER:\n{_branch_lines(earlier[-_BRANCH_MAX_EARLIER:])}\n\n"
         f"MOVED:\n{_branch_lines(moving[:_BRANCH_MAX_EARLIER])}"
     )
     data = await chat_route._fast_json_call(_BRANCH_MOVE_SYSTEM, prompt, 300, "branch_move") or {}
     title = " ".join(str(data.get("title") or "").split()).strip(" .\"'")[:80]
-    # The offer's topic names only a move from the reply it was made under.
-    topic = offer.get("topic") if offer and offer.get("reply_id") == body.from_reply_id else None
-    title = title or _fallback_title(moving, topic)
+    title = title or _fallback_title(moving)
     lines = data.get("background")
     background = [
         " ".join(str(line).split())[:200]
@@ -1281,9 +1156,7 @@ async def move_to_new_chat(session_id: str, body: MoveRequest, request: Request)
             forget_session(session_id)
             forget_session(new_id)
             _carry_turn_marks(session_id, new_id)
-            _drop_offer_cache(session_id)
             try:
-                await asyncio.to_thread(chat_branch.close_offer, session_id)
                 # A file sent or made earlier is still "the PDF I sent" there.
                 from openexecutive.orchestrator import conversation_files
 
@@ -1355,7 +1228,6 @@ async def undo_move_route(move_id: int, request: Request) -> UndoMoveResponse:
                 # The rest of what a delete clears (files, reviews, repeat
                 # asks kept for the new chat); its rows are already gone.
                 await asyncio.to_thread(delete_session, to_id)
-                _drop_offer_cache(back)
         finally:
             _release_session_turn(from_id, back_lock)
     finally:
