@@ -175,6 +175,36 @@ def test_a_company_takes_the_spelling_most_people_use(roster: SimpleNamespace) -
     assert ("thing", str(_company("Acme")), "names") in _links(links.KIND_FACT, fact.id)
 
 
+def test_a_description_in_brackets_after_a_name_is_left_out(roster: SimpleNamespace) -> None:
+    note = _note(roster.principal, "Samuel is home at 6.", "home at 6", "Samuel (Olivia's brother)", kind="heard",
+                 source=h.SOURCE_ERRAND_REPLY, trust="medium")
+    links.rebuild()
+    assert (links.KIND_PERSON, str(roster.sam), links.REL_WITH) in _links(links.KIND_NOTE, note)
+
+
+def test_an_address_in_brackets_still_says_who(roster: SimpleNamespace) -> None:
+    other = _note(roster.principal, "Dana said yes.", "yes", "Dana (dana.k@other.example)", kind="heard",
+                  source=h.SOURCE_ERRAND_REPLY, trust="medium")
+    known = _note(roster.principal, "D said no.", "no", "D [dana@northwind.example]", kind="heard",
+                  source=h.SOURCE_ERRAND_REPLY, trust="medium")
+    links.rebuild()
+    assert _links(links.KIND_NOTE, other) == set()
+    assert (links.KIND_PERSON, str(roster.dana), links.REL_WITH) in _links(links.KIND_NOTE, known)
+
+
+def test_a_name_that_is_all_in_brackets_keeps_its_words(roster: SimpleNamespace) -> None:
+    names = links.names()
+    assert names.people_with("(Dana Lee)") == {roster.dana}
+    assert names.people_with("[Dana Lee], Samuel (Olivia's brother, at home)") == {roster.dana, roster.sam}
+    assert names.people_with("Dana Lee, Samuel :)") == {roster.dana, roster.sam}
+
+
+def test_a_name_on_people_with_brackets_in_it_still_links(roster: SimpleNamespace) -> None:
+    bob = people_store.upsert_person(full_name="Robert (Bob) Smith", email="bob@else.example", kind="contact")
+    links.rebuild()
+    assert links.names().people_with("Robert (Bob) Smith, Samuel (Olivia's brother)") == {bob, roster.sam}
+
+
 def test_a_name_two_people_share_links_nobody(roster: SimpleNamespace) -> None:
     park = people_store.upsert_person(full_name="Dana Park", email="dana.p@else.example", kind="contact")
     note = _note(roster.principal, "Dana said yes.", "yes", "Dana", kind="heard",
@@ -473,7 +503,9 @@ def test_a_company_lists_who_works_there_and_what_names_it_or_them(roster: Simpl
 def test_a_name_that_fits_several_asks_which(roster: SimpleNamespace) -> None:
     people_store.upsert_person(full_name="Dana Park", email="dana.p@else.example", kind="contact")
     out = _look_up(_web(roster.principal), "Dana")
-    assert "Dana Lee; Dana Park" in out["result"] and "which one" in out["guidance"]
+    # Each with where they work or what they do, so two namesakes can be told apart.
+    assert "Dana Lee (a contact): Head of Buying, Northwind; Dana Park (a contact)" in out["result"]
+    assert "which one" in out["guidance"]
 
 
 def test_a_whole_name_wins_over_one_that_merely_starts_the_same(roster: SimpleNamespace) -> None:

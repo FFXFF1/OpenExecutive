@@ -225,7 +225,11 @@ def _gather(session: Any, reader: int, name: str) -> dict[str, Any] | None:
     if not people and not things:
         return None
     if len(people) + len(things) > 1:
-        options = [_clean(visible[p].full_name, 80) for p in people[:8]]
+        # With where they work or what they do, so two people who share a
+        # name can be told apart.
+        options = [
+            _person_line(visible[p], names.thing_name(works_at[p]) if p in works_at else "") for p in people[:8]
+        ]
         options += [_clean(names.thing_name(t), 80) for t in things[:8]]
         return {"options": options}
 
