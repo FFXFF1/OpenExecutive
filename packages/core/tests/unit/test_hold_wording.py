@@ -23,7 +23,9 @@ from openexecutive.prompts.executive_persona import DELEGATION_ADDENDUM
 )
 def test_each_hold_asks_for_a_yes_not_i_cant(text: str) -> None:
     assert "never as \"I can't\"" in text
-    assert "safety rules" in text
+    assert "safety rules" not in text
+    assert "never send them to a new chat" in text.lower()
+    assert 'just say "go"' in text
     assert "never say it is done" in text.lower()
 
 

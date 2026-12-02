@@ -785,6 +785,52 @@ def _suffix(name: str) -> str:
     return PurePath(name).suffix.lower()
 
 
+# Pictures the web chat reads when someone drops them in
+# (``ACCEPTED_FILE_TYPES`` in the UI's lib/file-attachments.ts).
+CHAT_PICTURE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
+# The largest picture the model can look at: 5 MB once base64-encoded, the
+# model API's own image limit, so 3.75 MB of file. A chat takes bigger
+# files (20 MB) but can't show the model a picture past this.
+MODEL_IMAGE_MAX_BYTES = 5 * 1024 * 1024 * 3 // 4
+
+
+def unreadable_attachment_detail(name: str, suffix: str, size: int = 0) -> str:
+    """What the model is told about an attachment in their mailbox it can't
+    read, with the way that does work: the same file dropped into a chat.
+    A fact, not an instruction: the turn's own prompt decides what the
+    person is told (an inbox card's work keeps everything on the card)."""
+    from openexecutive.integrations.email_attachments import MAX_IMAGE_BYTES
+
+    # The same file has to work wherever they send it: a chat takes up to
+    # the model's limit, an emailed picture up to the email limit.
+    if suffix in CHAT_PICTURE_SUFFIXES and size > min(MODEL_IMAGE_MAX_BYTES, MAX_IMAGE_BYTES):
+        # Too big for the model to look at, from a chat or by email alike:
+        # a screenshot of it would work, the same file wouldn't.
+        return (
+            f"{name} is a picture too big to look at here, and too big to send to you by every route. A "
+            "screenshot of it, or a smaller copy, sent to you in a chat or attached where they are talking "
+            "with you, can be."
+        )
+    if suffix in CHAT_PICTURE_SUFFIXES:
+        return (
+            f"{name} is a picture, and pictures in their mailbox can't be opened here. The same file "
+            "sent to you in a chat, or attached where they are talking with you, can be."
+        )
+    return (
+        f"Can't read {name} here: only PDF, Word, Excel, CSV and text files open. Saved as a PDF, or as "
+        "a screenshot, it can be read when sent to you in a chat or attached where they are talking with you."
+    )
+
+
+def too_large_attachment_detail(name: str) -> str:
+    """What the model is told about an attachment over the size it reads."""
+    mb = MAX_ATTACHMENT_BYTES // (1024 * 1024)
+    return (
+        f"{name} is over {mb} MB, too big to read here or in a chat. A smaller file (under {mb} MB) "
+        "with the part needed can be read when sent to you in a chat or attached where they are talking with you."
+    )
+
+
 async def handle_read_my_email_attachment(tool_input: dict[str, Any]) -> str:
     from openexecutive.delegation.ghostwriter import one_line
     from openexecutive.integrations.attachments import _extract_text, format_attached_text
@@ -802,15 +848,12 @@ async def handle_read_my_email_attachment(tool_input: dict[str, Any]) -> str:
         name = one_line(meta.name, 120) or f"attachment {index}"
         suffix = _suffix(meta.name)
         if suffix not in READABLE_SUFFIXES:
-            return json.dumps({
-                "status": "unsupported",
-                "detail": f"Can't read {name}: only PDF, Word, Excel, CSV and text files.",
-            })
+            return json.dumps({"status": "unsupported", "detail": unreadable_attachment_detail(name, suffix, int(meta.size or 0))})
         if meta.size > MAX_ATTACHMENT_BYTES:
-            return json.dumps({"status": "too_large", "detail": f"{name} is over {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB."})
+            return json.dumps({"status": "too_large", "detail": too_large_attachment_detail(name)})
         meta, data = await writer.mailbox.attachment_bytes(message_id, index)
         if len(data) > MAX_ATTACHMENT_BYTES:
-            return json.dumps({"status": "too_large", "detail": f"{name} is over {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB."})
+            return json.dumps({"status": "too_large", "detail": too_large_attachment_detail(name)})
         # Text only: unlike a file someone sends the Executive, nothing from
         # their private mail is added to the company's knowledge.
         text, note, converted = await _extract_text(data, f"attachment{suffix}", inbound=True)

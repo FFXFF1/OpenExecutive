@@ -1638,9 +1638,11 @@ def outside_withholds(tool_name: str, tool_input: Any, *, pending: Any = ()) -> 
 # reason, never "I can't". It promises nothing before their next message.
 ASK_AGAIN_TONE = (
     "Word it as a yes, never as \"I can't\" or \"I'm not able to\": say you're "
-    "happy to do it, that your safety rules need them to ask once more first, "
-    "with the reason in a few plain words, and that they can just say \"go\" in "
-    "their next message. Never say it is done or will happen before then. "
+    "happy to do it, that it needs one more word from them first, with the "
+    "reason in a few plain words, and that they can just say \"go\" in their "
+    "next message, right here. Never send them to a new chat, another app or "
+    "another way of asking, and never name a rule or a limit that isn't the "
+    "reason given here. Never say it is done or will happen before then. "
 )
 
 
