@@ -32,6 +32,20 @@ def test_addendum_uses_code_default_when_no_override(isolated_db: Path) -> None:
     assert "Chief Strategy Officer" in addendum
 
 
+def test_addendum_never_lets_a_specialist_guess_the_company_tools(isolated_db: Path) -> None:
+    """A four-person company with no vendors in its profile got First week
+    findings about a Microsoft 365 outage and a Stripe incident, "inferred
+    from the likely stack". The contract grounds a vendor finding only in a
+    vendor the context names, and keeps the source's own scope."""
+    shared = rp.shared_research_addendum()
+    assert "implied by the stack" not in shared
+    assert "Never guess what the company uses" in shared
+    assert "Describe the development exactly as the source does" in shared
+    coo = rp.default_research_focus("coo")
+    assert "dependencies in the stack" not in coo
+    assert "No named vendor, no vendor finding" in coo
+
+
 def test_addendum_uses_override_focus_when_set(isolated_db: Path) -> None:
     ov_mod.set_override(
         "cso",
