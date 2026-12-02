@@ -191,6 +191,9 @@ class CardView(BaseModel):
     tags: list[CardChip] = Field(default_factory=list)
     document: bool = False
     reviewed: str = ""
+    # A card that is only to know is read once its reader opens it: the page
+    # says so (POST /alerts/{id}/seen) and it moves to Tidied up, with Undo.
+    clears_on_open: bool = False
     buttons: list[CardButton] = Field(default_factory=list)
     # A held step's card opens with these, on every app
     # (``orchestrator.card_details.top``): waiting_on, started, why, waits,
@@ -536,6 +539,11 @@ def card_view(
     else:
         primary = rerun or nudge or workflow
 
+    # Got it is all there is to do with it, so reading it is the same: never
+    # a card that still offers a step (a nudge, a run, a link to open).
+    only_to_know = got_it and primary is dismiss and not any(
+        (rerun, open_run, nudge, workflow, edit_approve, open_in_app)
+    )
     buttons: list[CardButton] = []
     if primary is not None:
         buttons.append(primary.model_copy(update={"place": "primary"}))
@@ -613,6 +621,7 @@ def card_view(
         tags=[CardChip(label=t, tone="neutral") for t in tags if t != ARTIFACT_TAG and ":" not in t],
         document=artifact,
         reviewed=reviewed,
+        clears_on_open=only_to_know,
         buttons=buttons,
     )
 

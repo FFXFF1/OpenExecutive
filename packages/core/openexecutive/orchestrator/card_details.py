@@ -36,6 +36,9 @@ _HIDDEN = frozenset({
     # How sure the model was, and whether the owner is invited: not what it does.
     "confidence", "include_principal",
 })
+# A browser step's own plumbing: where on the page it clicks, and its line
+# for what it is doing, which is the card's title.
+_BROWSER_PLUMBING = frozenset({"x", "y", "doing"})
 # An event's times, shown as one "When" in the company's time zone.
 _STARTS = ("start", "start_time")
 _ENDS = ("end", "end_time")
@@ -401,6 +404,18 @@ def plain(tool: str, tool_input: Any) -> list[dict[str, Any]]:
                 out.append({"field": "When", "value": shown_when})
                 seen.add("When")
             continue
+        if own and tool.startswith("browser_") and norm in _BROWSER_PLUMBING:
+            continue
+        if own and norm == "run_at":
+            # A follow-up's time as a person reads it, in the company's zone.
+            from openexecutive.orchestrator.take_the_lead import _when_words
+
+            at = _when_words(value)
+            if at:
+                if "When" not in seen:
+                    out.append({"field": "When", "value": at})
+                    seen.add("When")
+                continue
         if norm in _PEOPLE_IDS and value not in (None, "", [], {}):
             names = _names(value)
             if names is not None:
@@ -665,6 +680,37 @@ def _first_name(full: str) -> str:
     return (full or "").strip().split(" ")[0] if (full or "").strip() else ""
 
 
+def _readers_title(
+    payload: dict[str, Any], *, asker_id: object, approver_id: int | None, viewer_id: int | None,
+) -> str:
+    """A held step's title for the person who asked for it or whose OK it
+    waits for: who it goes to ("Email Dana Price"), where the card filed for
+    everyone says only what it does ("Send an email"). They read the whole
+    step under it anyway. "" for any other reader, and for a card that
+    keeps its own title."""
+    if viewer_id is None or viewer_id not in (asker_id, approver_id):
+        return ""
+    tool, tool_input = payload.get("tool"), payload.get("input")
+    if not isinstance(tool, str) or not tool or not isinstance(tool_input, dict):
+        return ""
+    from openexecutive.orchestrator import take_the_lead
+
+    mcp = bool(payload.get("mcp"))
+    if mcp and take_the_lead._file_tool(tool):
+        # A file's step is already named for its file (``served``).
+        return ""
+    # Only the title the card made from the call itself is reworded, never
+    # one something else gave it, and a card with no title keeps its line.
+    kept = payload.get("headline")
+    filed = take_the_lead.title(tool, tool_input, mcp=mcp, private=False)
+    if not isinstance(kept, str) or not kept.strip().lower().startswith(filed.lower()):
+        return ""
+    title = take_the_lead.title(tool, tool_input, mcp=mcp, private=True)
+    title = title[:1].upper() + title[1:]
+    more = len(held_steps(payload)) - 1
+    return f"{title} and {more} more like it" if more > 0 else title
+
+
 def top(payload: dict[str, Any], *, approver_id: int | None, viewer_id: int | None) -> dict[str, str]:
     """The lines every held step's card opens with, the same on every app
     (web, phone, chat apps):
@@ -727,7 +773,9 @@ def top(payload: dict[str, Any], *, approver_id: int | None, viewer_id: int | No
         waits += f" It's on {waiting_on}'s list."
     title = ""
     with contextlib.suppress(Exception):
-        title = str(served(payload).get("headline") or "")
+        title = _readers_title(
+            payload, asker_id=asker_id, approver_id=approver_id, viewer_id=viewer_id,
+        ) or str(served(payload).get("headline") or "")
     stack, says = stack_of(payload)
     return {
         "waiting_on": waiting_on, "started": started, "waits": waits, "title": title, "because": because,

@@ -14,6 +14,7 @@ import {
   type PersonBriefItem,
   type ProposalItem,
   cardCall,
+  markCardSeen,
 } from "@/lib/api";
 import { chatHref } from "@/lib/approvals";
 import { type SnoozeChoice, snoozeChoices } from "@/lib/snooze";
@@ -311,7 +312,12 @@ export default function ProposalCard({
       {hasDetails ? (
         <button
           type="button"
-          onClick={() => setExpanded((v) => !v)}
+          onClick={() => {
+            // Opening a card that is only to know reads it: it stays here
+            // for now and is in Tidied up, with Undo, on the next load.
+            if (!expanded && view?.clears_on_open) void markCardSeen(proposal.alert_id);
+            setExpanded((v) => !v);
+          }}
           aria-expanded={expanded}
           className="block w-full cursor-pointer rounded-lg text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
         >

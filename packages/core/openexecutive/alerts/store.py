@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import uuid
 from datetime import UTC, datetime
@@ -177,6 +178,43 @@ def _row_to_alert(row: sqlite3.Row) -> Alert:
     return Alert(**d)
 
 
+# An id the Executive works with ("person:12"), which is never a card's words.
+_PERSON_ID = re.compile(r"(\s*)\(\s*person:(\d+)\s*\)|\bperson:(\d+)\b")
+
+
+def _names_not_ids(text: str) -> str:
+    """Card words with no person ids in them: "Dana (person:12)" reads
+    "Dana", and an id with no name before it ("person:12", "with
+    (person:12)") reads as that person's name ("a teammate" when they can't
+    be found)."""
+    if not text or "person:" not in text:
+        return text
+
+    def named(person_id: str) -> str:
+        try:
+            from openexecutive.people.registry import get_person
+
+            person = get_person(int(person_id), include_contacts=True)
+            return (person.full_name if person is not None else "") or ""
+        except Exception:
+            return ""
+
+    def name(match: re.Match[str]) -> str:
+        if match.group(2) is None:
+            return named(match.group(3)) or "a teammate"
+        # In brackets after a name, the name already says who.
+        who = named(match.group(2))
+        before = text[: match.start()].split()
+        last = before[-1].strip(",.;:").lower() if before else ""
+        if who:
+            said = last and last in who.lower().split()
+        else:
+            said = bool(before) and before[-1][:1].isupper() and not text[: match.start()].rstrip().endswith((".", ":"))
+        return "" if said else f"{match.group(1)}{who or 'a teammate'}"
+
+    return _PERSON_ID.sub(name, text)
+
+
 def insert_alert(
     *,
     source: str,
@@ -204,6 +242,9 @@ def insert_alert(
     (``alerts.one_card.place``): it may join an open card on its topic, and a
     card that joined is closed and never sent (``dispatcher.dispatch_all``)."""
     tags = json.dumps(topic_tags or [])
+    # Only the words the card shows. Its plan (``suggested_action``) is what
+    # Approve carries out, and keeps the id that says exactly who.
+    headline, body, question = _names_not_ids(headline), _names_not_ids(body), _names_not_ids(question)
     # Made on a person's own turn: the card keeps whose ask it was, so it can
     # say why it's there (alerts.origin).
     from openexecutive.alerts.origin import from_turn
@@ -258,6 +299,11 @@ def insert_alert(
         from openexecutive.alerts import one_card
 
         one_card.place(alert_id, db_path=db_path)
+        # A card that asks something has its tap answers the first time it
+        # is opened, not the second (alerts.card_talk).
+        from openexecutive.alerts import card_talk
+
+        card_talk.fill_new(alert_id, db_path=db_path)
     return alert_id
 
 
@@ -665,10 +711,10 @@ def update_alert_content(
     params: list[object] = []
     if headline is not None:
         sets.append("headline = ?")
-        params.append(headline[:200])
+        params.append(_names_not_ids(headline)[:200])
     if body is not None:
         sets.append("body = ?")
-        params.append(body)
+        params.append(_names_not_ids(body))
     if severity is not None:
         sets.append("severity = ?")
         params.append(severity)

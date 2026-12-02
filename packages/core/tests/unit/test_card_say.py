@@ -83,7 +83,8 @@ class _Turns:
 
     async def __call__(self, request: Any, *, message: str, memory_text: str | None = None,
                        on_finished: Callable[[bool], None] | None = None, title: str | None = None,
-                       notes_text: str | None = None, notes_context: str = "") -> str:
+                       notes_text: str | None = None, notes_context: str = "",
+                       session_id: str | None = None) -> str:
         self.calls.append(message)
         return f"session-{len(self.calls)}"
 
@@ -1113,3 +1114,48 @@ def test_a_cards_line_names_people() -> None:
     assert "never as \"you\"" in card_talk.SYSTEM
     assert "only what the card says" in " ".join(card_talk.SYSTEM.split())
     assert "keep its \"you\"" in card_talk.SYSTEM
+
+
+async def test_a_card_that_asks_has_its_answers_as_it_is_made(db: Path, options_model: dict[str, Any]) -> None:
+    import asyncio
+
+    options_model["data"] = {"happened": "Marketing is waiting on a page.", "answers": ["Use the old page", "Wait"]}
+    aid = _card(db, "Which page should Marketing use?", needs="answer", question="Which page?")
+    await asyncio.gather(*card_talk._TASKS)
+    card = alert_store.get_alert(aid, db)
+    assert card is not None
+    talk = card_talk.read([card], db_path=db)[aid]
+    assert [o.label for o in talk.options] == ["Use the old page", "Wait"]
+    # A card that asks nothing is still written when someone first reads it.
+    before = options_model["calls"]
+    _card(db, "For you to know")
+    await asyncio.gather(*card_talk._TASKS)
+    assert options_model["calls"] == before
+
+
+def test_a_cards_words_never_carry_a_person_id(db: Path) -> None:
+    from openexecutive.people import store as people_store
+
+    dana = people_store.upsert_person(email="dana@example.com", full_name="Dana Park", db_path=db)
+    aid = _card(
+        db, f"Dana Park (person:{dana}) is blocked",
+        body=f"person:{dana} needs the launch date. person:9999 too.",
+        needs="answer", question=f"What date should person:{dana} use?",
+        suggested_action=f"Message person:{dana} the date",
+    )
+    card = alert_store.get_alert(aid, db)
+    assert card is not None
+    assert card.headline == "Dana Park is blocked"
+    assert card.body == "Dana Park needs the launch date. a teammate too."
+    assert card.question == "What date should Dana Park use?"
+    # The plan is what gets carried out: it keeps exactly who.
+    assert card.suggested_action == f"Message person:{dana} the date"
+    # An id in brackets with no name before it still says who.
+    bare = alert_store.get_alert(_card(db, f"Follow up with (person:{dana}) on the deck"), db)
+    first = alert_store.get_alert(_card(db, f"Dana (person:{dana}) and Lee (person:9999) are waiting"), db)
+    assert bare is not None and bare.headline == "Follow up with Dana Park on the deck"
+    assert first is not None and first.headline == "Dana and Lee are waiting"
+    # Words rewritten later are read the same way.
+    alert_store.update_alert_content(aid, headline=f"person:{dana} is waiting", body=f"Ask person:{dana}.", db_path=db)
+    again = alert_store.get_alert(aid, db)
+    assert again is not None and (again.headline, again.body) == ("Dana Park is waiting", "Ask Dana Park.")

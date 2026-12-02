@@ -2184,6 +2184,39 @@ _BROWSER_LABELS = {
 }
 
 
+# Opening an address in the person's browser.
+_BROWSER_OPENS = frozenset({"browser_navigate", "browser_open_tab"})
+
+
+def _own_line(tool_input: dict[str, Any]) -> str:
+    """What a step says it is doing, in its own few words (``doing``), when
+    its call carries them; "" otherwise."""
+    from openexecutive.orchestrator import turn_live
+
+    # The model's words: one line, no control or direction marks.
+    said = turn_live.plain_line(tool_input.get("doing"), 102).removesuffix("…")
+    return said if len(said) <= 100 else said[:99].rstrip() + "…"
+
+
+def _page_words(url: Any, *, path: bool = True) -> str:
+    """A web address as a person says it: its site, and with ``path`` the
+    start of the page ("vrbo.com/trips"). Never its query, which can carry
+    what only the page should see. "" when it isn't a web address."""
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(str(url or ""))
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return ""
+    site = parts.hostname.removeprefix("www.")
+    page = parts.path.rstrip("/") if path else ""
+    if page and len(page) > 40:
+        page = page[:39] + "…"
+    return f"{site}{page}"
+
+
 def summarize(tool: str, tool_input: dict[str, Any], *, mcp: bool = False, quote: bool = True) -> str:
     """One plain line saying what the action does; ``quote`` adds the start
     of what it says and, for a share, who it's shared with (the approval
@@ -2256,6 +2289,15 @@ def summarize(tool: str, tool_input: dict[str, Any], *, mcp: bool = False, quote
         from openexecutive.workflows import workflow_label
 
         label = f"Start {workflow_label(str(tool_input.get('workflow') or tool_input.get('workflow_id')))}"
+    elif tool in _BROWSER_OPENS:
+        # Opening a page says which ("Open vrbo.com/trips"); only the site on
+        # shared lists. Its own line for it, on the approver's card, comes
+        # after the page and in quotes: the page is the fact, the line is
+        # only what the step says of itself.
+        page = _page_words(tool_input.get("url"), path=quote)
+        label = f"Open {page or 'a page in your browser'}"
+        if quote and _own_line(tool_input):
+            label = f"{label}: “{_own_line(tool_input)}”"
     elif tool in _BROWSER_LABELS:
         # A step in the person's own browser names the site (browser.tools).
         from urllib.parse import urlsplit
@@ -2272,6 +2314,13 @@ def summarize(tool: str, tool_input: dict[str, Any], *, mcp: bool = False, quote
         if element:
             label = f"{label} ({element})"
         label = f"{label} on {host}" if host else f"{label} in your browser"
+        # The step's own line for what it is doing there ("Setting the
+        # dates") follows in quotes on the approver's card: what it acts on
+        # is the fact and comes first.
+        # Only beside what the page says it acts on: with no element named,
+        # its own line would be all the card says of the step.
+        if quote and element and _own_line(tool_input):
+            label = f"{label}: “{_own_line(tool_input)}”"
     snippet = ""
     for key in ("text", "message", "body", "description", "subject"):
         value = tool_input.get(key)

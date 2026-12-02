@@ -4070,6 +4070,17 @@ export async function getArtifact(id: string): Promise<ArtifactDetail> {
   return res.json();
 }
 
+/** The reader opened a card that is only to know (`view.clears_on_open`):
+ *  it is read, and the next load has it in Tidied up with Undo
+ *  (POST /alerts/{id}/seen). Best effort: the card still has Got it. */
+export async function markCardSeen(alertId: number): Promise<void> {
+  try {
+    await fetch(`${API_BASE}/alerts/${alertId}/seen`, { method: "POST" });
+  } catch {
+    // It stays until Got it; nothing for the reader to do.
+  }
+}
+
 /** The document's page was opened: its Needs you card leaves the board
  *  (POST /artifacts/{id}/opened). Best effort: the page shows either way. */
 export async function markArtifactOpened(id: string): Promise<void> {
@@ -6286,6 +6297,8 @@ export interface CardView {
   tags: CardChip[];
   document: boolean;
   reviewed: string;
+  /** Only to know: opening it reads it (`markCardSeen`). */
+  clears_on_open?: boolean;
   buttons: CardButton[];
   // A held step's card opens with these (orchestrator.card_details.top):
   // empty on every other card. Read with heldCardTop.

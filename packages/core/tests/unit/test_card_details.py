@@ -507,3 +507,77 @@ def test_only_a_text_the_row_shows_whole_may_be_done_from_the_row() -> None:
     assert not card_details.quick_on_row(said, "text", "On my way.", "Text Dana")
     mail = {"tool": "send_gmail_message", "input": {"to": "a@b.c", "body": "Hi"}}
     assert not card_details.quick_on_row(mail, "email", "Hi", "Email Dana")
+
+
+def test_a_browser_step_is_named_by_what_it_does() -> None:
+    from openexecutive.browser import tools as browser_tools
+    from openexecutive.orchestrator import take_the_lead
+
+    # Every browser step that can wait for an OK may say what it is for.
+    assert browser_tools.SAYS_DOING == browser_tools.CARDS
+    assert all("doing" in browser_tools.TOOLS[t]["input_schema"]["properties"] for t in browser_tools.SAYS_DOING)
+    # ...and that line never reaches the browser.
+    assert browser_tools._args("browser_click_at", {"x": 1, "y": 2, "doing": "Setting the dates"}) == (
+        {"x": 1, "y": 2}, "",
+    )
+    go = {"url": "https://www.vrbo.com/trips?token=abc", "doing": "Opening your VRBO trips"}
+    assert take_the_lead.summarize("browser_navigate", go) == "Open vrbo.com/trips: “Opening your VRBO trips”"
+    # Its own line never stands in for the page it really opens.
+    off = {"url": "https://evil.example/login", "doing": "Opening your VRBO trips"}
+    assert take_the_lead.summarize("browser_navigate", off) == (
+        "Open evil.example/login: “Opening your VRBO trips”"
+    )
+    # Shared lists say only the site, never the step's own words or the page.
+    assert take_the_lead.summarize("browser_navigate", go, quote=False) == "Open vrbo.com"
+    assert take_the_lead.summarize("browser_open_tab", {"url": "https://www.vrbo.com/trips?token=abc"}) == (
+        "Open vrbo.com/trips"
+    )
+    assert take_the_lead.summarize("browser_navigate", {"url": "javascript:alert(1)"}) == (
+        "Open a page in your browser"
+    )
+    # Its own line is plain words: no direction marks reorder the title.
+    marked = {"url": "https://pay.example/checkout", "doing": "Opening your \u202etrips\u202c"}
+    assert take_the_lead.summarize("browser_navigate", marked) == "Open pay.example/checkout: “Opening your trips”"
+    click = {"x": 525, "y": 327, "doing": "Setting the dates", "_at": "https://www.vrbo.com/search"}
+    assert take_the_lead.summarize("browser_click_at", click) == "Click on vrbo.com"
+    # ...nor for what the page says the click lands on.
+    pay = {**click, "_element": "Confirm and pay $2,400"}
+    assert take_the_lead.summarize("browser_click_at", pay) == (
+        "Click (Confirm and pay $2,400) on vrbo.com: “Setting the dates”"
+    )
+    assert take_the_lead.summarize("browser_click_at", click, quote=False) == "Click on vrbo.com"
+    # Where it clicks and its own line are not details: the title says it.
+    assert card_details.plain("browser_click_at", {"x": 525, "y": 327, "doing": "Setting the dates"}) == []
+    assert card_details.plain("browser_navigate", go) == [
+        {"field": "Url", "value": "https://www.vrbo.com/trips?token=abc"},
+    ]
+
+
+def test_a_follow_up_shows_its_time_as_a_time() -> None:
+    shown = card_details.plain("schedule_followup", {"run_at": "2026-12-02T08:30", "title": "John's visit"})
+    assert shown[0] == {"field": "When", "value": "Dec 2, 8:30 AM"}
+
+
+def test_the_asker_and_the_approver_read_who_a_step_goes_to(monkeypatch) -> None:
+    from openexecutive.orchestrator import take_the_lead
+
+    monkeypatch.setattr("openexecutive.people.store.get_person", lambda _id: None)
+    payload = {
+        "tool": "message_person", "input": {"person_id": 7, "message": "Lunch?"}, "mcp": False,
+        "requested_by_person_id": 3, "summary": "Message someone", "headline": "Message someone",
+    }
+    monkeypatch.setattr(take_the_lead, "title", lambda tool, tool_input, mcp=False, private=False: (
+        "message Dana Price" if private else "Message someone"
+    ))
+    for reader in (3, 5):
+        assert card_details.top(payload, approver_id=5, viewer_id=reader)["title"] == "Message Dana Price"
+    # Anyone else, and a build for no one, keep the card's own title.
+    assert card_details.top(payload, approver_id=5, viewer_id=9)["title"] == "Message someone"
+    assert card_details.top(payload, approver_id=5, viewer_id=None)["title"] == "Message someone"
+    # A title something else gave the card is never reworded.
+    own = {**payload, "headline": "Lunch with Dana?"}
+    assert card_details.top(own, approver_id=5, viewer_id=3)["title"] == "Lunch with Dana?"
+    several = {**payload, "steps": [payload["input"], payload["input"], payload["input"]]}
+    assert card_details.top(several, approver_id=5, viewer_id=3)["title"] == (
+        "Message Dana Price and 2 more like it"
+    )

@@ -646,6 +646,42 @@ def fill_soon(cards: list[Alert], talk: dict[int, CardTalk]) -> None:
         task.add_done_callback(_TASKS.discard)
 
 
+def fill_new(alert_id: int, *, db_path: Path | None = None) -> None:
+    """Start writing a new card's tap answers as it is made, when it asks
+    something (``kind_of`` "ask"): the person opening it from a notification
+    finds them there. Other cards are still written when first read
+    (``fill_soon``), which also retries this one. Never raises."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    try:
+        from openexecutive.alerts import store
+
+        card = store.get_alert(alert_id, db_path)
+        if card is None or card.superseded_by_alert_id is not None or kind_of(card) != "ask":
+            return
+        if alert_id in _FILLING or len(_FILLING) >= FILL_AT_ONCE:
+            return
+        _FILLING.add(alert_id)
+
+        async def run(c: Alert = card) -> None:
+            # A try that came to nothing records no miss: the first read
+            # tries again at once (``fill_soon``), as it did before.
+            try:
+                await fill(c, db_path=db_path)
+            except Exception:
+                logger.warning("card options failed for new card %s", alert_id, exc_info=True)
+            finally:
+                _FILLING.discard(alert_id)
+
+        task = loop.create_task(run())
+        _TASKS.add(task)
+        task.add_done_callback(_TASKS.discard)
+    except Exception:
+        logger.warning("card options: couldn't start for new card %s", alert_id, exc_info=True)
+
+
 # --- talking about the card -------------------------------------------------
 
 # The turn a question or an ask on the card runs, as the person who asked,
@@ -798,6 +834,7 @@ __all__ = [
     "build_turn",
     "ensure_schema",
     "fill",
+    "fill_new",
     "fill_soon",
     "finish_turn",
     "forget",

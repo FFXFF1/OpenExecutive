@@ -151,7 +151,7 @@ EVERYONE: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/alerts/{alert_id}/ack"), ("POST", "/alerts/{alert_id}/snooze"),
     ("POST", "/alerts/{alert_id}/approve"), ("POST", "/alerts/{alert_id}/answer"),
     ("POST", "/alerts/bulk-ack"), ("POST", "/alerts/{alert_id}/reopen"),
-    ("POST", "/alerts/{alert_id}/say"), ("POST", "/alerts/review"),
+    ("POST", "/alerts/{alert_id}/say"), ("POST", "/alerts/review"), ("POST", "/alerts/{alert_id}/seen"),
     ("POST", "/artifacts/{composite_id}/archive"), ("POST", "/artifacts/{composite_id}/restore"),
     ("POST", "/artifacts/{composite_id}/opened"),
     ("DELETE", "/artifacts/{composite_id}"), ("POST", "/artifacts/{composite_id}/share"),

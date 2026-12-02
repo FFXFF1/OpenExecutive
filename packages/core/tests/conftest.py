@@ -127,6 +127,22 @@ def _content_scan_unchecked(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_card_answers_model(monkeypatch: pytest.MonkeyPatch):
+    """A card that asks something has its tap answers written as it is made
+    (alerts.card_talk.fill_new): never by a real model call in a test that
+    only makes cards. The card tests give the call answers of their own."""
+    from openexecutive.alerts import card_talk
+
+    async def no_model(turn: str) -> dict:
+        raise RuntimeError("no card answers model in tests")
+
+    monkeypatch.setattr(card_talk, "_call_model", no_model)
+    # What one test's cards left behind never keeps another's from being filled.
+    monkeypatch.setattr(card_talk, "_MISSED", {})
+    monkeypatch.setattr(card_talk, "_FILLING", set())
+
+
+@pytest.fixture(autouse=True)
 def _no_sign_in_notice(monkeypatch: pytest.MonkeyPatch):
     """A mailbox status check in a test never records a break in the default
     database or sends a notice; tests/unit/test_sign_in_notice.py calls

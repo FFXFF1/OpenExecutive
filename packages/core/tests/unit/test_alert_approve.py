@@ -65,13 +65,14 @@ class _Turns:
 
     async def __call__(self, request: Any, *, message: str, memory_text: str | None = None,
                        on_finished: Callable[[bool], None] | None = None, title: str | None = None,
-                       notes_text: str | None = None, notes_context: str = "") -> str:
+                       notes_text: str | None = None, notes_context: str = "",
+                       session_id: str | None = None) -> str:
         if self.refuse is not None:
             raise self.refuse
         self.calls.append({"message": message, "memory_text": memory_text, "title": title, "notes_text": notes_text,
-                           "notes_context": notes_context})
+                           "notes_context": notes_context, "session_id": session_id})
         self.finish = on_finished
-        return f"session-{len(self.calls)}"
+        return session_id or f"session-{len(self.calls)}"
 
 
 @pytest.fixture()
@@ -479,3 +480,51 @@ def test_a_step_still_unwinds_when_the_outer_turn_is_cancelled_again() -> None:
         return step.done()
 
     assert asyncio.run(_run()) is True
+
+
+def test_a_card_from_a_chat_carries_on_in_that_chat_for_who_asked(
+    client: TestClient, db: Path, turns: _Turns, caller: dict, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openexecutive.alerts import origin
+
+    monkeypatch.setattr(origin, "from_turn", lambda: origin.Origin(session_id="chat-7", person_id=1, ask="Look into Acme"))
+    approved = _insert(db, "Look into Acme's earnings")
+    asked = _insert(db, "Which quarter?", needs="answer", question="Which quarter?")
+    theirs = _insert(db, "Look into Beta's earnings")
+    # The person who asked in that chat: the work carries on there.
+    assert client.post(f"/alerts/{approved}/approve", json={}).json()["session_id"] == "chat-7"
+    assert client.post(f"/alerts/{asked}/answer", json={"answer": "Q3"}).json()["session_id"] == "chat-7"
+    assert [c["session_id"] for c in turns.calls] == ["chat-7", "chat-7"]
+    # Anyone else answering it gets a new chat, never the asker's.
+    caller["person_id"] = 2
+    assert client.post(f"/alerts/{theirs}/approve", json={}).status_code == 202
+    assert turns.calls[-1]["session_id"] is None
+
+
+def test_opening_a_card_thats_only_to_know_reads_it(
+    client: TestClient, db: Path, caller: dict, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openexecutive.memory import episodic
+    from openexecutive.people import store as people_store
+
+    monkeypatch.setattr(people_store, "DB_PATH", db)
+    monkeypatch.setattr(episodic, "DB_PATH", db)
+    episodic.initialize_db(db)
+    people_store.initialize_db(db)
+    # Whoever may tap Got it on an unrouted card is who reads it.
+    monkeypatch.setattr(alerts_route, "_caller_clears_anything", lambda request: caller["principal"])
+    to_know = _insert(db, "Acme moved its launch", needs="fyi", suggested_action="")
+    to_do = _insert(db, "Look into Acme's earnings")
+    theirs = _insert(db, "Beta moved its launch", needs="fyi", suggested_action="", routed_to_person_id=2)
+    # A card with a step stays, and so does one that is for someone else.
+    assert client.post(f"/alerts/{to_do}/seen").json() == {"cleared": False}
+    assert client.post(f"/alerts/{theirs}/seen").json() == {"cleared": False}
+    assert client.post(f"/alerts/{to_know}/seen").json() == {"cleared": True}
+    assert alert_store.get_alert(to_know, db).status == "resolved"
+    # It is in Tidied up with why, and Undo puts it back.
+    tidied = client.get("/alerts/tidied").json()["items"]
+    assert [(t["alert_id"], t["reason"]) for t in tidied] == [(to_know, "You read it.")]
+    assert client.post(f"/alerts/{to_know}/reopen").json()["status"] == "unread"
+    # Their own read clears theirs.
+    caller.update(person_id=2, principal=False)
+    assert client.post(f"/alerts/{theirs}/seen").json() == {"cleared": True}

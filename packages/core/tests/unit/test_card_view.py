@@ -298,6 +298,9 @@ EXAMPLES: dict[str, dict[str, Any]] = {
     "stepless": {"suggested_action": ""},
     "routed": {"routed_to_person_id": 4, "assignee_name": "Sam Okafor"},
     "nudge": {"recommended_move": "nudge", "routed_to_person_id": 4, "assignee_name": "Sam Okafor"},
+    "to_know_nudge": {
+        "needs": "fyi", "recommended_move": "nudge", "routed_to_person_id": 4, "assignee_name": "Sam Okafor",
+    },
     "stale": {"review_verdict": "likely_stale"},
     "fyi": {"needs": "fyi"},
     "answer": {"needs": "answer", "question": "Which vendor?"},
@@ -408,3 +411,13 @@ def test_a_one_line_signal_keeps_its_title_as_its_body() -> None:
     card = item(headline="Dana Lee pushed to main", body="Dana Lee pushed to main")
     for_reader([card], ("Dana Lee", "Dana"))
     assert card.headline == card.body == "Dana Lee pushed to main"
+
+
+def test_only_a_card_with_nothing_to_do_clears_when_opened() -> None:
+    assert view(needs="fyi").clears_on_open
+    # One that still offers a step stays until that step or Got it.
+    nudge = view(needs="fyi", recommended_move="nudge", routed_to_person_id=4, assignee_name="Sam Okafor")
+    run = view(needs="fyi", recommended_move="suggest_workflow", suggested_workflow="vendor_review")
+    failed = view(needs="fyi", failed_run_id="run-1")
+    assert not (nudge.clears_on_open or run.clears_on_open or failed.clears_on_open)
+    assert not view().clears_on_open
