@@ -13158,9 +13158,20 @@ delegation:
     Its Take the lead row is "sending" while the text is on its way
     (take_the_lead.device_status, tied by delegation_text_sends.log_id) and
     becomes done/approved, failed or unsure when the browser settles it
-    (device_settled), so Done for you shows only texts that went, tagged
-    "Sent as you" (on_own_device). Why: Rufus (2026-11-27) saw handed-over
-    tries that never sent listed as "Done as OE".
+    (device_settled), so Done for you shows only texts that went, noted
+    "From your phone" (on_own_device). Why: Rufus (2026-11-27) saw handed-over
+    tries that never sent listed as done.
+    Done for you rows say what was done and for whom, as done
+    (briefing.done_words: "Texted JR", never "Send a text (after a yes)").
+    A yes is the row's note (DoneRow.approved, "You said yes first"), and
+    where a send went from is DoneRow.sent_from ("your mailbox", "your
+    phone", "<Executive>’s mailbox"); a row that sent nothing has no note.
+    An email asked for in chat and sent from the person's own mailbox is
+    listed from delegation_drafts.sent_at (drafts.sent_from_chat); the
+    table still keeps ids and times only, so the row says what the chat
+    said of it. Why: Rufus (2026-12-02) found "Send a text (after a yes)"
+    and the "Done as OE" tag unclear, and an email sent from his mailbox
+    in chat missing from the list.
   later_phases: |
     Each is its own change behind its own switch, off by default: more
     kinds under Handle it for me (meetings, handing to a teammate,

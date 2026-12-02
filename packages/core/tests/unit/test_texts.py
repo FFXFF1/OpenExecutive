@@ -1215,16 +1215,16 @@ def test_the_send_text_result_names_its_send(ids: dict[str, int], as_turn_for: A
     assert out["status"] == "on_its_way" and taken is not None and out["send_id"] == taken[0].id
 
 
-def test_a_text_shows_as_sent_as_you() -> None:
+def test_a_text_shows_as_from_your_phone() -> None:
     from openexecutive.api.routes import today
 
     def item(**kw: Any) -> Any:
         return today.ActivityItem(kind="took_the_lead", summary="Text Curt", actor="Executive", target=None,
                                   department=None, at=NOW.isoformat(), **kw)
 
-    assert today._as_tag(item(sent=True, own_device=True)) == "Sent as you"
-    assert today._as_tag(item(sent=True)).startswith("Sent as ")
-    assert today._as_tag(item(sent=True)) != "Sent as you"
+    assert today._sent_from(item(sent=True, own_device=True)) == "your phone"
+    assert today._sent_from(item(sent=True)) not in ("", "your phone")
+    assert today._sent_from(item()) == ""
     assert ttl.on_own_device("send_text") and not ttl.on_own_device("message_person")
 
 

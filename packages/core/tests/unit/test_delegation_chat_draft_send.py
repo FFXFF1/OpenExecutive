@@ -35,7 +35,7 @@ def local_login(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _chat_draft(owner: Any, *, reply: bool = False, to: list[str] | None = None,
-                source: str = drafts.SOURCE_CHAT) -> tuple[FakeInbox, int]:
+                source: str = drafts.SOURCE_CHAT, session_id: str | None = "chat-1") -> tuple[FakeInbox, int]:
     """A draft chat saved in the owner's mailbox, and its row."""
     mailbox = FakeInbox()
     if reply:
@@ -46,7 +46,7 @@ def _chat_draft(owner: Any, *, reply: bool = False, to: list[str] | None = None,
     )))
     row = drafts.record(
         owner.id, source=source, thread_id="t1" if reply else None,
-        draft_id=made.draft_id, message_id=made.message_id, now=NOW,
+        draft_id=made.draft_id, message_id=made.message_id, now=NOW, session_id=session_id,
     )
     return mailbox, row
 
@@ -69,6 +69,15 @@ def test_it_sends_the_draft_as_written_and_records_it(db: Path, owner: Any) -> N
     assert _send(owner, row, mailbox) == "sent-d1"
     assert mailbox.sent == ["d1"]
     assert drafts.sent_message_ids(owner.id) == {"sent-d1"}
+    # When it went is kept, for their own Done for you; nothing of who or what.
+    went = drafts.sent_from_chat(owner.id, NOW)
+    assert [(s.id, s.sent_at) for s in went] == [(row, (NOW + timedelta(minutes=10)).isoformat())]
+    assert went[0].written_at and went[0].written_at <= went[0].sent_at
+    assert drafts.sent_from_chat(owner.id + 1, NOW) == []
+    # One a workflow wrote for them to send was asked for in no chat.
+    other, plain = _chat_draft(owner, session_id=None)
+    _send(owner, plain, other)
+    assert [s.id for s in drafts.sent_from_chat(owner.id, NOW)] == [row]
     # Sent: it no longer waits in the briefs, and a second tap sends nothing.
     assert drafts.count_waiting(owner.id, NOW - timedelta(days=1)) == 0
     assert _refused(owner, row, mailbox).code == "already_sent"

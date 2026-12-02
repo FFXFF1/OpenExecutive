@@ -132,20 +132,57 @@ def count_since(
 
 
 def mark_sent(
-    person_id: int, draft_id: str, sent_message_id: str, *, db_path: Path | None = None
+    person_id: int, draft_id: str, sent_message_id: str, *, at: datetime | None = None, db_path: Path | None = None
 ) -> bool:
-    """Record the message a draft became when it was sent."""
+    """Record the message a draft became when it was sent, and when (``at``,
+    a draft chat wrote, sent on their yes: ``sent_from_chat``)."""
     conn = _connect(db_path)
     try:
         cur = conn.execute(
-            f"UPDATE {DRAFTS_TABLE} SET sent_message_id = ? "  # noqa: S608 — constant table name
+            f"UPDATE {DRAFTS_TABLE} SET sent_message_id = ?, sent_at = COALESCE(?, sent_at) "  # noqa: S608 — constant table name
             "WHERE person_id = ? AND draft_id = ?",
-            (sent_message_id, person_id, draft_id),
+            (sent_message_id, at.isoformat() if at is not None else None, person_id, draft_id),
         )
         conn.commit()
         return cur.rowcount > 0
     finally:
         conn.close()
+
+
+@dataclass(frozen=True)
+class SentFromChat:
+    """An email chat wrote that went from its person's own mailbox: when,
+    and the conversation it was asked for in. Who it went to and what it
+    said stay in their mailbox and that conversation."""
+
+    id: int
+    sent_at: str
+    session_id: str
+    # When chat wrote it: the answer that offered it is saved just after.
+    written_at: str = ""
+
+
+def sent_from_chat(person_id: int, since: datetime, *, limit: int = 50, db_path: Path | None = None) -> list[SentFromChat]:
+    """The emails chat wrote for ``person_id`` that went from their own
+    mailbox since ``since``, newest first: theirs alone. One switched to go
+    from the Executive is its step, not this."""
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            f"SELECT id, sent_at, session_id, created_at FROM {DRAFTS_TABLE} "  # noqa: S608 — constant table name
+            "WHERE person_id = ? AND source = ? AND from_executive = 0 "
+            "AND sent_message_id IS NOT NULL AND sent_at IS NOT NULL AND sent_at >= ? "
+            # One a workflow wrote for them to send has no conversation.
+            "AND COALESCE(session_id, '') != '' "
+            "ORDER BY sent_at DESC LIMIT ?",
+            (person_id, SOURCE_CHAT, since.isoformat(), limit),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [
+        SentFromChat(id=int(r[0]), sent_at=str(r[1]), session_id=str(r[2] or ""), written_at=str(r[3] or ""))
+        for r in rows
+    ]
 
 
 @dataclass(frozen=True)

@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
+from openexecutive.briefing import done_words
 from openexecutive.briefing.card_view import CardView, attach_views
 from openexecutive.briefing.value_summary import ValueSummary
 from openexecutive.clients.cockpit import ClientCockpitCard, format_practice_for_today
@@ -944,10 +945,13 @@ class DoneRow(BaseModel):
     alert_id: int | None = None
     approval_id: int | None = None
     artifact_id: str | None = None
-    # Whose name it went out in: "Sent as you", "Sent as <the Executive's
-    # name>", or "Done as …" when nothing was sent (``_as_tag``). "" when the
-    # title already says it (a card you approved) or it isn't done.
-    as_tag: str = ""
+    # Where what it sent went out from, read after "From": "your mailbox",
+    # "your phone", "<the Executive's name>’s mailbox" (``_sent_from``). ""
+    # when the row sent nothing.
+    sent_from: str = ""
+    # The reader said yes to it first (a held step they approved): a note on
+    # the row, never part of its title.
+    approved: bool = False
 
 
 class WatchingItem(BaseModel):
@@ -1117,11 +1121,21 @@ class ActivityItem(BaseModel):
     # what came of it (``_lead_line``). Never served, like the mail fields.
     lead_line: str = Field(default="", exclude=True)
     # It sent something to someone (an email, a message), for Done for
-    # you's "Sent as …" (``_as_tag``). Never served.
+    # you's "From …" note (``_sent_from``). Never served.
     sent: bool = Field(default=False, exclude=True)
     # It went from the person's own device (a text from their phone), so
-    # in their name: "Sent as you". Never served.
+    # Done for you says "From your phone". Never served.
     own_device: bool = Field(default=False, exclude=True)
+    # Done for you's own line for the row, when it can say more than
+    # ``summary`` to its one reader (a held step they approved: what the
+    # text said). Never served.
+    done_title: str = Field(default="", exclude=True)
+    # Whose phone a text went from when it isn't the reader's (they said yes
+    # to a step someone else asked for): "From Curt Hale’s phone". Never
+    # served.
+    device_of: str = Field(default="", exclude=True)
+    # What it sent was an email, when ``mail_to`` isn't kept for the row.
+    mailed: bool = Field(default=False, exclude=True)
     # The chat a step ran in and the card it went through, so Done for you
     # leaves out a step a take-on row already shows. Never served.
     session_id: str = Field(default="", exclude=True)
@@ -1841,19 +1855,34 @@ def _department_action_done(instance: Any, viewer: int | None) -> ActivityItem |
 
         payload = json.loads(instance.final_payload_json or instance.proposed_payload_json or "{}")
         tool_input = payload.get("input") if isinstance(payload.get("input"), dict) else {}
-        what = take_the_lead.title(
-            str(payload.get("tool") or ""), tool_input, mcp=bool(payload.get("mcp")), private=True,
+        tool = str(payload.get("tool") or "")
+        what = take_the_lead.title(tool, tool_input, mcp=bool(payload.get("mcp")), private=True)
+        # Theirs alone (they approved it), so Done for you says what it sent.
+        done_title = done_words.step(tool, tool_input, what, queued=take_the_lead.on_own_device(tool))
+        mailed = take_the_lead.is_mail_send(tool)
+        sent = mailed or take_the_lead.is_message_send(tool)
+        # A text goes from the phone of whoever asked for it, who is not
+        # always the one who said yes: "From your phone" only to them.
+        on_device = take_the_lead.on_own_device(tool)
+        own_device = on_device and take_the_lead.asker_of(tool, payload) == viewer
+        device_of = "" if own_device or not on_device else (
+            str(payload.get("requested_by") or "").strip() or done_words.SOMEONE_ELSE
         )
     except Exception:
         logger.warning("today: couldn't read approved step %s", instance.id, exc_info=True)
         return None
     return ActivityItem(
         kind="decision_resolved",
-        summary=f"{what} (after a yes)"[:240],
+        summary=f"{what} {done_words.AFTER_A_YES}"[:240],
         actor="Executive",
         target=None,
         department=instance.department or None,
         at=instance.resolved_at or instance.created_at,
+        done_title=done_title[:240],
+        sent=sent or on_device,
+        own_device=own_device,
+        device_of=device_of,
+        mailed=mailed,
     )
 
 
@@ -2057,8 +2086,9 @@ def _build_activity(
             continue  # its card quotes the message: the Take the lead rows below say what it did
         if instance.decision_class == DEPARTMENT_ACTION_CLASS:
             # It quotes a teammate's conversation, so only the one who
-            # approved it reads it here, by what it did ("Email Dana Price"),
-            # never what it said; the audit log keeps the rest.
+            # approved it reads it here. The feed says what it did ("Email
+            # Dana Price"), never what it said; their own Done for you adds
+            # what the card they approved showed (``done_title``).
             done = _department_action_done(instance, viewer)
             if done is not None:
                 items.append(done)
@@ -2134,7 +2164,7 @@ def _build_activity(
         summary = f"Emailed {team}" if team else "Sent an email" if mailed else row.summary
         items.append(ActivityItem(
             kind="took_the_lead",
-            summary=summary if row.status == "done" else f"{summary} (after a yes)",
+            summary=summary if row.status == "done" else f"{summary} {done_words.AFTER_A_YES}",
             actor="Executive",
             target=team or None,
             department=None,
@@ -2143,7 +2173,7 @@ def _build_activity(
             mail_to=row.mail_to,
             lead_line=_lead_line(row, jobs, answers),
             sent=mailed or take_the_lead.is_message_send(row.tool),
-            # "Sent as you" only for the person whose phone it went from.
+            # "From your phone" only for the person whose phone it went from.
             own_device=own_device and viewer is not None and row.asked_by == viewer,
             session_id=row.session_id,
             decision_id=row.decision_id,
@@ -3302,18 +3332,27 @@ def _done_for_you(request: Request, caller: int | None, now: datetime) -> list[D
         if key in seen:
             continue
         seen.add(key)
-        title = item.summary or item.kind
+        # What was done, as done ("Texted Dana Ruiz", not "Text Dana Ruiz
+        # (after a yes)"): that they said yes first is the row's note.
+        line, approved = done_words.split_yes(item.summary or item.kind)
+        # "You said yes first" only to the one who said it: the row of a
+        # step someone else approved reaches others too.
+        approved = approved and _said_yes(item, caller)
+        # Only a step's own line is an order to say as done. Any other row's
+        # words are its own (a reminder's "Call the bank" is what it told
+        # someone, not something it did).
+        title = item.done_title or (done_words.did(line) if item.kind in _STEP_KINDS else line)
         # The owner's Done for you says who an email went to and what; so
         # does a teammate's, for one that went to them (they got it too).
         if item.mail_to and (owner or {a.strip().lower() for a in mailed} & reader_emails):
-            who = _mail_names(item.mail_to)
-            title = f"Emailed {who}" + (" (after a yes)" if title.endswith("(after a yes)") else "")
+            title = f"Emailed {_mail_names(item.mail_to)}"
             if item.mail_subject:
                 title = f"{title}: {item.mail_subject}"
         rows.append(DoneRow(
             key=key, kind=item.kind, title=title[:240],
             detail=(item.lead_line if owner else "") or item.detail or "", at=item.at, artifact_id=item.artifact_id,
-            as_tag=_as_tag(item),
+            sent_from=_sent_from(item), approved=approved,
+            session_id=item.session_id if item.kind == "sent_as_you" and item.session_id else None,
         ))
     rows.sort(key=lambda r: _parse_aware(r.at) or datetime.min.replace(tzinfo=UTC), reverse=True)
     rows.sort(key=lambda r: 0 if r.status == "working" else 1)
@@ -3329,6 +3368,28 @@ def _done_for_you(request: Request, caller: int | None, now: datetime) -> list[D
     return rows
 
 
+def _said_yes(item: ActivityItem, caller: int | None) -> bool:
+    """Whether the reader is the one who approved ``item``'s step. A held
+    step's own row is only ever its approver's (``_department_action_done``);
+    a Take the lead row is checked against its card. Never raises."""
+    if item.kind == "decision_resolved":
+        return True
+    if not item.decision_id:
+        return False
+    try:
+        from openexecutive.memory import decision_ledger
+
+        card = decision_ledger.get_decision_instance(int(item.decision_id))
+        return card is not None and card.resolver_person_id == caller
+    except Exception:
+        logger.warning("today: couldn't read who approved a step", exc_info=True)
+        return False
+
+
+# The rows whose summary is a step's line (``take_the_lead.summarize``).
+_STEP_KINDS = frozenset({"took_the_lead", "decision_resolved"})
+
+
 def _executive_name() -> str:
     from openexecutive.config import get_settings
 
@@ -3338,15 +3399,51 @@ def _executive_name() -> str:
         return "Open Executive"
 
 
-def _as_tag(item: ActivityItem) -> str:
-    """Whose name a Done for you row went out in: "Sent as you" for what
-    Handle it for me sent from the reader's own mailbox; "Sent as <the
-    Executive>" for an email or message it sent; else "Done as <the
-    Executive>". A text went from the person's own phone: "Sent as you"."""
-    if item.kind == "sent_as_you" or item.own_device:
-        return "Sent as you"
-    verb = "Sent" if item.sent or item.mail_to else "Done"
-    return f"{verb} as {_executive_name()}"
+def _sent_from(item: ActivityItem) -> str:
+    """Where what a Done for you row sent went out from, read after "From":
+    "your mailbox" for what went as the reader (a reply Handle it for me
+    sent, an email chat wrote and they sent), "your phone" for a text from
+    their own phone, "<the Executive>’s mailbox" for an email it sent, its
+    name for a message. "" when the row sent nothing."""
+    return done_words.sent_from(
+        own_mailbox=item.kind == "sent_as_you",
+        own_device=item.own_device,
+        mailed=bool(item.mail_to) or item.mailed,
+        sent=item.sent,
+        executive=_executive_name(),
+        device_of=item.device_of,
+    )
+
+
+# The longest a chat turn runs, so the longest after a draft was written
+# that its own answer is saved.
+_DRAFTS_TURN = timedelta(minutes=5)
+
+
+def _chat_said_of_draft(session_id: str, written_at: str, sent_at: str) -> str:
+    """The first sentence of the answer that offered an email chat wrote
+    ("Here is the note to Dana Price about Friday."), for that email's row
+    in its sender's own Done for you once it went. That answer is the first
+    one saved after the draft was written (its turn ends then) and before
+    the send: a tap on Send says nothing in the chat, so anything saved
+    after it is about another ask. "" when there is none. Never raises."""
+    from openexecutive.memory.session_store import answers_with_times
+    from openexecutive.workflows.run_outcome import first_sentence
+
+    written, sent = _parse_aware(written_at), _parse_aware(sent_at)
+    if not session_id or written is None or sent is None:
+        return ""
+    try:
+        for saved_at, content in answers_with_times(session_id):
+            saved = _parse_aware(saved_at)
+            # Its own turn's answer: saved before that turn's time ran out.
+            # A turn that was stopped saved none, and a later one is about
+            # something else.
+            if saved is not None and written <= saved <= min(sent, written + _DRAFTS_TURN):
+                return first_sentence(content) or ""
+    except Exception:
+        logger.warning("today: couldn't read what a chat said of its draft", exc_info=True)
+    return ""
 
 
 def _chat_said(session_id: str | None) -> str:
@@ -3372,7 +3469,7 @@ def _lead_line(row: Any, jobs: dict[int, Any], answers: dict[tuple[int, str], st
     what made it look (or the standing job it was for) and what came of it.
     "When new mail came in · Riley Park answered at 9:40 AM", or "On
     Slack · …" for a channel the title doesn't name. Whose name it went out
-    in is the row's tag (``_as_tag``), not this line. Never raises."""
+    in is the row's note (``_sent_from``), not this line. Never raises."""
     from openexecutive.orchestrator import take_the_lead
 
     try:
@@ -4145,7 +4242,8 @@ def _contacts_kept_for_caller(request: Request) -> list[ActivityItem]:
 
 
 def _sent_as_caller(request: Request) -> list[ActivityItem]:
-    """What Handle it for me sent as the caller this week. Best effort."""
+    """What went out as the caller this week: what Handle it for me sent, and
+    the emails chat wrote that they sent from their own mailbox. Best effort."""
     from openexecutive.api.routes.chat import _resolve_caller_person_id
     from openexecutive.delegation import handle_it
 
@@ -4157,7 +4255,7 @@ def _sent_as_caller(request: Request) -> list[ActivityItem]:
     except Exception:
         logger.warning("activity: couldn't read what was sent as the caller", exc_info=True)
         return []
-    return [
+    items = [
         ActivityItem(
             kind="sent_as_you",
             summary=h.summary if h.source == "invite" and h.summary else (
@@ -4171,6 +4269,26 @@ def _sent_as_caller(request: Request) -> list[ActivityItem]:
         )
         for h in found
     ]
+    # An email they asked for in a chat and sent from their own mailbox.
+    # Who it went to and what it said are in their mailbox and that chat,
+    # never copied here: the row says what the chat itself said of it.
+    try:
+        from openexecutive.delegation import drafts
+
+        for sent in drafts.sent_from_chat(person_id, datetime.now(UTC) - timedelta(days=7)):
+            items.append(ActivityItem(
+                kind="sent_as_you",
+                summary="Sent the email you asked for in chat",
+                detail=_chat_said_of_draft(sent.session_id, sent.written_at, sent.sent_at) or None,
+                actor="you",
+                target=None,
+                department=None,
+                at=sent.sent_at,
+                session_id=sent.session_id,
+            ))
+    except Exception:
+        logger.warning("activity: couldn't read the emails chat sent as the caller", exc_info=True)
+    return items
 
 
 @router.get(

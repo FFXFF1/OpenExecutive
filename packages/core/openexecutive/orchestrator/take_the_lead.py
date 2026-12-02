@@ -3792,6 +3792,12 @@ def _asker(tool: str, payload: dict[str, Any]) -> int | None:
     return None
 
 
+def asker_of(tool: str, payload: dict[str, Any]) -> int | None:
+    """Who an approved step was for (``_asker``), for a reader outside this
+    module: Done for you says "From your phone" only to them."""
+    return _asker(tool, payload)
+
+
 async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
     """Do a held action someone approved: the exact call, outside the gate,
     as an unattended run. Returns the tool's result. ``own_card``: the

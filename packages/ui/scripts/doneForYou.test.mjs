@@ -26,9 +26,11 @@ test("Home checks again only while something is working", () => {
   assert.equal(anyWorking([]), false);
 });
 
-test("a row's tag says whose name it went out in", async () => {
-  const { asTagTone } = await import("../src/lib/doneForYou.ts");
-  assert.equal(asTagTone("Sent as you"), "you");
-  assert.equal(asTagTone("Sent as OE"), "executive");
-  assert.equal(asTagTone("Done as Open Executive"), "executive");
+test("a row's notes say where it went from and that you said yes", async () => {
+  const { doneNotes } = await import("../src/lib/doneForYou.ts");
+  assert.deepEqual(doneNotes({ sent_from: "your mailbox", approved: true }), ["From your mailbox", "You said yes first"]);
+  assert.deepEqual(doneNotes({ sent_from: "OE’s mailbox" }), ["From OE’s mailbox"]);
+  assert.deepEqual(doneNotes({ sent_from: "", approved: true }), ["You said yes first"]);
+  // A row that sent nothing and wasn't approved says nothing more.
+  assert.deepEqual(doneNotes({}), []);
 });

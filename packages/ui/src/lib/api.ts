@@ -6484,9 +6484,11 @@ export interface DoneRow {
   alert_id?: number | null;
   approval_id?: number | null;
   artifact_id?: string | null;
-  // Whose name it went out in: "Sent as you", "Sent as <Executive>", "Done
-  // as <Executive>". "" when the title says it.
-  as_tag?: string;
+  // Where what it sent went out from, read after "From": "your mailbox",
+  // "your phone", "<Executive>’s mailbox". "" when it sent nothing.
+  sent_from?: string;
+  // The reader said yes to it first.
+  approved?: boolean;
 }
 
 /** Home's Done for you on its own (GET /today/done), for the screens that

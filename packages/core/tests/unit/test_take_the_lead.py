@@ -1077,6 +1077,48 @@ def test_sent_as_you_rows_are_the_callers_own(owner: Any, monkeypatch: pytest.Mo
     assert today._sent_as_caller(object()) == []  # type: ignore[arg-type]
 
 
+def test_an_email_chat_sent_from_their_mailbox_is_in_their_own_rows(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An email asked for in a chat and sent from the person's own mailbox
+    is theirs in Done for you: the row says what the chat said of it, opens
+    that chat, and notes it went from their mailbox."""
+    from datetime import timedelta
+
+    from openexecutive.api.routes import chat, today
+    from openexecutive.delegation import drafts
+    from openexecutive.memory import session_store
+
+    wrote = NOW - timedelta(minutes=4)
+    sent = drafts.SentFromChat(id=3, sent_at=NOW.isoformat(), session_id="chat-1", written_at=wrote.isoformat())
+    monkeypatch.setattr(handle_it, "handled", lambda pid, **_: [])
+    monkeypatch.setattr(drafts, "sent_from_chat", lambda pid, since, **_: [sent] if pid == owner.id else [])
+    monkeypatch.setattr(session_store, "answers_with_times", lambda session_id, *a, **k: [
+        ((NOW - timedelta(hours=1)).isoformat(), "An earlier answer. More."),
+        ((wrote + timedelta(seconds=9)).isoformat(), "Here is the note to Dana Park about Friday. Tap Send when it reads right."),
+        # Asked after the tap on Send, inside minutes of it: another ask.
+        ((NOW + timedelta(minutes=3)).isoformat(), "Your Thursday is clear."),
+    ])
+    monkeypatch.setattr(chat, "_resolve_caller_person_id", lambda request: owner.id)
+    [row] = today._sent_as_caller(object())  # type: ignore[arg-type]
+    assert row.kind == "sent_as_you" and row.session_id == "chat-1"
+    assert row.summary == "Sent the email you asked for in chat"
+    assert row.detail == "Here is the note to Dana Park about Friday."
+    assert today._sent_from(row) == "your mailbox"
+    # Only answers before the draft or after the send: no second line. Nor
+    # one from a later turn before the send (the draft's own was stopped).
+    monkeypatch.setattr(drafts, "sent_from_chat", lambda pid, since, **_: [drafts.SentFromChat(
+        id=3, sent_at=NOW.isoformat(), session_id="chat-1", written_at=(NOW - timedelta(minutes=30)).isoformat(),
+    )] if pid == owner.id else [])
+    monkeypatch.setattr(session_store, "answers_with_times", lambda session_id, *a, **k: [
+        ((NOW - timedelta(hours=1)).isoformat(), "An earlier answer. More."),
+        ((NOW - timedelta(minutes=10)).isoformat(), "Your Thursday is clear."),
+        ((NOW + timedelta(minutes=3)).isoformat(), "Your Thursday is clear."),
+    ])
+    [later] = today._sent_as_caller(object())  # type: ignore[arg-type]
+    assert later.detail is None
+    monkeypatch.setattr(chat, "_resolve_caller_person_id", lambda request: owner.id + 99)
+    assert today._sent_as_caller(object()) == []  # type: ignore[arg-type]
+
+
 # ── waking on what comes in ───────────────────────────────────────────────────
 
 

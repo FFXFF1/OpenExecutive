@@ -857,7 +857,7 @@ async def _send_chat_draft(
         # It went: whatever happens to the bookkeeping, say so.
         try:
             if sent.id:
-                drafts.mark_sent(person.id, row.draft_id, sent.id)
+                drafts.mark_sent(person.id, row.draft_id, sent.id, at=now)
             _audit("delegation_chat_draft_sent", f"Sent an email chat wrote as person {person.id}, on their tap", {
                 "person_id": person.id, "draft_row": row.id, "thread_id": thread_id or None,
                 "sent_message_id": sent.id, "recipient_count": len(recipients),
