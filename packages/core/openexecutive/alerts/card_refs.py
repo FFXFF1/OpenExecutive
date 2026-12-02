@@ -124,7 +124,7 @@ def card_target(alert: object, reader_id: int | None = None) -> tuple[str, str]:
         source = getattr(alert, "source", None)
         tags = list(getattr(alert, "topic_tags", None) or [])
         if source == DECISION_ALERT_SOURCE:
-            chat = _held_in(tags)
+            chat = _asked_in(tags)
             return (CHAT, chat) if chat and _owns(reader_id, chat) else (CARD, "")
         if source == FAILED_RUN_SOURCE:
             run = failed_run_id(tags) or ""
@@ -134,7 +134,7 @@ def card_target(alert: object, reader_id: int | None = None) -> tuple[str, str]:
     return CARD, ""
 
 
-def _held_in(tags: list[str]) -> str:
+def _asked_in(tags: list[str]) -> str:
     """The web chat the held step a decision card carries was asked in, or ""."""
     from openexecutive.api.routes.today import _parse_decision_instance_id
     from openexecutive.memory.decision_ledger import get_decision_instance
