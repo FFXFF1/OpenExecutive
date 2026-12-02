@@ -80,11 +80,15 @@ def format_open_alerts_for_prompt(
     include_private: bool = False,
     viewer: object | None = None,
     routed_to: int | None = None,
+    quote_asks: bool = False,
 ) -> str:
     """Render current open (unread) alerts as a compact digest, or ``""`` when none.
 
     ``routed_to``: only the cards assigned to that person (a team member's
     own board, in their own direct messages).
+
+    ``quote_asks``: a card ``viewer`` asked for quotes their ask
+    (``alerts.origin.prompt_note``); off in a chat others read.
 
     A drafted artifact's card is listed only for its owner, ``viewer``
     (``alerts.models.visible_alert``).
@@ -119,6 +123,7 @@ def format_open_alerts_for_prompt(
     never blocked by an alerts-store hiccup.
     """
     from openexecutive.alerts.lifecycle import BOARD_LIMIT, list_live_alerts
+    from openexecutive.alerts.origin import prompt_note
     from openexecutive.briefing.ranking import score_and_categorize
 
     now = datetime.now(UTC)
@@ -192,6 +197,9 @@ def format_open_alerts_for_prompt(
         if alert.occurrence_count > 1:
             line += f" | seen x{alert.occurrence_count}"
         line += _card_ask(alert)
+        # Where it came from, so asked why a card is there the Executive
+        # says so instead of guessing (alerts.origin).
+        line += prompt_note(alert, getattr(viewer, "person_id", None), quote=quote_asks)
         lines.append(line)
 
     if not lines:
@@ -349,6 +357,7 @@ def render_and_trust(
             # A drafted artifact's card only on its owner's turn.
             viewer=viewer_for_person(getattr(session, "caller_person_id", None)),
             routed_to=None if verified else routed_to,
+            quote_asks=getattr(session, "shared_chat", False) is not True,
         )
     except Exception:
         logger.exception("briefing_context.render_and_trust_failed")

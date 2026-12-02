@@ -1816,6 +1816,15 @@ async def _run_chat_turn(
                 turn_id, session.session_id, message,
                 person_id=caller_person_id, sender_surface=line_surface,
             )
+            # A card this turn makes says it came from these words
+            # (``alerts.origin``): the person's own, never what a button or
+            # a card wrote for them ("" leaves the card no ask), nor a file's
+            # text an upload put in front of the model (``memory_text``).
+            session.turn_ask = (
+                session.notes_text if session.notes_text is not None
+                else memory_text if memory_text is not None
+                else message
+            )
             if live_turn:
                 chat_live.turn_started(
                     session.session_id,
@@ -2413,6 +2422,8 @@ async def _run_chat_turn(
             # included) is not one a restart cut off; once it is stopping,
             # ``ended`` keeps the record of one that wasn't settled.
             turns_in_flight.ended(turn_id, settled=settled or bool(persisted.get("settled")))
+            # Kept for this turn only: a card made later is no ask of theirs.
+            session.turn_ask = ""
             if inbox is not None:
                 inbox.close()
             _release_stop(client_turn_id, turn_id)

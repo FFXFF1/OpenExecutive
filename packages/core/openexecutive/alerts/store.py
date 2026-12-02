@@ -103,6 +103,13 @@ def initialize_db(db_path: Path | None = None) -> None:
             # Tidied up list reads these; Undo (``reopen_alert``) clears them.
             ("tidied_at", "TEXT"),
             ("tidied_reason", "TEXT NOT NULL DEFAULT ''"),
+            # The ask that made this card (alerts.origin): the person whose
+            # turn it was, their own words, and the web chat it came from
+            # ('' when they asked in another app). NULL person = no one's
+            # ask (a watch, the mail, a scheduled run).
+            ("origin_person_id", "INTEGER"),
+            ("origin_ask", "TEXT NOT NULL DEFAULT ''"),
+            ("origin_session_id", "TEXT NOT NULL DEFAULT ''"),
         ):
             if col not in existing:
                 try:
@@ -197,6 +204,11 @@ def insert_alert(
     (``alerts.one_card.place``): it may join an open card on its topic, and a
     card that joined is closed and never sent (``dispatcher.dispatch_all``)."""
     tags = json.dumps(topic_tags or [])
+    # Made on a person's own turn: the card keeps whose ask it was, so it can
+    # say why it's there (alerts.origin).
+    from openexecutive.alerts.origin import from_turn
+
+    origin = from_turn()
     # (source, external_id) names one upstream event, so a replay of it is
     # skipped. A card with no upstream id (one the Executive raised outside
     # a mail thread) is no replay of anything: it gets an id of its own, or
@@ -209,8 +221,9 @@ def insert_alert(
                 (external_id, source, severity, headline, body, suggested_action,
                  topic_tags, dedup_key, status, created_at, routed_to_person_id,
                  artifact_format, artifact_url, artifact_link_label, supersedes_id,
-                 owner_person_id, needs, question, choices, action_label)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 owner_person_id, needs, question, choices, action_label,
+                 origin_person_id, origin_ask, origin_session_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 external_id,
@@ -232,6 +245,9 @@ def insert_alert(
                 question,
                 json.dumps(choices or []),
                 clean_label(action_label) if suggested_action.strip() else "",
+                origin.person_id if origin is not None else None,
+                origin.ask if origin is not None else "",
+                origin.session_id if origin is not None else "",
             ),
         )
         if cursor.rowcount == 0:

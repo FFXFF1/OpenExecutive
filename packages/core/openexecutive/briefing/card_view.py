@@ -136,11 +136,23 @@ class CardReview(BaseModel):
     tone: Tone = "neutral"
 
 
+class CardWhy(BaseModel):
+    """Why the card is in front of its reader, from the ask that made it
+    (``alerts.origin``): "You asked for it in chat: “…”". ``session_id`` is
+    the reader's own chat it came from, which the card links back to; "" when
+    there's none to open (someone else's ask, or one made in another app)."""
+
+    text: str
+    session_id: str = ""
+
+
 class CardView(BaseModel):
     kind: Kind
     panel: Panel = ""
     # Who it's routed to, by full name, when it is.
     routed_to: str = ""
+    # Why the reader is getting it ("Why you"), when a person's ask made it.
+    why: CardWhy | None = None
     # The top row: what it needs from you, then As me or where it came from.
     need: str = ""
     as_me: bool = False
@@ -343,6 +355,23 @@ def _lifecycle(item: Any, now: datetime | None) -> tuple[CardReview | None, list
     return review, chips, reviewed
 
 
+def why_you(item: Any, viewer_id: int | None, asker_name: str = "") -> CardWhy | None:
+    """The card's "Why you" (``alerts.origin``), or None when no one's ask
+    made it. Only the asker gets their words and the link to their chat."""
+    from openexecutive.alerts.origin import why_text
+
+    asker = getattr(item, "origin_person_id", None)
+    session_id = getattr(item, "origin_session_id", "") or ""
+    text = why_text(
+        asker, getattr(item, "origin_ask", "") or "",
+        in_chat=bool(session_id), viewer_id=viewer_id, asker_name=asker_name,
+    )
+    if not text:
+        return None
+    own = viewer_id is not None and asker == viewer_id
+    return CardWhy(text=text, session_id=session_id if own else "")
+
+
 def _lines(talk: Any) -> list[CardLine]:
     """The reader's conversation on the card, as it shows."""
     return [
@@ -361,11 +390,13 @@ def card_view(
     talk: Any = None,
     now: datetime | None = None,
     viewer_id: int | None = None,
+    asker_name: str = "",
 ) -> CardView:
     """What one card (a ``ProposalItem``) shows.
 
     ``assignee_name`` is the full name of the person it's routed to, when it
-    is. ``talk`` is the card's line, options and the reader's
+    is; ``asker_name`` the full name of the person whose ask made it.
+    ``talk`` is the card's line, options and the reader's
     conversation on it (``alerts.card_talk.CardTalk``), when it has any.
     """
     tags = list(item.topic_tags or [])
@@ -392,6 +423,7 @@ def card_view(
         need = f"Waiting on {top['waiting_on']}" if top.get("waiting_on") else "Needs your OK"
         return CardView(
             kind="lead" if lead else "held", panel="lead" if lead else "held", need=need,
+            why=why_you(item, viewer_id, asker_name),
             source=top.get("started", ""), tell_me=True, turns=said, top=top,
         )
 
@@ -553,6 +585,7 @@ def card_view(
         kind=kind,
         panel="",
         routed_to=assignee_name if item.routed_to_person_id is not None else "",
+        why=why_you(item, viewer_id, asker_name),
         need=need,
         as_me=not source,
         source=source,
@@ -614,9 +647,11 @@ def attach_views(
     who reads them."""
     for item in items:
         routed = item.routed_to_person_id
+        asker = getattr(item, "origin_person_id", None)
         item.view = card_view(
             item,
             assignee_name=names.get(routed, "") if routed is not None else "",
+            asker_name=names.get(asker, "") if asker is not None else "",
             talk=(talk or {}).get(item.alert_id),
             now=now,
             viewer_id=viewer_id,

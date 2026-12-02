@@ -284,6 +284,12 @@ class ProposalItem(BaseModel):
     # Who else is waiting on this card: the teammate whose ask was held for
     # the reader's OK. Home puts these first. '' when nobody else waits.
     waiting_on: str = ""
+    # The ask that made this card (Alert.origin_*, alerts.origin). Only its
+    # ``view`` says it, to whom it may: the asker's words never go out raw,
+    # so another reader never gets them.
+    origin_person_id: int | None = Field(default=None, exclude=True)
+    origin_ask: str = Field(default="", exclude=True)
+    origin_session_id: str = Field(default="", exclude=True)
     # What the card shows, words and buttons (briefing.card_view): the web
     # draws it as it is and decides none of it itself.
     view: CardView | None = None
@@ -312,6 +318,9 @@ def proposal_item(
         source=alert.source or "",
         headline=alert.headline,
         body=_proposal_body(alert),
+        origin_person_id=alert.origin_person_id,
+        origin_ask=alert.origin_ask,
+        origin_session_id=alert.origin_session_id,
         routed_to_person_id=alert.routed_to_person_id,
         suggested_action=alert.suggested_action,
         action_label=alert.action_label,
@@ -543,7 +552,7 @@ def one_card(alert: Alert, viewer: Any = None) -> ProposalItem:
     item = proposal_item(alert)
     _mark_plan_changes([item], viewer)
     names: dict[int, str] = {}
-    for pid in {alert.routed_to_person_id, getattr(viewer, "person_id", None)}:
+    for pid in {alert.routed_to_person_id, alert.origin_person_id, getattr(viewer, "person_id", None)}:
         if pid is not None:
             person = people_store.get_person(pid)
             if person is not None:

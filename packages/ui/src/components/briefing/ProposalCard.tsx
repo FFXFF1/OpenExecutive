@@ -15,6 +15,7 @@ import {
   type ProposalItem,
   cardCall,
 } from "@/lib/api";
+import { chatHref } from "@/lib/approvals";
 import { type SnoozeChoice, snoozeChoices } from "@/lib/snooze";
 
 import CardTalk from "./CardTalk";
@@ -320,6 +321,8 @@ export default function ProposalCard({
         <div>{header}</div>
       )}
 
+      {view?.why && <WhyYou text={view.why.text} href={chatHref(view.why.session_id || null)} />}
+
       {view?.waiting_because && (
         <p className="mt-2 text-sm leading-snug text-fg-muted break-words">
           <span className="font-semibold text-fg">Waiting because:</span> {view.waiting_because}
@@ -475,6 +478,22 @@ export default function ProposalCard({
             </Button>
           )}
         </div>
+      )}
+    </div>
+  );
+}
+
+/** Why the reader is getting this card ("Why you"): the ask that made it,
+ *  with a link back to their own chat when there is one. */
+function WhyYou({ text, href }: { text: string; href: string | null }) {
+  return (
+    <div className="mt-3 rounded-xl border border-accent/35 bg-accent/10 px-3.5 py-2.5">
+      <div className="text-xs font-semibold text-accent">Why you</div>
+      <p className="mt-0.5 text-[15px] leading-snug text-fg break-words">{text}</p>
+      {href && (
+        <Link href={href} className="mt-1 inline-block text-sm text-accent hover:underline">
+          Open that chat →
+        </Link>
       )}
     </div>
   );

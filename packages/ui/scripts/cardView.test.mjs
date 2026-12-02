@@ -46,3 +46,11 @@ test("an email reply card reads like every other card", () => {
   assert.ok(src.includes("if (updated.send_now) {"), "a go on a reply card does nothing");
   assert.ok(!src.includes("Don't send"), "the reply card still says Don't send");
 });
+
+test("a card someone asked for says why, as the server words it", () => {
+  const src = readFileSync(CARD, "utf8");
+  const examples = JSON.parse(readFileSync(EXAMPLES, "utf8"));
+  assert.equal(examples.asked.view.why.text, "You asked for it in chat: “Make a demo video”");
+  assert.ok(src.includes("view?.why && <WhyYou text={view.why.text}"), "ProposalCard doesn't show Why you");
+  assert.ok(src.includes("chatHref(view.why.session_id || null)"), "Why you doesn't link back to the chat");
+});

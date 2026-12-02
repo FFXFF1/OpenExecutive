@@ -4070,6 +4070,16 @@ export async function getArtifact(id: string): Promise<ArtifactDetail> {
   return res.json();
 }
 
+/** The document's page was opened: its Needs you card leaves the board
+ *  (POST /artifacts/{id}/opened). Best effort: the page shows either way. */
+export async function markArtifactOpened(id: string): Promise<void> {
+  try {
+    await fetch(`${API_BASE}/artifacts/${encodeURIComponent(id)}/opened`, { method: "POST" });
+  } catch {
+    // The card stays until Skip; nothing for the reader to do.
+  }
+}
+
 export async function archiveArtifact(id: string): Promise<void> {
   const res = await fetch(
     `${API_BASE}/artifacts/${encodeURIComponent(id)}/archive`,
@@ -6235,7 +6245,16 @@ export interface CardFind {
   url: string;
 }
 
+// Why the reader is getting a card, from the ask that made it
+// (briefing.card_view.CardWhy): "You asked for it in chat: “…”".
+// `session_id` is the reader's own chat it came from ("" when none to open).
+export interface CardWhy {
+  text: string;
+  session_id: string;
+}
+
 export interface CardView {
+  why?: CardWhy | null;
   kind: "new_sender" | "lead" | "held" | "ask" | "rerun" | "document" | "signal" | "decision" | "proposal";
   panel: "" | "new_sender" | "lead" | "held";
   routed_to: string;

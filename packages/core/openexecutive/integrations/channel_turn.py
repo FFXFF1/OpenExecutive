@@ -156,6 +156,8 @@ async def run(turn: ChannelTurn) -> TurnResult:
         origin_channel_ref=turn.channel_ref,
     )
     session.caller_person_id = person_id
+    # A card this turn makes says it came from these words (``alerts.origin``).
+    session.turn_ask = turn.own_text or ""
     for name, value in turn.session_facts.items():
         setattr(session, name, value)
 
