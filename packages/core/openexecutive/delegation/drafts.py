@@ -160,27 +160,38 @@ class SentFromChat:
     session_id: str
     # When chat wrote it: the answer that offered it is saved just after.
     written_at: str = ""
+    # The message it became in their mailbox, to read it back from there.
+    sent_message_id: str = ""
 
 
 def sent_from_chat(person_id: int, since: datetime, *, limit: int = 50, db_path: Path | None = None) -> list[SentFromChat]:
     """The emails chat wrote for ``person_id`` that went from their own
     mailbox since ``since``, newest first: theirs alone. One switched to go
-    from the Executive is its step, not this."""
+    from the Executive is its step, not this.
+
+    One sent before ``sent_at`` was kept has none: the moment its send was
+    claimed (``gone_at``, set by ``claim_send`` just before it went) stands
+    in for it. ``sent_message_id`` is set only by a send that went, so a
+    draft that left their Drafts some other way is never counted."""
     conn = _connect(db_path)
     try:
         rows = conn.execute(
-            f"SELECT id, sent_at, session_id, created_at FROM {DRAFTS_TABLE} "  # noqa: S608 — constant table name
+            f"SELECT id, COALESCE(sent_at, gone_at) AS went, session_id, created_at, sent_message_id "  # noqa: S608 — constant table name
+            f"FROM {DRAFTS_TABLE} "
             "WHERE person_id = ? AND source = ? AND from_executive = 0 "
-            "AND sent_message_id IS NOT NULL AND sent_at IS NOT NULL AND sent_at >= ? "
+            "AND sent_message_id IS NOT NULL AND COALESCE(sent_at, gone_at) >= ? "
             # One a workflow wrote for them to send has no conversation.
             "AND COALESCE(session_id, '') != '' "
-            "ORDER BY sent_at DESC LIMIT ?",
+            "ORDER BY went DESC LIMIT ?",
             (person_id, SOURCE_CHAT, since.isoformat(), limit),
         ).fetchall()
     finally:
         conn.close()
     return [
-        SentFromChat(id=int(r[0]), sent_at=str(r[1]), session_id=str(r[2] or ""), written_at=str(r[3] or ""))
+        SentFromChat(
+            id=int(r[0]), sent_at=str(r[1]), session_id=str(r[2] or ""), written_at=str(r[3] or ""),
+            sent_message_id=str(r[4] or ""),
+        )
         for r in rows
     ]
 

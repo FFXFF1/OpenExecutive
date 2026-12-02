@@ -130,9 +130,11 @@ def _materialize_layer(layer: DependencyLayer, directory: Path) -> None:
         shutil.copy(REPO_ROOT / source, directory / Path(source).name)
 
 
-def _dry_run(layer: DependencyLayer, cwd: Path) -> subprocess.CompletedProcess[str]:
+def _dry_run(
+    layer: DependencyLayer, cwd: Path, extra_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     """Run the Dockerfile's sync as a dry run, with its environment redirected away from /usr/local."""
-    env = {**os.environ, **layer.env, "UV_PROJECT_ENVIRONMENT": str(cwd / "planned-env")}
+    env = {**os.environ, **layer.env, "UV_PROJECT_ENVIRONMENT": str(cwd / "planned-env"), **(extra_env or {})}
     # The dry run still downloads package metadata; on a slower connection
     # with a cold cache it took over two minutes.
     return subprocess.run(
@@ -227,7 +229,11 @@ def test_stale_lock_fails_the_sync(tmp_path: Path) -> None:
         "dependencies = [", 'dependencies = [\n    "stripe>=10.0.0",', 1
     )
     pyproject.write_text(stale, encoding="utf-8")
-    result = _dry_run(layer, tmp_path)
+    # A stale lock makes uv resolve again, and uv reads opencv-python's
+    # metadata by building its sdist (the lock overrides the package away).
+    # That build broke with scikit-build 1.0 (2026-12-02). Never building it
+    # leaves the resolution to the wheels: this test is about the lock check.
+    result = _dry_run(layer, tmp_path, {"UV_NO_BUILD_PACKAGE": "opencv-python"})
     assert result.returncode != 0, "sync accepted a lockfile that no longer matches pyproject.toml"
     assert "needs to be updated" in result.stderr, result.stderr
 
