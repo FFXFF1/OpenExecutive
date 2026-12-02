@@ -13143,7 +13143,13 @@ delegation:
     sender picked, so a teammate's number earns nothing). send_text is an
     acting tool: the one gate decides; its card records own_device_for
     (acting_for, to_words) so a tap carries it out as that person
-    (take_the_lead._asker). A held text is always on its phone owner's own
+    (take_the_lead._asker). A reply's card, only when it is its phone owner's own and holds
+    one reply, also keeps replying_to (text_tools.replying_to: the ids of
+    their texts since the person's last one, the latest three; never the
+    words). card_details.served reads the words as kept now
+    (text_tools.they_wrote) and shows them first as "They wrote", only to
+    that person (served's reader_id equal to acting_for; /decisions passes
+    the caller), so they go when the texts do (off, 30 days, tidy). A held text is always on its phone owner's own
     card, whatever held it (In training, Careful, a Waits rule, someone
     outside the team; a hold for the asker's role, NOT_OWNER or READ_ONLY,
     stays with the owner): take_the_lead.card_of and levels._approver both

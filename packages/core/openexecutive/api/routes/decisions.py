@@ -115,9 +115,20 @@ def _parse_payload(instance: DecisionInstance) -> dict[str, Any]:
 _HELD_CLASSES = frozenset({"department_action", "take_the_lead_action"})
 
 
-def _served_json(raw: str | None) -> str | None:
-    """A held step's stored payload (proposed or final) as served, or None
-    when it has no tool input to clean."""
+def _reader(request: Request) -> int | None:
+    """Who is reading, for what only one person is served (a text reply's
+    what they wrote); None when they aren't known. Never raises."""
+    try:
+        from openexecutive.api.routes.chat import _resolve_caller_person_id
+
+        return _resolve_caller_person_id(request)
+    except Exception:
+        return None
+
+
+def _served_json(raw: str | None, reader: int | None = None) -> str | None:
+    """A held step's stored payload (proposed or final) as served to
+    ``reader``, or None when it has no tool input to clean."""
     from openexecutive.orchestrator import card_details
 
     try:
@@ -126,27 +137,29 @@ def _served_json(raw: str | None) -> str | None:
         return None
     if not isinstance(payload, dict) or not isinstance(payload.get("input"), dict):
         return None
-    shown = card_details.served(payload)
+    shown = card_details.served(payload, reader_id=reader)
     said = payload.get(SAID_INPUT)
     if isinstance(said, dict) and said and not isinstance(payload.get("steps"), list):
         # The step with what was said on its card, for the cards whose
         # Approve sends it (``edits.input``). ``details`` stay the step as
         # filed: what a plain Approve, in chat or on a page, carries out.
-        said_details = card_details.served({**payload, "input": {**payload["input"], **said}})["details"]
+        said_details = card_details.served(
+            {**payload, "input": {**payload["input"], **said}}, reader_id=reader,
+        )["details"]
         shown = {**shown, "said_details": said_details}
     return json.dumps(shown, ensure_ascii=False)
 
 
-def _served(instance: DecisionInstance) -> DecisionInstance:
-    """A held step as a page reads it: plain details, and no file's bytes
-    (``orchestrator.card_details.served``), in what was proposed and in what
-    was carried out (``final_payload_json`` copies the input). Approve reads
-    the stored row."""
+def _served(instance: DecisionInstance, reader: int | None = None) -> DecisionInstance:
+    """A held step as ``reader`` reads it on a page: plain details, and no
+    file's bytes (``orchestrator.card_details.served``), in what was
+    proposed and in what was carried out (``final_payload_json`` copies the
+    input). Approve reads the stored row."""
     if instance.decision_class not in _HELD_CLASSES:
         return instance
     update: dict[str, Any] = {}
     for field in ("proposed_payload_json", "final_payload_json"):
-        shown = _served_json(getattr(instance, field, None))
+        shown = _served_json(getattr(instance, field, None), reader)
         if shown is not None:
             update[field] = shown
     return instance.model_copy(update=update) if update else instance
@@ -436,23 +449,24 @@ def get_decisions(
         if caller is None:
             return []
         instances = list_instances(decision_class, status=status, limit=500)
-        return [_served(i) for i in instances if i.approver_person_id == caller][:limit]
+        return [_served(i, caller) for i in instances if i.approver_person_id == caller][:limit]
     if _approver_is_principal(request):
         # Read past ``limit``: steps held from other people's own chats drop
         # out below, and a page of them must not hide the rest.
         kept = _own_chat_kept(list_instances(decision_class, status=status, limit=500), request)
-        return [_served(i) for i in kept[:limit]]
+        return [_served(i, _reader(request)) for i in kept[:limit]]
     spec = DECISION_CLASSES.get(decision_class)
     if spec is not None and spec.principal_only:
         return []
     instances = list_instances(decision_class, status=status, limit=500)
-    return [_served(i) for i in _own_chat_kept(instances, request) if not _is_private(i)][:limit]
+    reader = _reader(request)
+    return [_served(i, reader) for i in _own_chat_kept(instances, request) if not _is_private(i)][:limit]
 
 
 @router.get("/decisions/{instance_id}", response_model=DecisionInstance)
 def get_decision(instance_id: int, request: Request) -> DecisionInstance:
     instance = _visible_instance(instance_id, request)
-    served = _served(instance)
+    served = _served(instance, _reader(request))
     if instance.decision_class not in _HELD_CLASSES or not served.proposed_payload_json:
         return served
     # Whether this reader may change its step (Edit, Or tell me), so a page

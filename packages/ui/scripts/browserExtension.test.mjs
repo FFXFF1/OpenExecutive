@@ -587,6 +587,20 @@ function textsHelpers() {
   return box.OE_TEXTS;
 }
 
+test("texts: the server knows the same own-message prefixes as the script", () => {
+  // The script flags "You: …" in these languages; a reply's card stops at the
+  // same ones (delegation/texts.py `_YOU`), or the person's own text would
+  // show as the other side's.
+  const js = readFileSync(new URL("../../extension/texts.js", import.meta.url), "utf8");
+  const py = readFileSync(new URL("../../core/openexecutive/delegation/texts.py", import.meta.url), "utf8");
+  const inScript = js.match(/const YOU = \/\^\(([^)]+)\)/);
+  const block = py.match(/_YOU = re\.compile\(([\s\S]*?)re\.IGNORECASE/);
+  assert.ok(inScript && block);
+  const onServer = [...block[1].matchAll(/r"([^"]*)"/g)].map((m) => m[1]).join("").match(/\(([^)]+)\)/);
+  assert.ok(onServer);
+  assert.deepEqual(onServer[1].split("|").sort(), inScript[1].split("|").sort());
+});
+
 test("texts: the first look only counts unread texts from others, later looks count what changed", () => {
   const T = textsHelpers();
   const rows = [

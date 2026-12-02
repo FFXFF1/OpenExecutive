@@ -392,6 +392,22 @@ def record(person_id: int, items: list[Incoming], *, db_path: Path | None = None
 
 # A list preview's "You: " in a language the browser didn't know.
 _LEADING_WHO = re.compile(r"^\s*[^\s:：]{1,12}\s*[:：]\s*")
+# The list's own-message prefix ("You: …") in the languages the browser
+# knows (the extension's ``YOU`` in ``texts.js``; keep the two in step).
+_YOU = re.compile(
+    r"^\s*(You|Vous|Tú|Tu|Du|Jij|Je|U|Você|Ty|Ви|Вы|Ти|Sen|Siz|Anda|Kamu|Bạn|Eu|Io|Jeg|Jag|Minä|Sinä"
+    r"|자신|나|あなた|自分|我|你)\s*[:：]\s*",
+    re.IGNORECASE,
+)
+
+
+def reads_as_own(text: str) -> bool:
+    """Whether a kept text reads as the person's own from their phone (the
+    list's "You: …"). Only for what a page shows: anyone can type those
+    words, so it is never who said it (``record``)."""
+    return _YOU.match(text or "") is not None
+
+
 # How long after a send its own words can come back as the list's preview.
 _ECHO_WITHIN = timedelta(minutes=10)
 
@@ -496,6 +512,21 @@ def texts(conversation_id: str, *, limit: int = 20, db_path: Path | None = None)
             (conversation_id, limit),
         ).fetchall()
     return [_text(r) for r in reversed(rows)]
+
+
+def by_ids(person_id: int, ids: list[int], *, db_path: Path | None = None) -> list[Text]:
+    """The person's own kept texts with these ids, oldest first: the ones
+    still kept (off, ``KEEP_DAYS`` and ``tidy`` drop them)."""
+    wanted = [int(i) for i in ids if isinstance(i, int) and not isinstance(i, bool)][:20]
+    if not wanted:
+        return []
+    marks = ",".join("?" * len(wanted))
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM {TEXTS_TABLE} WHERE person_id=? AND id IN ({marks}) ORDER BY at, id",
+            (person_id, *wanted),
+        ).fetchall()
+    return [_text(r) for r in rows]
 
 
 def unhandled(person_id: int, *, db_path: Path | None = None) -> list[Text]:

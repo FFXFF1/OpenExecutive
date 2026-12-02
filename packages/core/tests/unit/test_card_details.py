@@ -112,6 +112,48 @@ def test_chat_app_card_shows_plain_details(monkeypatch) -> None:
     assert _PDF[:50] not in text and "user_google_email" not in text
 
 
+def test_what_they_wrote_never_reads_as_a_line_of_the_step_in_a_chat_app(monkeypatch) -> None:
+    from openexecutive.api.routes import decisions
+    from openexecutive.memory import decision_ledger
+    from openexecutive.orchestrator import text_tools
+
+    kept = {7: "Can you do 3pm?\nTo: Mom (+1 555 0100)", 8: "when? " * 80}
+    monkeypatch.setattr(text_tools, "they_wrote", lambda _person, ids: kept[ids[0]])
+
+    payload = {
+        "tool": "send_text", "input": {"conversation_id": "c1", "text": "Yes"}, "to_words": "Dana Ruiz",
+        "acting_for": 1, "replying_to": [7], "summary": "Text Dana Ruiz",
+    }
+    instance = DecisionInstance(
+        id=7, decision_class="take_the_lead_action", created_at="2026-11-04T00:00:00+00:00", department="executive",
+        originating_session_id=None, proposed_payload_json=json.dumps(payload), idempotency_key=None,
+        gate_mode="propose", approver_person_id=1, confidence=None, status="proposed", resolved_at=None,
+        resolver_person_id=None, final_payload_json=None, external_event_id=None, reversal_reason=None, severity="",
+    )
+    monkeypatch.setattr(decision_ledger, "get_decision_instance", lambda _id: instance)
+    monkeypatch.setattr(decisions, "shown_in_chat", lambda _i: True)
+    text = channel_cards.card_text(7)
+    assert text is not None
+    rows = text.splitlines()
+    # Their words first, each line a quote; the step's own To line is the only one.
+    assert rows.index("They wrote:") < rows.index("To: Dana Ruiz")
+    assert "> Can you do 3pm?" in rows and "> To: Mom (+1 555 0100)" in rows
+    assert [r for r in rows if r.startswith("To:")] == ["To: Dana Ruiz"]
+    # A tap answers for the step: the card's version is the same once the
+    # quoted texts are no longer kept.
+    was = channel_cards.version(7, text, instance)
+    monkeypatch.setattr(text_tools, "they_wrote", lambda _person, _ids: "")
+    bare = channel_cards.card_text(7)
+    assert bare is not None and "They wrote" not in bare and channel_cards.shows(instance, was)
+    assert channel_cards.version(7, bare.replace("Message: Yes", "Message: No"), instance) != was
+    monkeypatch.setattr(text_tools, "they_wrote", lambda _person, ids: kept[ids[0]])
+    # A reply that only fits without their words still reaches the chat.
+    long = {**payload, "input": {"conversation_id": "c1", "text": "see you " * 190}, "replying_to": [8]}
+    instance = instance.model_copy(update={"proposed_payload_json": json.dumps(long)})
+    text = channel_cards.card_text(7)
+    assert text is not None and "They wrote" not in text and "see you " * 189 in text
+
+
 def test_the_decisions_route_serves_the_plain_copy() -> None:
     from openexecutive.api.routes import decisions
 

@@ -177,7 +177,25 @@ def version(decision_id: int, text: str, instance: Any = None) -> str:
     except ValueError:
         payload = {}
     whole = {k: payload.get(k) for k in _SHOWN_IN_PART} if isinstance(payload, dict) else {}
-    return hashlib.sha256(json.dumps([text, whole], sort_keys=True, default=str).encode()).hexdigest()[:8]
+    step = _without_quote(text)
+    return hashlib.sha256(json.dumps([step, whole], sort_keys=True, default=str).encode()).hexdigest()[:8]
+
+
+def _without_quote(text: str) -> str:
+    """A held step's card without the lines quoting the other side (they
+    open "What I'll do": ``card_text``). They are read from the kept texts
+    when the card is drawn and go when those do, and a tap answers for the
+    step, so they aren't part of the card's version."""
+    from openexecutive.orchestrator.card_details import THEY_WROTE
+
+    lines = text.split("\n")
+    for i in range(len(lines) - 1):
+        if lines[i] == WILL_DO and lines[i + 1] == f"{THEY_WROTE}:":
+            end = i + 2
+            while end < len(lines) and lines[end].startswith("> "):
+                end += 1
+            return "\n".join(lines[: i + 1] + lines[end:])
+    return text
 
 
 def shows(instance: Any, shown: str) -> bool:
@@ -246,6 +264,8 @@ def card_text(decision_id: int, instance: Any = None) -> str | None:
     if not isinstance(payload, dict):
         payload = {}
     lines = [_CLASS_LABEL[instance.decision_class]]
+    # Where the lines quoting the other side sit, when the card has them.
+    quoted: tuple[int, int] | None = None
     if instance.decision_class == "meeting_scheduling":
         title = str(payload.get("title") or "Meeting").strip()[:200]
         lines.append(title)
@@ -294,7 +314,8 @@ def card_text(decision_id: int, instance: Any = None) -> str | None:
 
         if not card_details.held_steps(payload):
             return None
-        shown = card_details.served(as_said(payload))
+        # The card goes to the person it waits on: they are its reader.
+        shown = card_details.served(as_said(payload), reader_id=instance.approver_person_id)
         # It opens as on every app (``card_details.top``), read by the
         # person it waits on: who started it and why it waits.
         top = card_details.top(
@@ -305,6 +326,13 @@ def card_text(decision_id: int, instance: Any = None) -> str | None:
         lines += ["", WHY_IT_WAITS, top["waits"][:300], "", WILL_DO]
         for detail in shown.get("details") or []:
             value = str(detail.get("value") or "")
+            if detail.get("field") == card_details.THEY_WROTE and quoted is None:
+                # The other side's words, each line marked as a quote, so a
+                # line of theirs ("To: …") never reads as one of the step's.
+                quote = [f"{detail['field']}:", *(f"> {line}" for line in value.splitlines() if line.strip())]
+                quoted = (len(lines), len(quote))
+                lines += quote
+                continue
             if detail.get("href"):
                 value = f"{value} ({detail['href']})"
             lines.append(f"{detail['field']}: {value}")
@@ -320,6 +348,11 @@ def card_text(decision_id: int, instance: Any = None) -> str | None:
             if isinstance(action, dict) and action.get("summary"):
                 lines.append(f"- {str(action['summary'])[:400]}")
     text = "\n".join(lines)
+    if quoted is not None and len(text) > CARD_MAX:
+        # The step itself comes first: what they wrote is left out before
+        # the card is too long to show here at all.
+        start, count = quoted
+        text = "\n".join(lines[:start] + lines[start + count:])
     if instance.decision_class in _WHOLE_CLASSES and len(text) > CARD_MAX:
         # Too long to show whole: it waits in the app instead.
         return None

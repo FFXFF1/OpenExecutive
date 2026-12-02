@@ -174,7 +174,11 @@ def hold(
         **take_the_lead.documents_for(verdict.approver_person_id),
         **take_the_lead.private_turn_for(),
         # A text from someone's own phone: whose phone, and who it reaches.
-        **take_the_lead.own_device_for(tool, tool_input),
+        # What they wrote only on a card for one reply: several replies
+        # answer different people.
+        **take_the_lead.own_device_for(
+            tool, tool_input, card_of=None if more else verdict.approver_person_id,
+        ),
         "department": verdict.department, "level": verdict.level, "reason": verdict.reason,
         # A card for several calls can't be edited field by field.
         "fields": [] if more else take_the_lead.editable_fields(tool, tool_input, mcp=mcp),

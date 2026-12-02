@@ -21,6 +21,9 @@ from openexecutive.memory import workspace_settings
 # A served payload keeps a field's value up to this long; longer (a file's
 # bytes) is left out of what the page downloads. Approve reads the stored row.
 SERVED_MAX = 20_000
+# The detail that quotes the other side on a reply's card: their words, so a
+# page that prints details as lines sets them apart (``channel_cards``).
+THEY_WROTE = "They wrote"
 
 # Who a Google Workspace call runs as: always the Executive's own account,
 # which the gateway checks (``_check_acting_account``). For any other app it
@@ -646,15 +649,25 @@ def _why(payload: dict[str, Any], steps: list[dict[str, Any]]) -> list[dict[str,
     return [{"field": "The amount it saw", "value": f"“{quote}”"}] if quote else []
 
 
-def served(payload: dict[str, Any]) -> dict[str, Any]:
+def served(payload: dict[str, Any], *, reader_id: int | None = None) -> dict[str, Any]:
     """A held step's payload as a page reads it: its details in plain words
     (cards held before this read raw), its title naming the file it works
     on, and no field long enough to be a file's bytes. Approve never reads
-    this copy."""
+    this copy. What the other side wrote on a text reply is the phone
+    owner's private messages: the card keeps only which texts (``replying_to``),
+    and their words are read here, as kept now, only for that person
+    (``reader_id`` equal to ``acting_for``); no one when the reader isn't
+    known, and nothing once the texts are no longer kept."""
     tool_input = payload.get("input")
     if not isinstance(tool_input, dict):
         return payload
     out = dict(payload)
+    they_wrote = ""
+    if reader_id is not None and reader_id == payload.get("acting_for") and payload.get("replying_to"):
+        with contextlib.suppress(Exception):
+            from openexecutive.orchestrator.text_tools import they_wrote as words_of
+
+            they_wrote = words_of(reader_id, payload.get("replying_to"))
     steps = held_steps(payload)
     out["details"] = plain_steps(str(payload.get("tool") or ""), steps) + _why(payload, steps)
     to_words = payload.get("to_words")
@@ -664,6 +677,9 @@ def served(payload: dict[str, Any]) -> dict[str, Any]:
             {**d, "value": to_words.strip()} if isinstance(d, dict) and d.get("field") == "To" else d
             for d in out["details"]
         ]
+    if they_wrote.strip():
+        # A reply shows what it answers first, then the reply.
+        out["details"] = [{"field": THEY_WROTE, "value": they_wrote.strip()}, *out["details"]]
     with contextlib.suppress(Exception):
         out.update(_named(payload, tool_input))
 

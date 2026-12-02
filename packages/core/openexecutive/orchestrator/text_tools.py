@@ -441,6 +441,68 @@ def recipient_words(tool_input: dict[str, Any]) -> str:
     return f"{name} ({to})" if name and name != to else to
 
 
+# How much of what they wrote a reply's card shows above the reply.
+REPLYING_TO_TEXTS = 3
+REPLYING_TO_CHARS = 600
+
+
+def replying_to(tool_input: dict[str, Any]) -> list[int]:
+    """Which kept texts a ``send_text`` answers: the other side's since the
+    person's own last one in that conversation (the latest
+    ``REPLYING_TO_TEXTS``), by id, oldest first. The card keeps only these
+    ids and reads the words when it is shown (``they_wrote``), so they go
+    when the texts do. Empty when the text starts a conversation, the person
+    wrote last, or the conversation isn't this turn's person's. Never
+    raises."""
+    conversation_id = str(tool_input.get("conversation_id") or "").strip()
+    if not conversation_id:
+        return []
+    try:
+        conv = own_conversation(conversation_id)
+        if conv is None:
+            return []
+        from openexecutive.delegation import texts
+
+        theirs: list[int] = []
+        for text in reversed(texts.texts(conv.id)):
+            # The person's own text closes what came before it: one the
+            # Executive sent, or the list's "You: …" (shown, never trusted).
+            if text.outgoing or texts.reads_as_own(text.text):
+                break
+            if text.text.strip():
+                theirs.append(text.id)
+        return list(reversed(theirs[:REPLYING_TO_TEXTS]))
+    except Exception:
+        logger.debug("text_tools: couldn't read what they wrote", exc_info=True)
+        return []
+
+
+def they_wrote(person_id: int, ids: Any) -> str:
+    """The words of those texts as kept now, for the person whose phone it
+    is: one per line, a group's with who wrote each, the newest kept when
+    the run is long. "" once the texts are no longer kept. Never raises."""
+    if not isinstance(ids, list) or not ids:
+        return ""
+    try:
+        from openexecutive.delegation import texts
+
+        lines: list[str] = []
+        groups: dict[str, bool] = {}
+        for t in texts.by_ids(person_id, ids)[-REPLYING_TO_TEXTS:]:
+            if t.conversation_id not in groups:
+                conv = texts.conversation(t.conversation_id)
+                groups[t.conversation_id] = bool(conv is not None and conv.is_group)
+            words = t.text.strip()
+            if words:
+                lines.append(f"{t.sender}: {words}" if groups[t.conversation_id] and t.sender else words)
+        # The newest is what the reply answers: a long run loses its start.
+        said = "\n".join(lines)
+        return said if len(said) <= REPLYING_TO_CHARS else "…" + said[-(REPLYING_TO_CHARS - 1):].lstrip()
+    except Exception:
+        logger.debug("text_tools: couldn't read what they wrote", exc_info=True)
+        return ""
+
+
 def reached_person(tool_input: dict[str, Any]) -> Any:
     """Who a ``send_text`` reaches, on People (contacts included), or None (a
     group, someone not on People, an unknown conversation): for
