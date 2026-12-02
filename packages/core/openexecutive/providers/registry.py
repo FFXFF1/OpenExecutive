@@ -170,6 +170,34 @@ def without_thinking(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [b for b in blocks if b.get("type") not in ("thinking", "redacted_thinking")]
 
 
+def thinking_dropped_from(messages: list[dict[str, Any]], start: int) -> None:
+    """Take the thinking out of every assistant turn in ``messages`` from
+    index ``start`` on, after the loop changed the message at ``start``.
+
+    A thinking block is signed over everything before it, so once an
+    earlier message changes (an older screenshot or page look left out) the
+    API refuses it as "bound to a different conversation". Leaving out the
+    block and every later one is the API's own remedy (Anthropic's
+    preserved-thinking docs, "Remove the invalid thinking by hand"), the
+    newest turn's included: a tool-use turn whose thinking was left out this
+    way is accepted (checked live on claude-opus-5-5, 2026-12-02), unlike
+    one whose thinking was never written. The turns' text and calls stay. Where two messages in a row
+    share a role (the API joins them) every turn's thinking goes, as that
+    remedy says. Each changed turn is a new dict, so a message the caller
+    still holds is never edited in place.
+    """
+    if any(a.get("role") == b.get("role") for a, b in zip(messages, messages[1:], strict=False)):
+        start = 0
+    for index in range(max(0, start), len(messages)):
+        message = messages[index]
+        content = message.get("content")
+        if message.get("role") != "assistant" or not isinstance(content, list):
+            continue
+        kept = without_thinking(content)
+        if len(kept) != len(content):
+            messages[index] = {**message, "content": kept}
+
+
 def cut_thought(blocks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
     """A cut-off round's ``blocks`` minus the thinking after its last text or
     call, and whether there was any.

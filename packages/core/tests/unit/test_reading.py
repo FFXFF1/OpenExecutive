@@ -859,3 +859,60 @@ def test_a_look_with_no_address_leaves_other_sites_alone() -> None:
     budget.cap("browser_look", {}, json.dumps({"text": "a PDF"}), "t2")
     budget.drop_older_looks(messages, 1, ["t2"])
     assert messages[1]["content"][0]["content"] == shop_a
+
+
+def test_dropping_looks_says_where_the_history_first_changed() -> None:
+    budget = TurnReadingBudget(ReadingLimits(per_read=50_000, per_turn=1_000_000))
+    budget.cap("browser_look", {}, "page one", "t1")
+    messages = [{"role": "user", "content": "go"}, _look_round("t1", "page one")]
+    assert budget.drop_older_looks(messages, 1, ["t1"]) is None
+    budget.cap("browser_look", {}, "page two", "t2")
+    assert budget.drop_older_looks(messages, 1, ["t2"]) == 1
+
+
+class _ThinkingBlock:
+    type = "thinking"
+
+    def __init__(self, signature: str) -> None:
+        self.thinking = ""
+        self.signature = signature
+
+    def model_dump(self, **_k: Any) -> dict[str, Any]:
+        return {"type": "thinking", "thinking": self.thinking, "signature": self.signature}
+
+
+def test_thinking_signed_over_a_dropped_look_is_not_sent_back() -> None:
+    # Sentry 12-01: a turn that looked at a page twice sent back the second
+    # round's thinking after the first look was left out, and the API refused
+    # it as "bound to a different conversation".
+    async def _look(*_a: Any, **_k: Any) -> str:
+        return json.dumps({"url": "https://www.example.com/profile", "text": "followers 12"})
+
+    provider = _ScriptedProvider([
+        _FinalMsg([_ThinkingBlock("s1"), _ToolUseBlock("l1", "browser_look", {})], "tool_use"),
+        _FinalMsg([_ThinkingBlock("s2"), _ToolUseBlock("l2", "browser_look", {})], "tool_use"),
+        _FinalMsg([_ThinkingBlock("s3"), _ToolUseBlock("l3", "browser_look", {})], "tool_use"),
+        _FinalMsg([_TextBlock("12 followers")], "end_turn"),
+    ])
+    _run(provider, {"browser_look": _look})
+
+    def _signatures(call: dict[str, Any]) -> list[str]:
+        return [
+            b["signature"] for m in call["messages"] if m["role"] == "assistant" and isinstance(m["content"], list)
+            for b in m["content"] if b.get("type") == "thinking"
+        ]
+
+    # Nothing had changed yet: round 1's thinking goes back as it was.
+    assert _signatures(provider.calls[1]) == ["s1"]
+    # Round 2 looked again, so round 1's look was left out: every thinking
+    # block written after it is left out too (round 1's came before it and
+    # stays), the calls stay.
+    third = provider.calls[2]
+    assert _signatures(third) == ["s1"]
+    assert OLDER_LOOK in json.dumps(third["messages"])
+    assert [b["id"] for m in third["messages"] if m["role"] == "assistant" for b in m["content"]
+            if b.get("type") == "tool_use"] == ["l1", "l2"]
+    # The newest turn, the one its results answer, goes back as its call alone.
+    last = [m for m in third["messages"] if m["role"] == "assistant"][-1]
+    assert [b["type"] for b in last["content"]] == ["tool_use"]
+    assert _signatures(provider.calls[3]) == ["s1"]

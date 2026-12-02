@@ -634,21 +634,23 @@ class TurnReadingBudget:
                 self._looks[tool_use_id] = (counted, self._key(name, tool_input), info[1], info[0])
         return content
 
-    def drop_older_looks(self, messages: list[dict[str, Any]], start: int, newest: list[str]) -> None:
+    def drop_older_looks(self, messages: list[dict[str, Any]], start: int, newest: list[str]) -> int | None:
         """When this round looked again (``newest``: its tool_use ids), take
         the turn's earlier looks out of ``messages`` from index ``start`` on
         (each in place, a short line instead) and stop counting them as read.
-        Messages before ``start`` belong to the caller and are never touched."""
+        Messages before ``start`` belong to the caller and are never touched.
+        Returns the index of the first message it changed, or None."""
         # A part of a look read on (``replay``) is that same look: it drops nothing.
         fresh = {i for i in newest if i in self._looks and i not in self._replayed}
         if not fresh:
-            return
+            return None
+        first: int | None = None
         keep = {self._looks[i][1] for i in fresh}
         # Only looks at the same site: its address changes with each step of
         # a checkout, and another site (comparing two shops) stays. A look
         # with no address matches only another with none.
         sites = {_site(self._looks[i][3]) for i in fresh}
-        for message in messages[start:]:
+        for index, message in enumerate(messages[start:], start):
             if message.get("role") != "user" or not isinstance(message.get("content"), list):
                 continue
             for block in message["content"]:
@@ -662,7 +664,9 @@ class TurnReadingBudget:
                     continue
                 counted, key, extras, _url = self._looks.pop(use_id)
                 block["content"] = f"{OLDER_LOOK}\n{extras}" if extras else OLDER_LOOK
+                first = index if first is None else first
                 self.used = max(0, self.used - counted)
                 if key not in keep:
                     # The rest of that look is the old page too: never read on.
                     self._parts.pop(key, None)
+        return first

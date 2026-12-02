@@ -240,6 +240,7 @@ from openexecutive.providers.registry import (
     cut_thought,
     reading_limits_for,
     sees_images,
+    thinking_dropped_from,
     thinking_for_unattended,
     without_thinking,
 )
@@ -4266,7 +4267,9 @@ class Executive:
             # Only the newest look at a page stays: an older one shows the
             # page before the clicks since, and kept, four looks filled what
             # the turn may read and it stopped to ask to carry on.
-            reading_budget.drop_older_looks(current_messages, caller_message_count, [tu["id"] for tu in tool_uses])
+            changed_at = reading_budget.drop_older_looks(
+                current_messages, caller_message_count, [tu["id"] for tu in tool_uses]
+            )
             tool_results.extend(cut_results)
             # Cut in text written after a call that closed: the call ran, and the
             # next round carries the text on where it stopped.
@@ -4337,7 +4340,13 @@ class Executive:
             if sees:
                 # Only the newest screenshots ride along: older ones would be
                 # sent again every round.
-                tool_images.drop_older(current_messages)
+                dropped_at = tool_images.drop_older(current_messages)
+                if dropped_at is not None:
+                    changed_at = dropped_at if changed_at is None else min(changed_at, dropped_at)
+            if changed_at is not None:
+                # Thinking written after what changed was signed over the old
+                # content: sent back, the API refuses the whole request.
+                thinking_dropped_from(current_messages, changed_at)
             if not tool_results:
                 logger.warning(
                     "round %d ended on %s with no tool call to answer; blocks=%s",

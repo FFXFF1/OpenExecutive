@@ -1131,3 +1131,18 @@ async def test_a_chat_lists_and_picks_tabs_in_every_window() -> None:
         await run
     finally:
         current_session.reset(token)
+
+
+def test_dropping_older_screenshots_says_where_the_history_first_changed() -> None:
+    from openexecutive.orchestrator import tool_images
+
+    def _shot(use_id: str) -> dict:
+        return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": use_id, "content": [
+            {"type": "text", "text": "page"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": _JPEG}},
+        ]}]}
+
+    messages = [{"role": "user", "content": "go"}, {"role": "assistant", "content": []}, _shot("a")]
+    assert tool_images.drop_older(messages[:2]) is None
+    assert tool_images.drop_older(messages) == 2
+    assert tool_images.drop_older(messages) is None  # nothing left to take out
