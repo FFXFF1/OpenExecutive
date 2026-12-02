@@ -8,6 +8,7 @@ import asyncio
 import base64
 import json
 import os
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -689,3 +690,236 @@ def test_the_executive_offers_the_runner_description(monkeypatch: pytest.MonkeyP
         python_job.offered_definition.cache_clear()
     assert tools[python_job.TOOL_NAME]["description"].endswith("Also installed here: plotly.")
     assert len(tools) == len(executive._ALL_SKILL_TOOLS)
+
+
+# --------------------------------------------------------------------------- #
+# Result files streamed after the runner's result
+# --------------------------------------------------------------------------- #
+
+
+def _streamed_reply(result: dict[str, Any], files: list[tuple[str, bytes]], *, cut: int = 0) -> bytes:
+    head = json.dumps({**result, "files": {}, "file_sizes": [[n, len(d)] for n, d in files]}).encode()
+    body = b"   " + head + b"\n" + b"".join(d for _, d in files)
+    return body[:len(body) - cut] if cut else body
+
+
+def test_streamed_result_files_are_written_to_disk_and_linked(company: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    video = bytes(range(256)) * 4000  # ~1 MB, across several chunks
+    monkeypatch.setattr(python_job, "_STREAM_CHUNK", 4096)
+    seen = _runner(monkeypatch, lambda r: httpx.Response(200, content=_streamed_reply(
+        {"result": "ok", "usage": {"peak_mb": 90, "cpu_ms": 10}},
+        [("promo.mp4", video), ("notes.txt", b"done"), ("../evil", b"x")],
+    )))
+    reply = _run({"code": "make()"})
+    sent = json.loads(seen[0].content)
+    assert sent["stream_files"] is True and sent["stream_max_bytes"] == python_job._MAX_STREAMED_BYTES
+    # A runner that doesn't stream keeps to the old caps.
+    assert sent["max_total_bytes"] == python_job._MAX_OUTPUT_BYTES
+    by_name = {f["name"]: f for f in reply["files"]}
+    assert set(by_name) == {"promo.mp4", "notes.txt"}  # an unsafe name is read past, not kept
+    assert reply["skipped"] == ["../evil"]  # and said so
+    assert by_name["promo.mp4"]["bytes"] == len(video)
+    job_id = by_name["promo.mp4"]["link"].split("/")[-2]
+    assert (python_job.jobs_dir() / job_id / "promo.mp4").read_bytes() == video
+    assert (python_job.jobs_dir() / job_id / "notes.txt").read_bytes() == b"done"
+    # Nothing is left half-arrived.
+    assert not any((python_job.jobs_dir() / ".incoming").iterdir())
+
+
+def test_a_big_file_has_a_link_but_no_handle(company: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from openexecutive.orchestrator import conversation_files
+
+    monkeypatch.setattr(conversation_files, "MAX_FILE_BYTES", 10)
+    _runner(monkeypatch, lambda r: httpx.Response(200, content=_streamed_reply(
+        {"result": "ok"}, [("big.mp4", b"x" * 50)],
+    )))
+    [entry] = _run({"code": "make()"})["files"]
+    assert entry["bytes"] == 50 and "handle" not in entry and entry["show"].startswith("[big.mp4](")
+
+
+def test_streamed_files_read_for_the_conversation_stay_under_the_inline_cap(
+    company: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    monkeypatch.setattr(python_job, "_MAX_OUTPUT_BYTES", 5)
+    _runner(monkeypatch, lambda r: httpx.Response(200, content=_streamed_reply(
+        {"result": "ok"}, [("a.txt", b"aaaa"), ("b.txt", b"bbbb")],
+    )))
+    from openexecutive.orchestrator import conversation_files
+
+    read: list[dict[str, bytes]] = []
+    monkeypatch.setattr(conversation_files, "keep", lambda sid, files, **kw: read.append(dict(files)) or [])
+    assert len(_run({"code": "make()"})["files"]) == 2
+    assert read == [{"a.txt": b"aaaa"}]
+
+
+def test_a_streamed_file_too_big_to_keep_drops_the_older_copy_of_its_name(
+    company: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import types
+
+    import httpx
+
+    from openexecutive.orchestrator import conversation_files
+    from openexecutive.orchestrator.schedule_tools import current_session
+
+    assert conversation_files.keep("s1", {"report.csv": b"old"}) == ["report.csv"]
+    monkeypatch.setattr(python_job, "_MAX_OUTPUT_BYTES", 2)
+    _runner(monkeypatch, lambda r: httpx.Response(200, content=_streamed_reply(
+        {"result": "ok"}, [("report.csv", b"newer")],
+    )))
+    token = current_session.set(types.SimpleNamespace(session_id="s1"))
+    try:
+        [entry] = _run({"code": "make()"})["files"]
+    finally:
+        current_session.reset(token)
+    assert "handle" not in entry
+    assert not (conversation_files._folder("s1") / "report.csv").exists()
+
+
+@pytest.mark.parametrize(("listed", "cut", "message"), [
+    (None, 3, "cut off on the way back"),
+    ([["a.bin", -1]], 0, "listed result files it couldn't send"),
+    ([["a.bin", True]], 0, "listed result files it couldn't send"),
+    ("nope", 0, "listed result files it couldn't send"),
+])
+def test_a_broken_stream_keeps_nothing(
+    company: Path, monkeypatch: pytest.MonkeyPatch, listed: Any, cut: int, message: str,
+) -> None:
+    import httpx
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        content = _streamed_reply({"result": "ok"}, [("a.bin", b"abcdef")], cut=cut)
+        if listed is not None:
+            head = json.dumps({"result": "ok", "file_sizes": listed}).encode()
+            content = head + b"\nabcdef"
+        return httpx.Response(200, content=content)
+
+    _runner(monkeypatch, answer)
+    body = asyncio.run(python_job.run_job("1", {}, timeout_s=30))
+    assert message in body["error"] and "_paths" not in body
+    incoming = python_job.jobs_dir() / ".incoming"
+    assert not incoming.exists() or not any(incoming.iterdir())
+
+
+@pytest.mark.parametrize(("content", "message"), [
+    # Files listed, but the reply stops at the result.
+    (json.dumps({"result": "ok", "file_sizes": [["v.mp4", 3]]}).encode(), "cut off on the way back"),
+    # A listed size too small: bytes follow the last file.
+    (json.dumps({"result": "ok", "file_sizes": [["v.mp4", 3]]}).encode() + b"\nabcd", "didn't match"),
+])
+def test_a_reply_that_doesnt_match_its_list_keeps_nothing(
+    company: Path, monkeypatch: pytest.MonkeyPatch, content: bytes, message: str,
+) -> None:
+    import httpx
+
+    _runner(monkeypatch, lambda r: httpx.Response(200, content=content))
+    body = asyncio.run(python_job.run_job("1", {}, timeout_s=30))
+    assert message in body["error"] and "_paths" not in body
+    incoming = python_job.jobs_dir() / ".incoming"
+    assert not incoming.exists() or not any(incoming.iterdir())
+
+
+def test_a_streamed_file_never_replaces_one_sent_inside_the_result(
+    company: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    head = json.dumps({"result": "ok", "files": {"chart.png": "ZG9uZQ=="}, "file_sizes": [["chart.png", 3]]}).encode()
+    _runner(monkeypatch, lambda r: httpx.Response(200, content=head + b"\nabc"))
+    reply = _run({"code": "make()"})
+    [entry] = reply["files"]
+    assert (python_job.jobs_dir() / entry["link"].split("/")[-2] / "chart.png").read_bytes() == b"done"
+    assert reply["skipped"] == ["chart.png"]
+    # Inside and after together may not pass the file count.
+    many = json.dumps({
+        "result": "ok", "files": {"a.txt": "ZG9uZQ=="},
+        "file_sizes": [[f"f{i}.bin", 0] for i in range(python_job._MAX_OUTPUT_FILES)],
+    }).encode()
+    _runner(monkeypatch, lambda r: httpx.Response(200, content=many + b"\n"))
+    assert "couldn't send" in asyncio.run(python_job.run_job("1", {}, timeout_s=30))["error"]
+
+
+def test_a_disk_error_while_receiving_is_an_error_reply(company: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    async def full(*args: Any, **kwargs: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(python_job, "_receive", full)
+    _runner(monkeypatch, lambda r: httpx.Response(200, content=_streamed_reply({"result": "ok"}, [("a.bin", b"abc")])))
+    body = asyncio.run(python_job.run_job("1", {}, timeout_s=30))
+    assert "couldn't be saved" in body["error"] and "_paths" not in body
+    assert not any((python_job.jobs_dir() / ".incoming").iterdir())
+
+
+def test_a_streamed_reply_needs_room_on_disk(company: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    monkeypatch.setattr(python_job, "_DISK_RESERVE_BYTES", 2**62)
+    _runner(monkeypatch, lambda r: httpx.Response(200, content=_streamed_reply({"result": "ok"}, [("a.bin", b"abc")])))
+    body = asyncio.run(python_job.run_job("1", {}, timeout_s=30))
+    assert "room on disk" in body["error"] and "_paths" not in body
+
+
+def test_bytes_other_replies_are_owed_count_against_the_room(company: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    free = shutil.disk_usage(company).free
+    monkeypatch.setattr(python_job, "_promised_bytes", free)
+    _runner(monkeypatch, lambda r: httpx.Response(200, content=_streamed_reply({"result": "ok"}, [("a.bin", b"abc")])))
+    assert "room on disk" in asyncio.run(python_job.run_job("1", {}, timeout_s=30))["error"]
+    monkeypatch.setattr(python_job, "_promised_bytes", 0)
+    assert "_paths" in asyncio.run(python_job.run_job("1", {}, timeout_s=30))
+    assert python_job._promised_bytes == 0
+
+
+def test_too_many_streamed_bytes_are_refused(company: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    monkeypatch.setattr(python_job, "_MAX_STREAMED_BYTES", 5)
+    _runner(monkeypatch, lambda r: httpx.Response(200, content=_streamed_reply({"result": "ok"}, [("a.bin", b"abcdef")])))
+    body = asyncio.run(python_job.run_job("1", {}, timeout_s=30))
+    assert "couldn't send" in body["error"]
+
+
+def test_an_old_format_reply_ending_in_a_newline_still_works(company: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    old = json.dumps({"result": "3", "files": {"out.txt": "ZG9uZQ=="}}).encode() + b"\n"
+    _runner(monkeypatch, lambda r: httpx.Response(200, content=b"  " + old))
+    body = asyncio.run(python_job.run_job("1+2", {}, timeout_s=30))
+    assert body["result"] == "3" and body["files"] == {"out.txt": "ZG9uZQ=="} and "_paths" not in body
+    _runner(monkeypatch, lambda r: httpx.Response(200, content=old + b"junk"))
+    assert "unreadable" in asyncio.run(python_job.run_job("1", {}, timeout_s=30))["error"]
+    # Written over several lines, or after a blank line, it still reads.
+    pretty = b"\n" + json.dumps({"result": "3", "files": {"out.txt": "ZG9uZQ=="}}, indent=2).encode()
+    _runner(monkeypatch, lambda r: httpx.Response(200, content=pretty))
+    body = asyncio.run(python_job.run_job("1+2", {}, timeout_s=30))
+    assert body["result"] == "3" and body["files"] == {"out.txt": "ZG9uZQ=="}
+
+
+def test_files_inside_and_after_the_result_are_kept_together(company: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    head = json.dumps({"result": "ok", "files": {"chart.png": "ZG9uZQ=="}, "file_sizes": [["v.mp4", 3]]}).encode()
+    _runner(monkeypatch, lambda r: httpx.Response(200, content=head + b"\nabc"))
+    files = _run({"code": "make()"})["files"]
+    assert sorted(f["name"] for f in files) == ["chart.png", "v.mp4"]
+    assert len({f["link"].split("/")[-2] for f in files}) == 1
+
+
+def test_prune_drops_only_old_half_arrived_folders(company: Path) -> None:
+    root = python_job.jobs_dir()
+    old, fresh = root / ".incoming" / "old", root / ".incoming" / "fresh"
+    old.mkdir(parents=True)
+    fresh.mkdir()
+    stale = time.time() - 2 * 86400
+    os.utime(old, (stale, stale))
+    python_job._prune(root)
+    assert not old.exists() and fresh.exists()

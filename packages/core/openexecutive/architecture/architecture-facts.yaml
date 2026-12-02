@@ -8082,6 +8082,21 @@ workflows:
     files must be str -> valid base64 (b64decode validate=True) or the job
     errors, so a bad runner reply can't raise in the handler. The runner is
     trusted to isolate jobs.
+    Streamed result files: the job sends stream_files: true and
+    stream_max_bytes _MAX_STREAMED_BYTES (200 MB), keeping max_* at the old
+    25 MB so a runner that ignores them works as before; the reply is the
+    result JSON, a
+    newline, then each file in file_sizes ([name, size] pairs) back to back.
+    _listed_sizes rejects the whole reply on any bad entry or a total over the
+    cap (every byte after the result belongs to some file); _receive writes
+    each file to python_jobs/.incoming/<uuid>/ as it arrives (a name failing
+    _SAFE_NAME is read past, not kept), raising _CutOff on a short reply, and
+    the handler moves them into the job folder (_keep paths); only files up
+    to conversation_files.MAX_FILE_BYTES (and within its total) get a
+    handle; files inside and after the result are kept under one job. Only
+    a result listing file_sizes is read as streamed; a result followed by
+    whitespace alone is the old format (files inside the result). _prune drops .incoming
+    folders older than a day; _KEEP_TOTAL_BYTES is 500 MB.
     A non-200 reply whose JSON body has run_locally: true (and an optional
     reason, at most 300 chars; body read up to 4 KiB, _turned_away) makes
     run_job run the job in the local sandbox when _local_sandbox_ready(),

@@ -109,6 +109,9 @@ exclude = ["tests/"]
 # rapidocr-onnxruntime depends on opencv-python (GUI build, needs libGL);
 # opencv-python-headless above provides the same `cv2` module without it.
 override-dependencies = ["opencv-python; sys_platform == 'never'"]
+# uv still reads opencv-python's metadata from its sdist, and that build
+# breaks under scikit-build 1.0 (no skbuild.cmaker.CMaker).
+build-constraint-dependencies = ["scikit-build<1"]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cpu" }

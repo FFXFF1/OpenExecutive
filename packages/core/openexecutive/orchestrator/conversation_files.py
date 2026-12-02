@@ -73,6 +73,22 @@ def keep(session_id: str | None, files: dict[str, bytes], *, from_mail: bool = F
         return []
 
 
+def drop(session_id: str | None, names: list[str]) -> None:
+    """Drop the conversation's copies of ``names``: a newer file of the name
+    was made that is too big to keep here, so an older copy isn't the one
+    meant. Best effort, like ``keep``."""
+    from openexecutive.workflows.turn_files import safe_name
+
+    if not session_id or not names:
+        return
+    folder = _folder(session_id)
+    for raw in names:
+        try:
+            (folder / safe_name(raw)).unlink(missing_ok=True)
+        except OSError:
+            logger.warning("conversation_files: couldn't drop a file", exc_info=True)
+
+
 def _keep(session_id: str | None, files: dict[str, bytes], from_mail: bool) -> list[str]:
     from openexecutive.workflows.turn_files import safe_name
 
