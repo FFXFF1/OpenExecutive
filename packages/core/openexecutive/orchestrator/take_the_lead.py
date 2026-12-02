@@ -5027,7 +5027,10 @@ def as_you(
         return "rule"
 
 
-def in_app(action: str, label: str, does: str, *, topic: str | None = None, noticed: str | None = None) -> Hit | None:
+def in_app(
+    action: str, label: str, does: str, *, topic: str | None = None, noticed: str | None = None,
+    holds_more: bool = False,
+) -> Hit | None:
     """The one gate for a change to the app someone asked for in chat
     (``app_control.do_in_app``: pin, rename, delete, share, turn a setting
     on or off): why it waits on its person's card, or None when it runs.
@@ -5042,16 +5045,25 @@ def in_app(action: str, label: str, does: str, *, topic: str | None = None, noti
        rule lets it go. Hands-off runs it.
 
     ``label`` is what the action does ("Delete a chat for good"), the kind
-    of step In training allows. Never raises: an error holds."""
+    of step In training allows. Never raises: an error holds.
+
+    ``holds_more`` is a change that only makes more wait (a Waits rule the
+    person asks for in chat): it lets nothing go on its own, so 1-3 and 5
+    have nothing to weigh and it is done when asked, in that chat. What the
+    turn noticed (4) still decides, since outside text is not a person
+    asking."""
     name = f"{APP_STEP}{action}"
-    hit = _asked_hit(name, {"does": does, "label": label, **({"topic": topic} if topic else {})}, mcp=False)
-    if hit is not None:
-        return hit
+    if not holds_more:
+        hit = _asked_hit(name, {"does": does, "label": label, **({"topic": topic} if topic else {})}, mcp=False)
+        if hit is not None:
+            return hit
     try:
         from openexecutive.orchestrator import levels, outside_mode
 
         if noticed and levels.decide(noticed) == levels.CARD:
             return Hit(noticed, levels._WHY.get(noticed, "of something it read this turn"))
+        if holds_more:
+            return None
         if topic not in KINDS or levels.turn_level() == outside_mode.TRUST:
             return None
         released, _ = _released(list_rules([SCOPE_COMPANY]), does, [])

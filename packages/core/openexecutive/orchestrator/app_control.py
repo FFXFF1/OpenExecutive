@@ -21,7 +21,8 @@ about the caller because their page is the principal's; those actions are
 Your rules, the level, In training, then what this turn noticed (text from
 outside the team or the speaker's own mail, ``levels``), then on Balanced
 an action's topic (a delete or a share, ``Action.topic``). Hands-off runs
-everything but a Waits rule. A step that waits becomes a card in the chat
+everything but a Waits rule. Adding a Waits rule only makes more wait, so it
+is done when asked (``Action.holds_more``). A step that waits becomes a card in the chat
 (decision class ``app_action``, ``api.routes.decisions``) that only the
 speaker can see and answer, with the action spelled out. Their tap runs it
 with their own request to ``/decisions/{id}/approve``, so a route that needs
@@ -39,6 +40,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -128,6 +130,9 @@ class Action:
     # Not offered to do_in_app: only a card another tool leaves runs it (a
     # workflow change ``save_workflow`` stages, ``workflow_change``).
     hidden: bool = False
+    # It only makes more wait (a Waits rule), so nothing it does goes on
+    # its own: the one gate runs it when asked (``take_the_lead.in_app``).
+    holds_more: bool = False
 
 
 @dataclass
@@ -426,13 +431,18 @@ def _hide_private(items: list[Item]) -> tuple[list[Item], int]:
     return shown, len(items) - len(shown)
 
 
+# A hint for the model in an action's ``does`` ("(use id \"new\")"), never
+# for the person reading a card.
+_MODEL_HINT = re.compile(r"\s*\(use id \"[^\"]*\"[^)]*\)")
+
+
 def card_text(action: Action, title: str, value: str) -> str:
     """What a card says it will do, naming the item and the new value, so a
     card left after outside content was read shows exactly what a tap does."""
     named = f"“{title}”" if title else "it"
     if action.card:
         return action.card.format(title=named, value=value)
-    text = action.does + (f": {named}" if title else "")
+    text = _MODEL_HINT.sub("", action.does) + (f": {named}" if title else "")
     return text + (f" → “{value}”" if value else "")
 
 
@@ -551,7 +561,9 @@ def _asks_the_engine(action: Action, does: str, session: Any) -> Any:
     it waits, else None."""
     from openexecutive.orchestrator import take_the_lead
 
-    return take_the_lead.in_app(action.name, action.does, does, topic=action.topic, noticed=_noticed(session))
+    return take_the_lead.in_app(
+        action.name, action.does, does, topic=action.topic, noticed=_noticed(session), holds_more=action.holds_more,
+    )
 
 
 def _in_training(hit: Any) -> bool:

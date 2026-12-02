@@ -707,6 +707,54 @@ def test_a_waits_rule_is_added_now_and_a_goes_rule_waits(
 
 
 
+def test_a_waits_rule_asked_in_chat_is_added_in_training_on_careful_and_under_a_rule(
+    roster: dict[str, Any], client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Waits rule only makes more wait, so the person's ask in chat adds
+    it there and then: In training, Careful or a Waits rule about the same
+    domain have nothing to hold."""
+    from openexecutive.api.routes import take_the_lead as lead_route
+    from openexecutive.orchestrator import outside_mode, take_the_lead
+
+    app = client.app
+    assert isinstance(app, FastAPI)
+    app.include_router(lead_route.router)
+    take_the_lead.set_(take_the_lead.SCOPE_EXECUTIVE, training=True, updated_by="test")
+    take_the_lead.add_rule(take_the_lead.SCOPE_COMPANY, "domain", "silverbay.com", created_by="test")
+    monkeypatch.setattr(outside_mode, "get_mode", lambda **_: outside_mode.ASK)
+    session = _web(roster["owner"], "s-wait-rule")
+    out = _run(app_control.handle_do_in_app,
+               {"action": "add_waits_rule", "id": "new", "value": "words: silverbay.com invoice"}, session)
+    assert out == {"status": "done", "did": 'Added a rule: anything with "silverbay.com invoice" always waits'}, out
+    assert len(take_the_lead.list_rules([take_the_lead.SCOPE_COMPANY])) == 2
+
+
+def test_a_waits_rule_after_reading_outside_text_still_waits(
+    roster: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Outside text is not a person asking: a Waits rule asked for in a
+    turn that read some still leaves a card."""
+    from openexecutive.orchestrator import levels, take_the_lead
+
+    monkeypatch.setattr(app_control, "_noticed", lambda _s: levels.OUTSIDE_READ)
+    monkeypatch.setattr(levels, "decide", lambda reason, **_: levels.CARD)
+    out = _run(app_control.handle_do_in_app,
+               {"action": "add_waits_rule", "id": "new", "value": "words: the"}, _web(roster["owner"], "s-out"))
+    assert out["status"] == "waiting_for_approval", out
+    assert out["card"] == "Add a rule that always waits: words: the"
+    assert take_the_lead.list_rules([take_the_lead.SCOPE_COMPANY]) == []
+
+
+def test_a_card_never_shows_the_models_id_hint() -> None:
+    action = app_control.CATALOG.actions["add_department"]
+    assert app_control.card_text(action, "", "Sales") == "Add a department → “Sales”"
+    action = app_control.CATALOG.actions["check_inbox_now"]
+    assert "use id" not in app_control.card_text(action, "", "")
+    assert app_control.card_text(app_control.CATALOG.actions["add_waits_rule"], "", "domain: acme.com") == (
+        "Add a rule that always waits: domain: acme.com"
+    )
+
+
 def test_removing_a_goes_rule_in_the_turn_asks_for_the_tap_it_needs(roster: dict[str, Any]) -> None:
     from openexecutive.orchestrator import take_the_lead
 

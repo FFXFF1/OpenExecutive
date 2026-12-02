@@ -1106,7 +1106,8 @@ _ACTIONS = (
            card="Set {title} to {value}", prepare=_prepare_level),
     Action("add_waits_rule", "new_rule",
            "Add a rule in Your rules that always waits for the person (use id \"new\")",
-           partial(_add_rule, effect="wait"), prepare=_prepare_rule,
+           partial(_add_rule, effect="wait"), prepare=_prepare_rule, holds_more=True,
+           card="Add a rule that always waits: {value}",
            value=(
                "person: <name or email>, domain: <example.com>, words: <words>, amount: <number> "
                "or topic: <money, contracts, people_decisions, delete, share, someone_new or big_send>"
