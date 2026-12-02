@@ -49,6 +49,7 @@ from openexecutive.orchestrator import (
     claim_check,
     content_scan,
     extensions,
+    known_words,
     levels,
     outside_content,
     reply_card_tools,
@@ -2889,6 +2890,12 @@ class Executive:
                     response_content.append(replay)
             if turn_sources is not None:
                 record_web_sources(turn_sources, final_msg.content)
+            # What it wrote this round is its own: read again later (a notice
+            # it mailed, its reply quoted back), the content check leaves it
+            # out (orchestrator.known_words).
+            await asyncio.to_thread(
+                known_words.note_said, response_content, current_messages, current_session.get(),
+            )
             rounds.extend(_round_parts(
                 round_sep_text,
                 full_text,

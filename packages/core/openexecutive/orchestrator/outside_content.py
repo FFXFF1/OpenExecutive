@@ -292,6 +292,11 @@ class TurnOutside:
     # What the check flagged: source, categories and which item it was, in
     # words ("", or a mail's subject and sender) (``content_scan``, ``_flag``).
     flags: list[tuple[str, tuple[str, ...], str]] = field(default_factory=list)
+    # Whether the turn read anything from outside at all, and whether any of
+    # it did not come back clean from the check (flagged, too big, past the
+    # budget, or a kind nothing can check): ``reads_came_back_clean``.
+    outside_read: bool = False
+    unvetted: bool = False
 
     @property
     def read(self) -> bool:
@@ -747,24 +752,55 @@ def mark_pending(source: str, content: Any) -> None:
 async def _check(state: TurnOutside, content: Any) -> Any:
     from openexecutive.orchestrator import content_scan
 
+    state.outside_read = True
     cost = content_scan.checks_for(content)
     if state.scans + cost > content_scan.checks_a_turn():
         # Past the budget a read goes unchecked, and it holds like content
         # too big to check: otherwise the read after the budget is a way past.
+        state.unvetted = True
         return content_scan.TOO_BIG
     state.scans += cost
-    return await content_scan.scan(content)
+    return _noted(state, await _unvetted_on_error(state, content_scan.scan(content)))
 
 
 async def _check_list(state: TurnOutside, entries: list[Any]) -> Any:
     """``_check`` for a list of entries, in one call (``content_scan.scan_list``)."""
     from openexecutive.orchestrator import content_scan
 
+    state.outside_read = True
     cost = content_scan.checks_for("\n".join(content_scan._as_text(e) for e in entries))
     if state.scans + cost > content_scan.checks_a_turn():
+        state.unvetted = True
         return content_scan.TOO_BIG
     state.scans += cost
-    return await content_scan.scan_list(entries)
+    return _noted(state, await _unvetted_on_error(state, content_scan.scan_list(entries)))
+
+
+async def _unvetted_on_error(state: TurnOutside, check: Any) -> Any:
+    try:
+        return await check
+    except BaseException:
+        state.unvetted = True
+        raise
+
+
+def _noted(state: TurnOutside, verdict: Any) -> Any:
+    """``verdict``, with the turn noted as having read something the check
+    did not pass as clean."""
+    if getattr(verdict, "flagged", True) or getattr(verdict, "unchecked", True):
+        state.unvetted = True
+    return verdict
+
+
+def reads_came_back_clean() -> bool | None:
+    """None when the turn in progress read nothing from outside (or no turn
+    is bound). Otherwise whether every outside read was checked and came
+    back clean: none flagged, too big, past the budget, of a kind nothing can
+    check (a web search), or still waiting for its check."""
+    state = current()
+    if state is None or not (state.outside_read or state.pending or state.read):
+        return None
+    return not (state.unvetted or state.pending or state.flags)
 
 
 def _apply(state: TurnOutside, source: str, verdict: Any, *, warned: bool) -> None:
@@ -813,6 +849,8 @@ def mark(source: str) -> None:
     state = current()
     if state is None:
         return
+    state.outside_read = True
+    state.unvetted = True
     if source != SENDER and (state.mode != outside_mode.ASK or go_turn(state)):
         return
     state.sources.add(source)

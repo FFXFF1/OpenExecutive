@@ -265,6 +265,19 @@ def _no_sender_check_wait(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def _known_words_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path):
+    """What the Executive wrote and the team said is remembered so the
+    content check leaves it out (orchestrator.known_words). Keep it in this
+    test's own file, so a sentence one test's turn wrote is never taken out
+    of what another test checks, and nothing is written to
+    ./episodic_memory.db."""
+    monkeypatch.setattr(
+        "openexecutive.orchestrator.known_words.DB_PATH_OVERRIDE", tmp_path / "known_words.db"
+    )
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _email_replies_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path):
     """The replies the email poller mails are kept per thread
     (integrations.email_replies). Keep them in this test's own file, so one
