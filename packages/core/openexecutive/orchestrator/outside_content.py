@@ -105,6 +105,7 @@ import asyncio
 import contextlib
 import contextvars
 import hashlib
+import html
 import json
 import re
 import time
@@ -1177,6 +1178,83 @@ def _sender_address(value: Any) -> str:
     return match.group(0) if match else _LEFT_OUT
 
 
+# An opening tag of the kind adapters wrap added text in: a bare name, or a
+# name and attributes. Never a link or address in angle brackets
+# (``<https://…|label>`` as Slack writes one, ``Name <a@b.example>``).
+_OPEN_TAG = re.compile(r"<[a-z_]+(?:\s[^>]*)?>")
+_LINK = re.compile(r"https?://[^\s<>\"'`{}|\\^\[\]]+", re.IGNORECASE)
+
+
+def link_key(url: str) -> str:
+    """A web address found in text: trimmed of the punctuation a sentence
+    puts after it, and nothing else (a closing bracket stays when the
+    address opens one, as in ``…/Mercury_(planet)``). An address a step
+    opens is compared as it is (``own_link``), so two spellings of one link
+    are two addresses."""
+    key = str(url).strip()
+    while key and key[-1] in ".,;:!?)'\"":
+        if key[-1] == ")" and key.count("(") >= key.count(")"):
+            break
+        key = key[:-1]
+    return key
+
+
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return [value]
+        return [value, *_strings(parsed)] if not isinstance(parsed, str) else [value, parsed]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _strings(v)]
+    return []
+
+
+def links_in(value: Any) -> set[str]:
+    """Every web address in ``value`` (text, or JSON), as ``link_key``
+    keeps them. Never raises."""
+    try:
+        found: set[str] = set()
+        for text in _strings(value):
+            for form in (text, html.unescape(text)):
+                found.update(link_key(m.group(0)) for m in _LINK.finditer(form))
+        return found
+    except Exception:
+        return set()
+
+
+def own_link(url: Any) -> bool:
+    """Whether ``url`` is, character for character, a web address the person
+    typed in their own message this turn (``delegation.settings.own_words``:
+    never a block an adapter added around it, such as an earlier reply of
+    the Executive's, a quote or a scheduled prompt, and nothing at all when
+    the message carries an attachment or nobody is speaking). Opening it
+    sends out nothing the Executive, or anything it read, chose. A link from
+    something the turn read is not one, even a read the check passed as
+    clean: which of them to open is a choice a planted instruction could
+    make, and a choice carries words out. Never raises; False when unsure."""
+    try:
+        state = current()
+        if state is None or not isinstance(url, str) or not url.strip():
+            return False
+        from openexecutive.delegation.settings import own_words
+        from openexecutive.orchestrator.schedule_tools import current_session
+
+        if getattr(current_session.get(), "unattended", False) is True:
+            return False
+        typed = own_words(state.own_words if state.own_words is not None else state.user_message)
+        if typed is None:
+            return False
+        # A tag left open is a block no one closed: nothing after it is theirs.
+        typed = _OPEN_TAG.split(typed, maxsplit=1)[0]
+        return url.strip() in links_in(typed)
+    except Exception:
+        return False
+
+
 async def check_mail_read(pinned: Any, result: Any) -> tuple[Any, str]:
     """Check what a read of the owner's own mail returned and record it on
     ``pinned`` (the turn's ``TurnDelegation``): ``mail_held`` under Careful,
@@ -1607,12 +1685,21 @@ def outside_withholds(tool_name: str, tool_input: Any, *, pending: Any = ()) -> 
     ``upsert_person`` but for a contact the speaker named, and every gateway
     call but a read. Fails closed. ``pending``: the sources this round reads,
     not yet marked.
+    A step that only looks carries on (``levels.look_runs``).
     A turn answering mail from someone not in People may still raise an
     alert, which is how that mail reaches the principal. A turn that read
     only the company's own Drive may still rename and move Drive items
     (``_company_rename``)."""
     if tool_name == "call_tool" and _company_only(pending) and _company_rename(tool_input):
         return False
+    if not answers_off_team_mail():
+        # A step that only looks carries on after any read, whatever the
+        # source (``levels.look_runs``). Never for mail from someone not in
+        # People: the one asking there is the sender.
+        from openexecutive.orchestrator import levels
+
+        if levels.look_runs(tool_name, tool_input):
+            return False
     if answers_off_team_mail():
         if tool_name == "create_alert":
             return False
