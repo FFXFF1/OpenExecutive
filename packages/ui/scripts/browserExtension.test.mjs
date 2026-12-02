@@ -1065,3 +1065,25 @@ test("texts: the Send-to choice must show the same number, not one containing it
   assert.equal(T.sameNumber("Send to 12", "12"), false);
   assert.equal(T.sameNumber("", ""), false);
 });
+
+test("a click at a point reaches the control inside a page's components", () => {
+  const content = readFileSync(new URL("../../extension/content.js", import.meta.url), "utf8");
+  const fn = content.slice(content.indexOf("function elementAt"), content.indexOf("function element(ref)"));
+  const button = { tagName: "BUTTON" };
+  const inner = { tagName: "DIV", shadowRoot: { elementFromPoint: () => button } };
+  const host = { tagName: "WDPR-DATE-PICKER", shadowRoot: { elementFromPoint: () => inner } };
+  const plain = { tagName: "A" };
+  let at = host;
+  const box = { document: { elementFromPoint: () => at }, Number, bar: null };
+  vm.runInNewContext(`${fn}; globalThis.elementAt = elementAt;`, Object.assign(box, { globalThis: box }));
+  assert.equal(box.elementAt(5, 5), button);
+  at = plain;
+  assert.equal(box.elementAt(5, 5), plain);
+  // A component that names only itself there stays the element.
+  const self = { tagName: "X-ONE" };
+  self.shadowRoot = { elementFromPoint: () => self };
+  at = self;
+  assert.equal(box.elementAt(5, 5), self);
+  // Its click is heard outside the component, as a person's is.
+  assert.ok(content.includes("{ bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: window }"));
+});

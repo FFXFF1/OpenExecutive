@@ -387,7 +387,16 @@
     const shown = bar && bar.isConnected;
     if (shown) bar.remove();
     try {
-      return document.elementFromPoint(x, y);
+      // A page built of components keeps its controls inside their shadow
+      // roots: the document only names the component, and a click on it
+      // never reaches the button inside. Go down to the element itself.
+      let el = document.elementFromPoint(x, y);
+      while (el && el.shadowRoot) {
+        const inner = el.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === el) break;
+        el = inner;
+      }
+      return el;
     } finally {
       if (shown) document.documentElement.appendChild(bar);
     }
@@ -421,7 +430,7 @@
   function click(el) {
     el.scrollIntoView({ block: "center", inline: "center" });
     const r = el.getBoundingClientRect();
-    const at = { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, view: window };
+    const at = { bubbles: true, cancelable: true, composed: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, view: window };
     el.dispatchEvent(new PointerEvent("pointerdown", at));
     el.dispatchEvent(new MouseEvent("mousedown", at));
     if (typeof el.focus === "function") el.focus({ preventScroll: true });
@@ -432,7 +441,8 @@
 
   // A click at a point of the page, on the element there.
   function clickAt(el, x, y) {
-    const at = { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window };
+    // composed: the click is heard outside the component it lands in, as a person's is.
+    const at = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: window };
     el.dispatchEvent(new PointerEvent("pointerdown", at));
     el.dispatchEvent(new MouseEvent("mousedown", at));
     if (typeof el.focus === "function") el.focus({ preventScroll: true });
