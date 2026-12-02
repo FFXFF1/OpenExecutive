@@ -121,3 +121,25 @@ def test_a_link_from_outside_is_not_clickable(sent: list[dict[str, Any]]) -> Non
     text = sent[0]["text"]
     assert "evil.example" not in text and "the updated invoice" in text
     assert text.endswith("[Open it on Home](https://app.example/?card=7)")
+
+
+def test_a_step_held_in_their_chat_links_to_that_chat(
+    sent: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from openexecutive.memory import decision_ledger, session_store
+
+    monkeypatch.setattr(
+        decision_ledger, "get_decision_instance", lambda i: SimpleNamespace(originating_session_id="chat-1"),
+    )
+    owner = {"chat-1": OWNER.id}
+    monkeypatch.setattr(session_store, "get_session_owner", lambda chat, **kw: (chat in owner, owner.get(chat)))
+    held = _alert(tags=["decision_instance:3"])
+    held.source = "decision_scheduling"
+    assert asyncio.run(dispatcher.dispatch_email(held)) is True
+    assert sent[-1]["text"].endswith("[Open it in your chat](https://app.example/?session=chat-1)")
+    # Routed to someone else (an approver): their link is the card.
+    owner["chat-1"] = BEN.id
+    assert asyncio.run(dispatcher.dispatch_email(held)) is True
+    assert sent[-1]["text"].endswith("[Open it on Home](https://app.example/?card=7)")

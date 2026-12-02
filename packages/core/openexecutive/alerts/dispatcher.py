@@ -107,8 +107,9 @@ async def dispatch_email(alert: Alert) -> bool:
     """The alert to its person's own address (``_alert_person``), outside
     their quiet hours like the chat DM (``_awake_for``), the way a brief
     reaches them (``scheduler.runner.deliver_to_person``, email only),
-    with the headline as the subject and a link to the card on Home."""
-    from openexecutive.alerts.card_refs import card_url, keep_app_links
+    with the headline as the subject and a link to where it is answered
+    (``card_refs.open_link``)."""
+    from openexecutive.alerts.card_refs import keep_app_links, open_link
     from openexecutive.scheduler.runner import deliver_to_person
 
     try:
@@ -121,9 +122,12 @@ async def dispatch_email(alert: Alert) -> bool:
         # The headline and body quote outside mail and pages: like a brief,
         # only links into the app stay clickable.
         text = keep_app_links(_format_broadcast_body(alert))
-        link = card_url(alert.id) if alert.id is not None else ""
+        # Where it is answered: the chat a held step came from when it is
+        # theirs, the run that failed, else the card on Home
+        # (card_refs.card_target).
+        link, words = open_link(alert, person.id)
         if link:
-            text += f"\n\n[Open it on Home]({link})"
+            text += f"\n\n[{words}]({link})"
         subject = f"Urgent: {alert.headline}" if str(alert.severity) == "urgent" else alert.headline
         delivery = await deliver_to_person(person, text, label=subject, email_only=True)
     except Exception:
