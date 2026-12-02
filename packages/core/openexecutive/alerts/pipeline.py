@@ -460,17 +460,26 @@ async def evaluate_and_dispatch(
         _landed(alert_id)
         return decision, alert_id
     _landed(alert.superseded_by_alert_id or alert_id)
+    from openexecutive.alerts import card_talk
+
     if alert.superseded_by_alert_id is not None:
         # It joined an open card on its topic (alerts.one_card). A grave one
         # (a fraud warning), or a message passed on to its reader, still
         # reaches them, on the card it joined.
         logger.info("alerts.pipeline alert=%d joined alert=%d", alert_id, alert.superseded_by_alert_id)
         survivor = store.get_alert(alert.superseded_by_alert_id, db_path=path)
+        if survivor is not None and survivor.id is not None:
+            # The card it joined may now show the newer subject: its title
+            # line is written again, whether or not anyone is told.
+            card_talk.fill_new(survivor.id, db_path=path)
         notify = event.as_written or decision.severity.value in _REDISPATCH_SEVERITIES
         if not notify or survivor is None:
             return decision, alert_id
         alert = survivor
 
+    # A card about something that came in goes out under its title line
+    # (alerts.card_talk), not the subject it was made from.
+    alert = await card_talk.titled(alert, db_path=path)
     await dispatcher.dispatch_all(
         alert,
         effective_channels,

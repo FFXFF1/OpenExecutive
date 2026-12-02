@@ -140,6 +140,9 @@ def _no_card_answers_model(monkeypatch: pytest.MonkeyPatch):
     # What one test's cards left behind never keeps another's from being filled.
     monkeypatch.setattr(card_talk, "_MISSED", {})
     monkeypatch.setattr(card_talk, "_FILLING", set())
+    monkeypatch.setattr(card_talk, "_IN", set())
+    monkeypatch.setattr(card_talk, "_NEW", {})
+    monkeypatch.setattr(card_talk, "_ONCE_MORE", set())
 
 
 @pytest.fixture(autouse=True)

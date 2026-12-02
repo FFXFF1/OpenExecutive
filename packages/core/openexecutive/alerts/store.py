@@ -370,7 +370,9 @@ def search_alerts(
     exclude_source: str | None = None,
 ) -> list[Alert]:
     """Alerts of any status whose headline or body contains every word of
-    ``query`` (case-insensitive, any order), newest first.
+    ``query`` (case-insensitive, any order), newest first. A card titled
+    with its line (``alerts.card_talk``) is still found by the title it was
+    made with (a subject, a reference number).
 
     The match runs in SQL so an old row is as findable as a new one; the
     words are LIKE-escaped, so ``%`` and ``_`` in a query match literally.
@@ -381,12 +383,21 @@ def search_alerts(
         return []
     clauses: list[str] = []
     params: list[object] = []
+    # The title a card was made with, once its line took over; the table is
+    # there once any card has options.
+    with _get_conn(db_path) as conn:
+        kept = {r["name"] for r in conn.execute("PRAGMA table_info(alert_card_options)")}
+    first_title = (
+        "(SELECT o.titled_from FROM alert_card_options o WHERE o.alert_id = alerts.id)"
+        if "titled_from" in kept else ""
+    )
     for word in words:
         pattern = f"%{_like_escape(word.lower())}%"
         clauses.append(
-            "(LOWER(headline) LIKE ? ESCAPE '\\' OR LOWER(body) LIKE ? ESCAPE '\\')"
+            "(LOWER(headline) LIKE ? ESCAPE '\\' OR LOWER(body) LIKE ? ESCAPE '\\'"
+            + (f" OR LOWER({first_title}) LIKE ? ESCAPE '\\')" if first_title else ")")
         )
-        params.extend([pattern, pattern])
+        params.extend([pattern, pattern, *([pattern] if first_title else [])])
     if exclude_source:
         clauses.append("source != ?")
         params.append(exclude_source)

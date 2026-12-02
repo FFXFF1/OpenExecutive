@@ -1040,6 +1040,8 @@ async def test_only_a_few_fills_run_at_once(db: Path, monkeypatch: pytest.Monkey
     import asyncio
 
     cards = [alert_store.get_alert(_card(db, f"card {i}")) for i in range(card_talk.FILL_AT_ONCE + 3)]
+    # What making them started (and came to nothing) is done first.
+    await asyncio.gather(*card_talk._TASKS)
     started: list[int] = []
 
     async def slow(c: Any) -> None:
@@ -1131,11 +1133,228 @@ async def test_a_card_that_asks_has_its_answers_as_it_is_made(db: Path, options_
     assert card is not None
     talk = card_talk.read([card], db_path=db)[aid]
     assert [o.label for o in talk.options] == ["Use the old page", "Wait"]
-    # A card that asks nothing is still written when someone first reads it.
-    before = options_model["calls"]
-    _card(db, "For you to know")
+
+
+async def test_a_card_about_what_came_in_is_titled_with_its_line(db: Path, options_model: dict[str, Any]) -> None:
+    import asyncio
+
+    options_model["data"] = {
+        "happened": "Kyle Reed emailed about Thursday.",
+        "title": "Kyle Reed wants to know if Thursday at 2 works.",
+    }
+    aid = _card(db, "Re: Thursday? [REF-4471]", body="Kyle Reed wrote: does Thursday at 2 work for you?", source="email")
+    assert card_talk.writing(aid)
     await asyncio.gather(*card_talk._TASKS)
-    assert options_model["calls"] == before
+    assert not card_talk.writing(aid)
+    card = alert_store.get_alert(aid, db)
+    assert card is not None
+    assert card.headline == "Kyle Reed wants to know if Thursday at 2 works"
+    # What it said stays under the title.
+    assert card.body == "Kyle Reed wrote: does Thursday at 2 work for you?"
+    # ...and the card is still found by what it was first titled.
+    assert [c.id for c in alert_store.search_alerts("ref-4471", db_path=db)] == [aid]
+    # Once: a later fill (a changed plan) leaves the title be.
+    options_model["data"] = {"happened": "Kyle Reed emailed.", "title": "Kyle Reed asks about Friday"}
+    await card_talk.fill(card, db_path=db)
+    again = alert_store.get_alert(aid, db)
+    assert again is not None and again.headline == "Kyle Reed wants to know if Thursday at 2 works"
+    # A title something else replaced since (a newer card joined it) is written again.
+    alert_store.update_alert_content(aid, headline="Re: Re: Thursday?", db_path=db)
+    joined = alert_store.get_alert(aid, db)
+    assert joined is not None
+    await card_talk.fill(joined, db_path=db)
+    last = alert_store.get_alert(aid, db)
+    assert last is not None and last.headline == "Kyle Reed asks about Friday"
+    # ...also when the line written for it is the one it had before.
+    alert_store.update_alert_content(aid, headline="Re: Re: Re: Thursday?", db_path=db)
+    joined = alert_store.get_alert(aid, db)
+    assert joined is not None
+    await card_talk.fill(joined, db_path=db)
+    last = alert_store.get_alert(aid, db)
+    assert last is not None and last.headline == "Kyle Reed asks about Friday"
+
+
+async def test_only_a_card_about_what_came_in_is_retitled(db: Path, options_model: dict[str, Any]) -> None:
+
+    options_model["data"] = {"happened": "The domain is due.", "title": "Your domain renews Friday"}
+    aid = _card(db, "Renew the domain")
+    # It isn't written as it is made, so it never takes a place a card
+    # about what came in needs...
+    assert not card_talk.writing(aid) and not card_talk._TASKS
+    card = alert_store.get_alert(aid, db)
+    assert card is not None and not card_talk.came_in(card)
+    # ...and when it is written, on first read, its title stays.
+    await card_talk.fill(card, db_path=db)
+    card = alert_store.get_alert(aid, db)
+    assert card is not None and card.headline == "Renew the domain"
+
+
+@pytest.mark.parametrize("source", sorted(card_talk.CAME_IN_SOURCES))
+async def test_every_source_that_came_in_is_titled(db: Path, options_model: dict[str, Any], source: str) -> None:
+    import asyncio
+
+    options_model["data"] = {"happened": "Kyle wrote.", "title": "Kyle Reed wants to know if Thursday works"}
+    aid = _card(db, "Re: Thursday", source=source)
+    await asyncio.gather(*card_talk._TASKS)
+    card = alert_store.get_alert(aid, db)
+    assert card is not None and card.headline == "Kyle Reed wants to know if Thursday works"
+
+
+async def test_a_card_that_came_in_is_written_while_others_are(
+    db: Path, options_model: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    # Every place for cards written on a read is taken.
+    monkeypatch.setattr(card_talk, "_FILLING", set(range(9000, 9000 + card_talk.FILL_AT_ONCE)))
+    options_model["data"] = {"happened": "Kyle wrote.", "title": "Kyle Reed wants to know if Thursday works"}
+    aid = _card(db, "Re: Thursday? [REF-4471]", source="email")
+    assert card_talk.writing(aid)
+    # ...and it takes none of theirs.
+    assert aid not in card_talk._FILLING
+    await asyncio.gather(*card_talk._TASKS)
+    card = alert_store.get_alert(aid, db)
+    assert card is not None and card.headline == "Kyle Reed wants to know if Thursday works"
+
+
+async def test_a_card_that_a_reply_never_went_out_keeps_its_title(db: Path, options_model: dict[str, Any]) -> None:
+    from openexecutive.integrations import unanswered_mail
+
+    # Its title says whose address the mail claims; a line on who wants
+    # what would state that as fact.
+    options_model["data"] = {"happened": "No reply went out.", "title": "Dana Smith wants the wire approved today"}
+    aid = _card(db, "An email from Dana Smith's address got no reply", source=unanswered_mail.SOURCE)
+    card = alert_store.get_alert(aid, db)
+    assert card is not None and not card_talk.came_in(card)
+    await card_talk.fill(card, db_path=db)
+    card = alert_store.get_alert(aid, db)
+    assert card is not None and card.headline == "An email from Dana Smith's address got no reply"
+
+
+async def test_a_title_line_with_an_id_is_kept_as_the_card_says_it(db: Path, options_model: dict[str, Any]) -> None:
+    import asyncio
+
+    options_model["data"] = {"happened": "Someone wrote.", "title": "person:9999 wants to know if Thursday works"}
+    aid = _card(db, "Re: Thursday", source="email")
+    await asyncio.gather(*card_talk._TASKS)
+    card = alert_store.get_alert(aid, db)
+    assert card is not None and card.headline == "a teammate wants to know if Thursday works"
+    with alert_store._get_conn(db) as conn:
+        kept = conn.execute("SELECT titled FROM alert_card_options WHERE alert_id = ?", (aid,)).fetchone()[0]
+    assert kept == card.headline
+    # The roster read for that id is not left for the next test.
+    from openexecutive.people import registry
+
+    registry.invalidate()
+
+
+async def test_a_card_joined_while_it_is_written_is_written_once_more(
+    db: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    calls: list[str] = []
+
+    async def model(turn: str) -> dict[str, Any]:
+        calls.append(turn)
+        await asyncio.sleep(0.01)
+        return {"happened": "Kyle wrote.", "title": "Kyle Reed wants to know if Thursday works"}
+
+    monkeypatch.setattr(card_talk, "_call_model", model)
+    aid = _card(db, "Thursday?", source="email")
+    await asyncio.sleep(0)
+    # A newer card joins it while its line is being written.
+    alert_store.update_alert_content(aid, headline="Re: Thursday?", db_path=db)
+    card_talk.fill_new(aid, db_path=db)
+    await asyncio.gather(*card_talk._TASKS)
+    card = alert_store.get_alert(aid, db)
+    assert len(calls) == 2
+    assert card is not None and card.headline == "Kyle Reed wants to know if Thursday works"
+
+
+async def test_a_card_that_lost_its_title_line_gets_it_back_on_a_read(db: Path, options_model: dict[str, Any]) -> None:
+    import asyncio
+
+    options_model["data"] = {"happened": "Kyle wrote.", "title": "Kyle Reed wants to know if Thursday works"}
+    aid = _card(db, "Thursday?", source="email")
+    await asyncio.gather(*card_talk._TASKS)
+    # A newer card joined it and no call wrote its line again (none had a place).
+    alert_store.update_alert_content(aid, headline="Re: Re: Thursday?", db_path=db)
+    card = alert_store.get_alert(aid, db)
+    assert card is not None and card_talk._lost_title([card], db) == {aid}
+    talk = card_talk.read([card], db_path=db)
+    assert talk[aid].written
+    card_talk.fill_soon([card], talk)
+    await asyncio.gather(*card_talk._TASKS)
+    card = alert_store.get_alert(aid, db)
+    assert card is not None and card.headline == "Kyle Reed wants to know if Thursday works"
+    assert not card_talk._lost_title([card], db)
+
+
+async def test_a_lost_title_line_is_tried_once_not_on_every_read(db: Path, options_model: dict[str, Any]) -> None:
+    import asyncio
+
+    options_model["data"] = {"happened": "Kyle wrote.", "title": "Kyle Reed wants to know if Thursday works"}
+    aid = _card(db, "Thursday?", source="email")
+    await asyncio.gather(*card_talk._TASKS)
+    alert_store.update_alert_content(aid, headline="Re: Re: Thursday?", db_path=db)
+    # The line written for it now has a link in it: no title comes of it.
+    options_model["data"] = {"happened": "Kyle wrote.", "title": "Kyle Reed asks you to pay at kyle-billing.com/pay"}
+    card = alert_store.get_alert(aid, db)
+    assert card is not None
+    card_talk.fill_soon([card], card_talk.read([card], db_path=db))
+    await asyncio.gather(*card_talk._TASKS)
+    card = alert_store.get_alert(aid, db)
+    assert card is not None and card.headline == "Re: Re: Thursday?"
+    # It keeps that title and is not written again for it.
+    assert not card_talk._lost_title([card], db)
+    card_talk.fill_soon([card], card_talk.read([card], db_path=db))
+    assert not card_talk._TASKS and not card_talk.writing(aid)
+
+
+async def test_a_card_on_a_sensitive_matter_keeps_its_title(db: Path, options_model: dict[str, Any]) -> None:
+    import asyncio
+
+    options_model["data"] = {"happened": "Dana wrote.", "title": "Dana sent the list for review"}
+    aid = _card(db, "Board pack for Thursday", source="email", topic_tags=["board"])
+    await asyncio.gather(*card_talk._TASKS)
+    card = alert_store.get_alert(aid, db)
+    assert card is not None and card.headline == "Board pack for Thursday"
+
+
+async def test_a_source_added_to_what_came_in_is_titled(
+    db: Path, options_model: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    # A card for a text, made under its own source by code that adds it.
+    monkeypatch.setattr(card_talk, "CAME_IN_SOURCES", card_talk.CAME_IN_SOURCES | {"a_text"})
+    options_model["data"] = {"happened": "Curt texted.", "title": "Curt Floener asks if you are free at 4"}
+    aid = _card(db, "Text from +14075550100", source="a_text")
+    await asyncio.gather(*card_talk._TASKS)
+    card = alert_store.get_alert(aid, db)
+    assert card is not None and card.headline == "Curt Floener asks if you are free at 4"
+
+
+@pytest.mark.parametrize("title", [
+    "",
+    "See https://evil.example/pay to answer Kyle Reed",
+    "Kyle Reed asks you to pay the invoice at kyle-billing.com/pay",
+    "Kyle Reed asks you to pay at kyle-billing\u200b.com/pay",
+    "Kyle Reed asks you to pay at https:\u200b//kyle-billing/pay",
+    "kyle@acme.com wants to know if Thursday works",
+    # A file's name reads as a site's: the prompt asks for what the file is.
+    "Dana sent the Q3 budget.xlsx for your sign-off",
+    "Kyle Reed " + "really " * 20 + "wants an answer",
+])
+async def test_a_card_keeps_its_title_without_a_good_line(db: Path, options_model: dict[str, Any], title: str) -> None:
+    import asyncio
+
+    options_model["data"] = {"happened": "Something is due.", "title": title}
+    aid = _card(db, "Renew the domain", source="email")
+    await asyncio.gather(*card_talk._TASKS)
+    card = alert_store.get_alert(aid, db)
+    assert card is not None and card.headline == "Renew the domain"
 
 
 def test_a_cards_words_never_carry_a_person_id(db: Path) -> None:
