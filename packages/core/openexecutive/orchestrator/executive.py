@@ -2641,10 +2641,16 @@ class Executive:
             delegation_tools = [*delegation_tools, *reply_card_tools.REPLY_CARD_TOOLS]
             turn_handlers = {**turn_handlers, **reply_card_tools.REPLY_CARD_TOOL_HANDLERS}
         # Tools an installed extension adds (orchestrator/extensions.py): only
-        # on a turn someone is in, never an unattended run or a turn private
-        # to the principal, and only where each tool says it is offered.
-        if not unattended_withheld and not private_turn and not mcp_client and not replaying:
-            extra_tools = extensions.offered_tools(current_session.get())
+        # on a turn someone is in, never a turn private to the principal, and
+        # only where each tool says it is offered. An unattended run a team
+        # person set up themselves (a follow-up they scheduled) gets the ones
+        # that only read and say so (``unattended_read``).
+        if not private_turn and not mcp_client and not replaying:
+            extra_tools = (
+                extensions.offered_unattended_tools(current_session.get())
+                if unattended_withheld
+                else extensions.offered_tools(current_session.get())
+            )
             if extra_tools:
                 delegation_tools = [*delegation_tools, *(t.definition for t in extra_tools)]
                 turn_handlers = {**turn_handlers, **{t.name: t.handler for t in extra_tools}}
