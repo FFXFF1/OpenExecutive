@@ -8094,7 +8094,10 @@ workflows:
     pushed to machines that must boot) is appended to the tool description by
     python_job.offered_definition (cached per process, so the tool prefix
     stays stable) for chat, research and reflection toolkits alike; the description otherwise says only the listed libraries
-    are installed, and the model refused jobs needing scipy and the like. The
+    are installed, and the model refused jobs needing scipy and the like.
+    PYTHON_JOB_EXTRA_COMMANDS (same rules; each a command name with an
+    optional one-word product name, "soffice (LibreOffice)") names command-line tools the
+    runner has, which a job runs with subprocess (ffmpeg, pandoc and the like). The
     workflows group label says jobs work with or without files: "on files"
     alone made the model refuse jobs on data typed into the chat.
     Kept jobs, attachments, metering: run_python_job takes save_as +

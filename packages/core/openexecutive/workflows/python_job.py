@@ -856,19 +856,23 @@ def result_file(job_id: str, name: str) -> Path | None:
 @functools.cache
 def offered_definition() -> dict[str, Any]:
     """TOOL_DEFINITION as this instance offers it: a remote runner with more
-    libraries (PYTHON_JOB_EXTRA_LIBRARIES) names them, or the description's
+    libraries (PYTHON_JOB_EXTRA_LIBRARIES) or command-line tools
+    (PYTHON_JOB_EXTRA_COMMANDS) names them, or the description's
     "only the libraries listed" would have the model refuse jobs the runner
     can do. Fixed per process, so the cached tool prefix stays stable."""
     from openexecutive.config import get_settings
 
     settings = get_settings()
-    extra = settings.python_job_extra_libraries
-    if not (settings.python_job_runner_url and extra):
+    libraries = settings.python_job_extra_libraries
+    commands = settings.python_job_extra_commands
+    if not (settings.python_job_runner_url and (libraries or commands)):
         return TOOL_DEFINITION
-    return {
-        **TOOL_DEFINITION,
-        "description": f"{TOOL_DEFINITION['description']} Also installed here: {extra}.",
-    }
+    description = TOOL_DEFINITION["description"]
+    if libraries:
+        description += f" Also installed here: {libraries}."
+    if commands:
+        description += f" Command-line tools here too (run them with subprocess, files in /in and /out): {commands}."
+    return {**TOOL_DEFINITION, "description": description}
 
 
 PYTHON_JOB_TOOLS: list[dict[str, Any]] = [TOOL_DEFINITION]

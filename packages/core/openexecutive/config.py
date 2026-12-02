@@ -13,6 +13,9 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 # One PYTHON_JOB_EXTRA_LIBRARIES entry: a package name, optionally with its
 # import name when that differs ("scikit-learn (import sklearn)").
 _EXTRA_LIBRARY = re.compile(r"[A-Za-z0-9_.\-]+( \(import [A-Za-z0-9_.]+\))?")
+# One PYTHON_JOB_EXTRA_COMMANDS entry: a command, optionally with the one-word
+# product it belongs to ("soffice (LibreOffice)"), never free text.
+_EXTRA_COMMAND = re.compile(r"[A-Za-z0-9_.\-]+( \([A-Z][A-Za-z0-9\-]{0,30}\))?")
 _MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 
 # Walk up from this file to find the repo root .env. If no .env exists
@@ -149,6 +152,22 @@ def _parse_csv_list(v: Any) -> list[str]:
 # far past any sane value and well inside datetime arithmetic limits.
 MAX_FUTURE_SKEW_HOURS = 24 * 365
 MAX_SIGNAL_AGE_DAYS = 365 * 100
+
+
+def _short_names(v: str | None, item_re: re.Pattern[str], env: str, kind: str) -> str | None:
+    """A short comma-separated list of names for a tool description, or None.
+
+    It goes into a tool description, so only names matching ``item_re``. A bad
+    value is dropped, not fatal: it is optional and the control plane may push
+    it to machines that must still boot."""
+    v = " ".join((v or "").split())
+    if not v:
+        return None
+    items = [item.strip() for item in v.split(",")]
+    if len(v) > 300 or not all(item_re.fullmatch(item) for item in items):
+        logging.getLogger(__name__).warning("%s ignored: not a short comma-separated list of %s", env, kind)
+        return None
+    return ", ".join(items)
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -1030,6 +1049,10 @@ class Settings(BaseSettings):
     # tool's description (e.g. "scipy, scikit-learn (import sklearn)"). Used
     # only with PYTHON_JOB_RUNNER_URL; the local sandbox can't install more.
     python_job_extra_libraries: str | None = Field(None, alias="PYTHON_JOB_EXTRA_LIBRARIES")
+    # Command-line tools the runner has, which a job runs with subprocess
+    # (e.g. "ffmpeg, soffice (LibreOffice), pandoc"), named in the same
+    # description. Used only with PYTHON_JOB_RUNNER_URL.
+    python_job_extra_commands: str | None = Field(None, alias="PYTHON_JOB_EXTRA_COMMANDS")
 
     @field_validator("python_job_runner_url")
     @classmethod
@@ -1050,20 +1073,12 @@ class Settings(BaseSettings):
     @field_validator("python_job_extra_libraries")
     @classmethod
     def _validate_python_job_extra_libraries(cls, v: str | None) -> str | None:
-        # It goes into a tool description, so only package names, each with an
-        # optional import name ("scikit-learn (import sklearn)"). A bad
-        # value is dropped, not fatal: it is optional and the control plane may
-        # push it to machines that must still boot.
-        v = " ".join((v or "").split())
-        if not v:
-            return None
-        items = [item.strip() for item in v.split(",")]
-        if len(v) > 300 or not all(_EXTRA_LIBRARY.fullmatch(item) for item in items):
-            logging.getLogger(__name__).warning(
-                "PYTHON_JOB_EXTRA_LIBRARIES ignored: not a short comma-separated list of package names"
-            )
-            return None
-        return ", ".join(items)
+        return _short_names(v, _EXTRA_LIBRARY, "PYTHON_JOB_EXTRA_LIBRARIES", "package names")
+
+    @field_validator("python_job_extra_commands")
+    @classmethod
+    def _validate_python_job_extra_commands(cls, v: str | None) -> str | None:
+        return _short_names(v, _EXTRA_COMMAND, "PYTHON_JOB_EXTRA_COMMANDS", "command names")
 
     @model_validator(mode="after")
     def _validate_python_job_runner_key(self) -> "Settings":
