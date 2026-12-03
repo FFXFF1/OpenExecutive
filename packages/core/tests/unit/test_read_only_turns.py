@@ -393,3 +393,49 @@ def test_the_gateway_refuses_a_send_on_a_teammates_scheduled_run(
 
     assert "error" in json.loads(asyncio.run(_go()))
     assert reached == []
+
+
+def test_a_teammates_own_followup_keeps_its_message_to_them_in_the_loop(
+    roster: SimpleNamespace,
+) -> None:
+    """Their hourly check's run messaged them itself: in the real loop that
+    is the message the runner sends once, never a card (setter_message)."""
+    from openexecutive.orchestrator import executive as executive_module
+
+    handler = AsyncMock(return_value=json.dumps({"status": "sent"}))
+    dana = people_store.upsert_person(full_name="Dana Other", email="dana@co.example", slack_user_id="U_DANA")
+    people_registry.invalidate()
+    session = Session(unattended=True, run_for_person_id=roster.teammate, message_for_person_id=roster.teammate)
+    uses = [
+        SimpleNamespace(type="tool_use", id="tu-1", name="message_person",
+                        input={"person_id": roster.teammate, "text": "Nothing from Sam this hour."}),
+        SimpleNamespace(type="tool_use", id="tu-2", name="message_person",
+                        input={"person_id": dana, "text": "FYI"}),
+    ]
+    with patch.dict(executive_module._ALL_SKILL_HANDLERS, {"message_person": handler}):
+        provider = _run_loop(session, uses)
+    results = _results(provider)
+    assert json.loads(results["tu-1"])["status"] == "kept"
+    assert session.messages_for_person == ["Nothing from Sam this hour."]
+    # A message to anyone else still waits, as before.
+    assert _held(results["tu-2"])
+    handler.assert_not_awaited()
+
+
+def test_a_teammates_own_followup_keeps_its_mail_to_them_in_the_loop(
+    roster: SimpleNamespace,
+) -> None:
+    import openexecutive.orchestrator.mcp_gateway as gw_module
+
+    session = Session(unattended=True, run_for_person_id=roster.teammate, message_for_person_id=roster.teammate)
+    uses = [SimpleNamespace(
+        type="tool_use", id="tu-1", name="call_tool",
+        input={"name": "google_workspace__send_gmail_message",
+               "arguments": {"to": TEAM_EMAIL, "subject": "Hourly", "body": "Sam wrote back."}},
+    )]
+    gateway, reached = _real_gateway()
+    with patch.object(gw_module, "get_settings", return_value=SimpleNamespace(exec_email_address=EXEC)):
+        provider = _run_loop(session, uses, gateway)
+    assert json.loads(_results(provider)["tu-1"])["status"] == "kept"
+    assert session.messages_for_person == ["Sam wrote back."]
+    assert [n for n, _ in reached if n == "call_tool"] == []

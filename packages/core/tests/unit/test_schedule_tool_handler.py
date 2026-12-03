@@ -376,3 +376,61 @@ def test_a_long_title_is_cut_at_a_word() -> None:
     cut = short_title(long)
     assert cut is not None and len(cut) <= SCHEDULED_TITLE_MAX and cut.endswith("word…")
     assert short_title("   ") is None and short_title(None) is None
+
+
+def test_a_repeat_with_an_end_stops_after_it(session_with_telegram_ref: Session) -> None:
+    """'Check the inbox every hour for the rest of today' was booked as 19
+    one-time follow-ups that hit the per-recipient limit and missed the last
+    hours (Test lab): it is one hourly follow-up that ends with the day."""
+    from openexecutive.memory import episodic
+
+    end = datetime.now(UTC) + timedelta(hours=3)
+    payload = _call({
+        "run_at": _future_iso(), "channel": "telegram", "channel_ref": "42",
+        "intent": "Check the inbox for Sam's reply.", "repeat": "every@1h", "until": end.isoformat(),
+    })
+    assert payload["status"] == "scheduled" and payload["repeat"] == "every@1h"
+    assert datetime.fromisoformat(payload["until"]) == end
+    first = episodic.get_scheduled_action(payload["id"])
+    assert first is not None and first.repeat_until is not None
+
+    # It goes on while the next time is before its end, and carries the end.
+    assert episodic.mark_action_done(first.id)
+    (nxt,) = _pending_others(first.id)
+    assert nxt.repeat_until == first.repeat_until
+
+    # The next time after its end queues nothing.
+    import sqlite3
+
+    past = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    with sqlite3.connect(str(episodic.DB_PATH)) as conn:
+        conn.execute("UPDATE scheduled_actions SET repeat_until = ? WHERE id = ?", (past, nxt.id))
+    assert episodic.mark_action_done(nxt.id)
+    assert episodic.list_scheduled_actions(status="pending") == []
+
+
+def test_a_repeat_with_no_end_says_so(session_with_telegram_ref: Session) -> None:
+    payload = _call({
+        "run_at": _future_iso(), "channel": "telegram", "channel_ref": "42",
+        "intent": "Nudge.", "repeat": "every@1h",
+    })
+    assert payload["until"] == "until cancelled"
+
+
+def test_an_end_before_the_first_time_is_sent_back(session_with_telegram_ref: Session) -> None:
+    payload = _call({
+        "run_at": _future_iso(3600), "channel": "telegram", "channel_ref": "42",
+        "intent": "Nudge.", "repeat": "every@1h", "until": _future_iso(60),
+    })
+    assert "until must be at or after run_at" in payload["error"]
+
+
+def test_an_end_without_a_repeat_is_ignored(session_with_telegram_ref: Session) -> None:
+    from openexecutive.memory import episodic
+
+    payload = _call({
+        "run_at": _future_iso(), "channel": "telegram", "channel_ref": "42",
+        "intent": "Once.", "until": _future_iso(7200),
+    })
+    row = episodic.get_scheduled_action(payload["id"])
+    assert row is not None and row.repeat_until is None and "until" not in payload

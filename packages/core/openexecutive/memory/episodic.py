@@ -107,6 +107,9 @@ class ScheduledAction(BaseModel):
     # occurrence finishes the next is queued (``_queue_next``), until it is
     # cancelled. None runs once.
     repeat: str | None = None
+    # When a repeating one stops (UTC ISO): no occurrence is queued after it
+    # ("every hour for the rest of today"). None repeats until cancelled.
+    repeat_until: str | None = None
     # What the person reads for it on Home and the Schedule page: a short
     # plain line ("See if Alex replied about the launch email"), never the
     # instruction in ``intent_text``. Set by whatever queues a row people see.
@@ -382,8 +385,9 @@ def initialize_db(db_path: Path | None = None) -> None:
             # A task from someone's own chat: theirs and its assignee's to
             # see (attunement.open_loops.visible_to). NULL: the team's.
             ("private_to_person_id", "INTEGER"),
-            # ScheduledAction.repeat.
+            # ScheduledAction.repeat / repeat_until.
             ("repeat", "TEXT"),
+            ("repeat_until", "TEXT"),
             # ScheduledAction.title.
             ("title", "TEXT"),
             # ScheduledAction.read_since / read_since_turn_in.
@@ -1458,6 +1462,7 @@ def insert_scheduled_action(
     repeat: str | None = None,
     private_to_person_id: int | None = None,
     title: str | None = None,
+    repeat_until: str | None = None,
     db_path: Path | None = None,
 ) -> int:
     if channel not in _VALID_SCHEDULED_CHANNELS:
@@ -1480,13 +1485,14 @@ def insert_scheduled_action(
             "INSERT INTO scheduled_actions "
             "(created_at, run_at, channel, channel_ref, intent_text, originating_session_id, "
             "department, kind, assigned_to_person_id, awaiting_response_since, scope_key, "
-            "required_scope, status, created_by_person_id, repeat, private_to_person_id, title) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "required_scope, status, created_by_person_id, repeat, private_to_person_id, title, "
+            "repeat_until) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 now, run_at, channel, channel_ref, intent_text, originating_session_id,
                 department, kind, assigned_to_person_id, awaiting_str, scope_key,
                 required_scope, status, created_by_person_id, repeat or None, private_to_person_id,
-                short_title(title),
+                short_title(title), (repeat_until or None) if repeat else None,
             ),
         )
         return int(cursor.lastrowid or 0)
@@ -1969,6 +1975,18 @@ def mark_action_done(action_id: int, db_path: Path | None = None) -> bool:
         return done
 
 
+def _parse_until(raw: object) -> datetime | None:
+    """A row's ``repeat_until`` as an aware UTC time; None when unset or
+    unreadable (it then repeats until cancelled, as before the column)."""
+    if not raw:
+        return None
+    try:
+        at = datetime.fromisoformat(str(raw))
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+
+
 def _queue_next(conn: sqlite3.Connection, action_id: int) -> int | None:
     """When a repeating follow-up's occurrence finishes (it went, or gave
     up), queue the next one: the same row, at its cadence's next time after
@@ -1986,14 +2004,19 @@ def _queue_next(conn: sqlite3.Connection, action_id: int) -> int | None:
     if run_at is None:
         logger.warning("episodic: repeating follow-up %s has a cadence that can't be read: %r", action_id, spec)
         return None
+    # It ends when they said it would ("for the rest of today"): no
+    # occurrence after that.
+    until = _parse_until(row["repeat_until"])
+    if until is not None and run_at > until:
+        return None
     cursor = conn.execute(
         "INSERT INTO scheduled_actions "
         "(created_at, run_at, channel, channel_ref, intent_text, originating_session_id, "
         "department, kind, assigned_to_person_id, scope_key, required_scope, status, "
-        "created_by_person_id, repeat, title, read_since) "
+        "created_by_person_id, repeat, title, read_since, repeat_until) "
         "SELECT ?, ?, channel, channel_ref, intent_text, originating_session_id, department, kind, "
         "assigned_to_person_id, scope_key, required_scope, 'pending', created_by_person_id, "
-        "repeat, title, ? FROM scheduled_actions WHERE id = ?",
+        "repeat, title, ?, repeat_until FROM scheduled_actions WHERE id = ?",
         (now, run_at.isoformat(), now, action_id),
     )
     return int(cursor.lastrowid or 0) or None

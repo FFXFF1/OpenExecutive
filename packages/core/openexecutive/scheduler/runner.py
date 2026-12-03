@@ -1786,6 +1786,9 @@ async def _run_teammate_followup(
             unattended=True,
             run_for_person_id=creator.id,
             set_by_person_id=_team_setter(creator),
+            # Addressed to them: a send to them the run makes anyway is the
+            # message, sent below once (orchestrator.setter_message).
+            message_for_person_id=creator.id if to_self else None,
         )
         origin = action.originating_session_id or ""
         episodic_context = format_for_prompt(session_id=origin) if origin else ""
@@ -1829,6 +1832,10 @@ async def _run_teammate_followup(
                 episodic_context=episodic_context,
             )).strip()
             if to_self:
+                # What it tried to send them is the message; its reply then
+                # only says it did.
+                if session.messages_for_person:
+                    text = "\n\n".join(dict.fromkeys(session.messages_for_person))
                 if not text:
                     raise RuntimeError("the Executive wrote no message")
                 delivery = await _send_on_plan(creator, [action.channel], text, label="Follow-up")

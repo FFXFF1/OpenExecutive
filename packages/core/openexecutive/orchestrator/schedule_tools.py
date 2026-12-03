@@ -483,8 +483,10 @@ SCHEDULE_FOLLOWUP_TOOL: dict[str, Any] = {
         "scheduled action, never to defer a normal reply. It runs once, unless "
         "they want it again and again (\"from now on\", \"every Monday\", \"each "
         "morning\"): then give repeat, and it comes back at each time until it is "
-        "cancelled; run_at is its first time. Never set a one-time follow-up that "
-        "promises to set up the next one. A recurring piece of work with several "
+        "cancelled; run_at is its first time. One that repeats for a while (\"every "
+        "hour for the rest of today\", \"each morning this week\", \"until 5pm\") is "
+        "ONE follow-up with repeat and until, never a string of one-time ones. Never "
+        "set a one-time follow-up that promises to set up the next one. A recurring piece of work with several "
         "steps (a recap built from mail and the calendar) is a workflow with a "
         "schedule instead. Give run_at in the "
         "company's time zone, as the person said it (\"tomorrow 9am\" is 09:00 "
@@ -533,6 +535,15 @@ SCHEDULE_FOLLOWUP_TOOL: dict[str, Any] = {
                     "(mon..sun), in the company's time zone ('every Monday 9am' is "
                     "'weekly@mon@09:00'), or 'every@Nm' / 'every@Nh' for any interval "
                     "('hourly' is 'every@1h', 'every 15 minutes' is 'every@15m')."
+                ),
+            },
+            "until": {
+                "type": "string",
+                "description": (
+                    "Only with repeat, when it should stop: its last time, in the company's "
+                    "time zone like run_at ('for the rest of today' is 23:59 today, 'until "
+                    "close' or 'until 5pm' is that time today, 'this week' is Sunday 23:59). "
+                    "Leave it out and it repeats until cancelled."
                 ),
             },
             "department": {
@@ -922,6 +933,15 @@ async def handle_schedule_followup(tool_input: dict[str, Any]) -> str:
                 "error": f"repeat {repeat!r} can't be read: use 'daily@HH:MM', 'weekly@DOW@HH:MM' or 'every@Nm' / 'every@Nh' (hourly is 'every@1h').",
             })
     parsed_utc = parsed.astimezone(UTC)
+    until_utc: datetime | None = None
+    until_raw = str(tool_input.get("until") or "").strip()
+    if until_raw and repeat is not None:
+        until = company_time(until_raw)
+        if until is None:
+            return json.dumps({"error": f"until {until_raw!r} can't be read. {COMPANY_TIME_HINT}"})
+        until_utc = until.astimezone(UTC)
+        if until_utc < parsed_utc:
+            return json.dumps({"error": "until must be at or after run_at, its first time"})
 
     now = datetime.now(UTC)
     if parsed_utc <= now:
@@ -941,7 +961,10 @@ async def handle_schedule_followup(tool_input: dict[str, Any]) -> str:
     pending = count_pending_for_channel_ref(channel, channel_ref)
     if pending >= settings.max_pending_per_channel_ref:
         return json.dumps({
-            "error": f"too many pending scheduled actions for this recipient (max {settings.max_pending_per_channel_ref})",
+            "error": (
+                f"too many pending scheduled actions for this recipient (max {settings.max_pending_per_channel_ref}). "
+                "One that comes back again and again is one follow-up with repeat (and until), not one per time."
+            ),
         })
     if count_pending_global() >= settings.max_pending_global:
         return json.dumps({
@@ -976,6 +999,7 @@ async def handle_schedule_followup(tool_input: dict[str, Any]) -> str:
             created_by_person_id=_turn_speaker_id(session),
             repeat=repeat,
             title=title,
+            repeat_until=until_utc.isoformat() if until_utc is not None else None,
         )
     except Exception as exc:
         logger.exception("schedule_followup: insert failed")
@@ -1020,6 +1044,8 @@ async def handle_schedule_followup(tool_input: dict[str, Any]) -> str:
         "run_at": parsed_utc.isoformat(),
         "channel": channel,
         **({"repeat": repeat} if repeat else {"repeat": "none: it runs once"}),
+        **({"until": until_utc.isoformat()} if until_utc is not None
+           else {"until": "until cancelled"} if repeat else {}),
     })
 
 

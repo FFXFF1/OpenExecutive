@@ -260,7 +260,10 @@ def pending_followups_block(session: Any) -> str:
         zone = get_user_timezone()
         lines = []
         for a in rows:
-            again = f" (repeats {a.repeat} until cancelled)" if a.repeat else ""
+            again = (
+                f" (repeats {a.repeat} until {_local(a.repeat_until, zone) if a.repeat_until else 'cancelled'})"
+                if a.repeat else ""
+            )
             lines.append(f"- #{a.id}, {_local(a.run_at, zone)}{again}: {' '.join(a.intent_text.split())[:200]}")
         bookings = _bookings(person)[:_BLOCK_MAX]
         booked_lines = [
@@ -339,7 +342,8 @@ async def handle_list_followups(tool_input: dict[str, Any]) -> str:
     return json.dumps({
         "followups": [
             {"action_id": a.id, "run_at": a.run_at, "says": " ".join(a.intent_text.split())[:200],
-             **({"repeat": a.repeat} if a.repeat else {})}
+             **({"repeat": a.repeat} if a.repeat else {}),
+             **({"until": a.repeat_until} if a.repeat and a.repeat_until else {})}
             for a in rows
         ],
         "booked": [_booking_out(b) for b in bookings[:_LIST_MAX]],

@@ -196,6 +196,12 @@ class Session:
     # name (``extensions.offered_unattended_tools``). None for runs nobody
     # set up, and for runs started by outside mail or texts.
     set_by_person_id: int | None = None
+    # On an unattended run that writes a follow-up for the person who set it
+    # (the runner sends what it wrote to them, once): that person. A send to
+    # them the run makes anyway is kept as the message in
+    # ``messages_for_person`` instead of going twice (``setter_message``).
+    message_for_person_id: int | None = None
+    messages_for_person: list[str] = field(default_factory=list)
     # True for a turn about something private to the principal (mail from one
     # of their contacts, mail they forwarded): an alert raised on it is
     # private to the principal (``alerts.models.PRIVATE_ALERT_TAG``) and it

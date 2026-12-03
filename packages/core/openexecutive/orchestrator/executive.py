@@ -53,6 +53,7 @@ from openexecutive.orchestrator import (
     levels,
     outside_content,
     reply_card_tools,
+    setter_message,
     take_the_lead,
     tool_groups,
     tool_images,
@@ -2684,6 +2685,10 @@ class Executive:
         # reads still go through every gate above.
         if replaying:
             turn_handlers = chat_replay.faked_handlers(turn_handlers, current_session.get())
+        # A follow-up's run that writes the message for the person who set it:
+        # a send to them is that message, which the runner sends once
+        # (setter_message), never a second copy or a card of its own.
+        turn_handlers = setter_message.handlers_for(turn_handlers, current_session.get())
         # Something new came in on a channel (mail, Slack, Telegram, …): with
         # Take the lead on, the reflection looks at it soon, batched.
         origin = str(getattr(current_session.get(), "origin_channel", "") or "")
@@ -3346,6 +3351,9 @@ class Executive:
                 # (outside_content._flag).
                 if levels.decide(reason) == levels.CARD
                 and not levels.only_to_owner(tu["name"], tu["input"])
+                # A follow-up run's message to the person who set it is
+                # kept for the runner's one send (setter_message).
+                and not setter_message.keeps(current_session.get(), tu["name"], tu["input"])
             ]
             held_ids = {tu["id"] for tu, _ in held_uses}
             if held_ids:
@@ -3764,13 +3772,13 @@ class Executive:
             if mcp_tool_uses and self._mcp_gateway is not None:
                 # A teammate's mail with the Executive stays theirs: every
                 # mailbox read the model makes is filtered (teammate_mail).
-                guarded_call_tool = typed_booking_only(booking_offered, guard_call_tool(
+                guarded_call_tool = setter_message.call_tool_for(typed_booking_only(booking_offered, guard_call_tool(
                     take_the_lead.gated_call_tool(self._mcp_gateway.call_tool, source="scheduled")
                     if leading
                     else take_the_lead.asked_call_tool(self._mcp_gateway.call_tool)
                     if asked_checks
                     else self._mcp_gateway.call_tool
-                ))
+                )), current_session.get())
                 _mcp_dispatch = {
                     # An empty search names the groups open_tools opens.
                     "search_tools": tool_groups.searching(self._mcp_gateway.search_tools, deferred_tools),
@@ -3884,13 +3892,13 @@ class Executive:
                 # matters: the gateway's own gates (discovery, deny-list,
                 # recipients), Take the lead's gate on an unattended run, and
                 # the same chip and audit row, as each call happens.
-                script_call = typed_booking_only(booking_offered, guard_call_tool(
+                script_call = setter_message.call_tool_for(typed_booking_only(booking_offered, guard_call_tool(
                     take_the_lead.gated_call_tool(self._mcp_gateway.call_tool, source="scheduled")
                     if leading
                     else take_the_lead.asked_call_tool(self._mcp_gateway.call_tool)
                     if asked_checks
                     else self._mcp_gateway.call_tool
-                ))
+                )), current_session.get())
                 # The Executive's own tools a script may call this turn: the
                 # fixed list, less any this turn is not offered. Each runs
                 # through the turn's handler (Take the lead's gate included).
@@ -3968,6 +3976,7 @@ class Executive:
                         script_reason is not None
                         and levels.decide(script_reason) == levels.CARD
                         and not levels.only_to_owner(probe_name, probe_input)
+                        and not setter_message.keeps(current_session.get(), probe_name, probe_input)
                     ):
                         if isinstance(arguments, dict) and levels.carriable(tool, mcp=not own):
                             held = await asyncio.to_thread(
