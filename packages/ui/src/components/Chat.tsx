@@ -4,6 +4,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useSession } from "next-auth/react";
 import Link from "next/link";
 import Message from "./Message";
+import { ChatActionCards } from "@/components/ActionCards";
+import { heldCardIds } from "@/lib/actionChips";
 import HeldStepsCard, { APPROVE_MESSAGE } from "./HeldStepsCard";
 import { APPROVED_MESSAGE } from "./ChatHeldActionCard";
 import BrowserExtensionCard, { BROWSER_GO_AHEAD } from "./browser/BrowserExtensionCard";
@@ -193,6 +195,8 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   // Inline action chips that arrived for the in-flight assistant message.
   // Reset on every turn; frozen onto the message at `done` event time.
   const [streamingActions, setStreamingActions] = useState<ActionTaken[]>([]);
+  // The cards this turn's held steps wait on, for the live slot.
+  const heldNow = useMemo(() => heldCardIds(streamingActions), [streamingActions]);
   // An offer to do what they keep asking for on a schedule, under the reply
   // to the repeated ask (workflows/repeat_asks.py). Gone once answered or
   // when they send the next message; it stays on Workflows until answered.
@@ -1752,6 +1756,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                   paused={status.show}
                   actions={streamingActions.length > 0 ? streamingActions : undefined}
                   status={liveSlot ?? undefined}
+                  cardsShownBelow
                 />
               ) : (
                 liveSlot && (
@@ -1767,6 +1772,16 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                     </div>
                   </div>
                 )
+              )}
+              {/* A step that waits shows its card at once, before the reply
+                  has any words, and it stays put when they come: one place
+                  for both, lined up under the reply. Approve waits for the
+                  turn to end. */}
+              {heldNow.length > 0 && (streamingContent || liveSlot) && (
+                // The reply has no avatar column on a phone; the progress line's mark is always there.
+                <div className={`-mt-8 mb-8 ${streamingContent ? "sm:pl-11" : "pl-11"}`}>
+                  <ChatActionCards ids={heldNow} lockApprove />
+                </div>
               )}
 
               {stepsPanel}

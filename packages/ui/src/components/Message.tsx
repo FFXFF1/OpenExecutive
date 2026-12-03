@@ -11,7 +11,7 @@ import OverflowMenu from "@/components/ui/OverflowMenu";
 import type { AnswerSources } from "@/lib/answerSources";
 import { htmlLinks, opensInNewTab } from "@/lib/htmlLinks";
 import type { ActionTaken } from "@/lib/api";
-import { dropReplaced, groupActions, opensDetails, type ChipGroup } from "@/lib/actionChips";
+import { dropReplaced, groupActions, heldCardIds, opensDetails, type ChipGroup } from "@/lib/actionChips";
 import { linkCardMentions } from "@/lib/cardMentions";
 import { loadsInline } from "@/lib/markdownImages";
 import { isMailboxLink } from "@/lib/replyCards";
@@ -70,6 +70,9 @@ interface MessageProps {
   // on from there (ChatHeldActionCard). Off while a turn runs.
   onApproveCard?: (id: number, input?: Record<string, string>) => Promise<void> | void;
   approveDisabled?: boolean;
+  // The chat shows this reply's cards itself, under it (a reply still
+  // streaming: the cards stay put from before its first words).
+  cardsShownBelow?: boolean;
 }
 
 // The small text buttons under a message (Copy, Try again, Edit).
@@ -300,16 +303,11 @@ export default function Message({
   memory,
   onApproveCard,
   approveDisabled,
+  cardsShownBelow,
 }: MessageProps) {
   const executiveName = useExecutiveName();
   // Approval cards this reply left, shown under it (ActionCards).
-  const cardIds = useMemo(
-    () =>
-      (actions ?? [])
-        .map((a) => a.decision_id)
-        .filter((id): id is number => typeof id === "number"),
-    [actions],
-  );
+  const cardIds = useMemo(() => heldCardIds(actions ?? []), [actions]);
   // Emails written as you (Act as me), shown under it with Send.
   const chatDrafts = useMemo(
     () => dropReplaced(actions ?? []).flatMap((a) => (a.draft && typeof a.draft.row === "number" ? [a.draft] : [])),
@@ -431,7 +429,7 @@ export default function Message({
 
         {memory}
 
-        {cardIds.length > 0 && <ChatActionCards ids={cardIds} onApprove={onApproveCard} approveDisabled={approveDisabled} />}
+        {cardIds.length > 0 && !cardsShownBelow && <ChatActionCards ids={cardIds} onApprove={onApproveCard} approveDisabled={approveDisabled} />}
 
         {!isStreaming && chatDrafts.map((d) => <ChatDraftCard key={d.row} draft={d} />)}
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chipSummary, dropReplaced, groupActions, opensDetails } from "../src/lib/actionChips.ts";
+import { chipSummary, dropReplaced, groupActions, heldCardIds, opensDetails, otherCardIds } from "../src/lib/actionChips.ts";
 
 const drive = (target) => ({
   tool: "google_workspace__search_drive_files",
@@ -76,4 +76,63 @@ test("a draft written again in the same reply drops the earlier draft's chip", (
   // Nothing replaced: the same list back.
   const plain = [draft(70), draft(71)];
   assert.equal(dropReplaced(plain), plain);
+});
+
+test("a turn's held steps name their cards once each, in the order held", () => {
+  assert.deepEqual(
+    heldCardIds([
+      { decision_id: 7 },
+      { tool: "search", summary: "Searched Drive" },
+      { decision_id: null },
+      { decision_id: 3 },
+      { decision_id: 7 },
+    ]),
+    [7, 3],
+  );
+  assert.deepEqual(heldCardIds([]), []);
+});
+
+test("a card shown while the turn still runs can't be approved until it ends", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = (name) => readFile(new URL(`../src/components/${name}`, import.meta.url), "utf8");
+  // lockApprove turns Approve off with or without a chat handler (the live
+  // slot and a streaming reply pass none); approveDisabled alone still only
+  // stops an Approve that goes through the chat.
+  const card = await src("ChatHeldActionCard.tsx");
+  assert.equal(
+    card.split("busy !== null || lockApprove || (onApprove !== undefined && approveDisabled)").length - 1,
+    2,
+  );
+  // Every kind of card under a running turn is locked alike, and a card
+  // held after the first is loaded when its id arrives.
+  const cards = await src("ActionCards.tsx");
+  assert.equal(cards.split("lockApprove={lockApprove}").length - 1, 4);
+  assert.match(cards, /useActionCards\(ids\.join\(","\)\)/);
+  // What is ticked on an action card is lost when the card is put up again
+  // at the end of the turn (all ticked), so the ticks wait with Approve.
+  assert.match(cards, /onChange=\{\(\) => toggle\(action\.index\)\}\s+disabled=\{busy !== null \|\| lockApprove\}/);
+  assert.match(cards, /checked=\{nextTime\}\s+disabled=\{busy !== null \|\| lockApprove\}/);
+  assert.match(await src("ChatMeetingCard.tsx"), /busy !== null \|\| lockApprove/);
+  assert.match(await src("ChatAppActionCard.tsx"), /busy !== null \|\| lockApprove/);
+  // Edit waits too: the card is put up again when the turn ends, and
+  // changes typed before that would be lost.
+  assert.match(card, /setEditing\(true\)\} disabled=\{busy !== null \|\| lockApprove\}/);
+  const chat = await src("Chat.tsx");
+  assert.match(chat, /<ChatActionCards ids=\{heldNow\} lockApprove \/>/);
+  // One place for it before and after the reply's first words, so it
+  // isn't taken down and loaded again when they arrive.
+  assert.equal(chat.split("ids={heldNow}").length - 1, 1);
+  assert.match(chat, /isStreaming[\s\S]{0,400}cardsShownBelow/);
+});
+
+test("an id that came after the last load isn't taken for another kind of card", () => {
+  // 7 is an action card, 9 is not; both were in the load that finished.
+  assert.deepEqual(otherCardIds([7, 9], [7], "7,9"), [9]);
+  // 3 arrived since: until a load that asked for it is back, nothing says
+  // what kind it is, so it is looked up as none.
+  assert.deepEqual(otherCardIds([7, 9, 3], [7], "7,9"), [9]);
+  assert.deepEqual(otherCardIds([7, 9, 3], [7, 3], "7,9,3"), [9]);
+  assert.deepEqual(otherCardIds([7, 9, 3], [7], "7,9,3"), [9, 3]);
+  assert.deepEqual(otherCardIds([12], [], "1,2"), []);
+  assert.deepEqual(otherCardIds([], [], ""), []);
 });

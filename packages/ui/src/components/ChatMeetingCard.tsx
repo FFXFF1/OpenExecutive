@@ -64,7 +64,8 @@ function fromLocalInput(value: string): string | null {
 
 const APPROVED = new Set(["approved_unchanged", "approved_with_edit", "executed"]);
 
-export default function ChatMeetingCard({ id }: { id: number }) {
+// ``lockApprove``: the turn that proposed it is still running, so no Approve yet.
+export default function ChatMeetingCard({ id, lockApprove = false }: { id: number; lockApprove?: boolean }) {
   const [instance, setInstance] = useState<DecisionInstance | null>(null);
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState("");
@@ -194,7 +195,7 @@ export default function ChatMeetingCard({ id }: { id: number }) {
         </p>
       ) : (
         <div className="mt-4 flex flex-wrap items-center gap-2">
-          <Button variant="primary" onClick={() => void approve()} disabled={busy !== null}>
+          <Button variant="primary" onClick={() => void approve()} disabled={busy !== null || lockApprove}>
             {busy ?? "Approve"}
           </Button>
           {editing ? (
@@ -202,7 +203,7 @@ export default function ChatMeetingCard({ id }: { id: number }) {
               Cancel edit
             </Button>
           ) : (
-            <Button variant="secondary" onClick={openEdit} disabled={busy !== null}>
+            <Button variant="secondary" onClick={openEdit} disabled={busy !== null || lockApprove}>
               Edit
             </Button>
           )}
