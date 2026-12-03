@@ -251,6 +251,35 @@ def test_hold_returns_the_card_and_the_chip_carries_it(monkeypatch: pytest.Monke
     assert levels.waiting_chip(json.dumps({"error": "x"}), label="x") is None
 
 
+def test_a_step_from_a_strangers_message_says_it_came_from_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mail from someone not in People, read for the owner: nobody there
+    asked for the step, so its card says where it came from."""
+    from openexecutive.orchestrator import department_gate, outside_content
+
+    seen: dict[str, Any] = {}
+
+    def fake_hold(requester: Any, tool: str, tool_input: dict[str, Any], verdict: Any, **kw: Any) -> int:
+        seen["why"] = verdict.reason
+        return 7
+
+    monkeypatch.setattr(department_gate, "hold", fake_hold)
+    session = Session(session_id="email:t9", sender_off_team=True, unattended=True)
+    state = outside_content.begin_turn(session, user_message="New mail")
+    try:
+        with set_session(session):
+            result = json.loads(levels.hold("schedule_followup", {"title": "Pay the bill"}, mcp=False,
+                                            reason=levels.STRANGER))
+            not_run = json.loads(levels.not_carriable_error("run_script", levels.STRANGER))["error"]
+        # Someone not in People on the turn itself did ask.
+        signed_in_stranger = Session(from_web_chat=True, web_caller_signed_in=True)
+        assert levels.why(levels.STRANGER, signed_in_stranger) == levels._WHY[levels.STRANGER]
+    finally:
+        outside_content.end_turn(state)
+    assert seen["why"] == "it came from a message sent by someone outside your team"
+    assert "outside your team asked" not in json.dumps(result)
+    assert "came from a message sent by someone outside your team" in not_run
+
+
 def test_hold_that_fails_tells_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
     from openexecutive.orchestrator import department_gate
 

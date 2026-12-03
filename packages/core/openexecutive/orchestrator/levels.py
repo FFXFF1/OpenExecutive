@@ -133,6 +133,31 @@ _WHY: dict[str, str] = {
     SEND_SITE: "it clicks or types on an email or chat site, where that can send a message",
     JOB_SITES: "the job reaches sites on the internet",
 }
+# A step on a turn that answers a message from someone not in People: the
+# message is what it came from, and nobody on the turn asked for it
+# (``why``).
+_FROM_STRANGER = "it came from a message sent by someone outside your team"
+
+
+def why(reason: str, session: Any = None) -> str:
+    """What a card says a step waited for, in the owner's words. A
+    ``STRANGER`` step on a turn that answers someone's message (their mail,
+    read for the owner) came from that message: nobody there asked for it,
+    so the card says so rather than that someone outside the team asked.
+    Never raises."""
+    if reason == STRANGER:
+        try:
+            from openexecutive.orchestrator import outside_content
+
+            if session is None:
+                from openexecutive.orchestrator.schedule_tools import current_session
+
+                session = current_session.get()
+            if outside_content.answers_off_team_mail() and not unrostered_speaker(session):
+                return _FROM_STRANGER
+        except Exception:
+            logger.debug("levels: couldn't tell where a stranger's step came from", exc_info=True)
+    return _WHY.get(reason, "it needs your OK")
 
 # A step the owner approved on a card is being carried out
 # (``take_the_lead.carry_out``): their tap is the OK, so nothing waits again.
@@ -1133,12 +1158,12 @@ def hold_many(
         from openexecutive.orchestrator.schedule_tools import current_session
 
         session = current_session.get()
-    why = _WHY.get(reason, "it needs your OK")
+    waited = why(reason, session)
     requester = _requester(session)
     verdict = department_gate.Verdict(
         run=False,
         approver_person_id=_approver(requester, reason, tool, steps[0], session=session, steps=steps),
-        reason=why,
+        reason=waited,
     )
     try:
         decision_id = department_gate.hold(
@@ -1167,7 +1192,7 @@ def hold_many(
         f" It is one card for all {len(steps)} of these {tool} calls: one tap does them all."
         if len(steps) > 1 else ""
     )
-    return waiting_result(decision_id, why, together=together)
+    return waiting_result(decision_id, waited, together=together)
 
 
 def waiting_result(decision_id: int, why: str, *, together: str = "") -> str:
@@ -1252,10 +1277,10 @@ def waiting_chip(result: str, *, label: str, iteration: int | None = None) -> di
 def not_carriable_error(tool: str, reason: str) -> str:
     """For a step a tap can't carry out (a script, a new server): what the
     model says instead. It is told, never silently dropped."""
-    why = _WHY.get(reason, "it needs your OK")
+    waited = why(reason)
     return json.dumps({
         "error": (
-            f"{tool} was not run here because {why}, and it can't wait on a card. "
+            f"{tool} was not run here because {waited}, and it can't wait on a card. "
             "Say in one line what you would have run and that they can ask for it again "
             "from the web app or their own chat. Do not retry it in this turn."
         )

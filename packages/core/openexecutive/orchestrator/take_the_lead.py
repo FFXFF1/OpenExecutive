@@ -5094,7 +5094,7 @@ def in_app(
         from openexecutive.orchestrator import levels, outside_mode
 
         if noticed and levels.decide(noticed) == levels.CARD:
-            return Hit(noticed, levels._WHY.get(noticed, "of something it read this turn"))
+            return Hit(noticed, levels.why(noticed) if noticed in levels._WHY else "of something it read this turn")
         if holds_more:
             return None
         if topic not in KINDS or levels.turn_level() == outside_mode.TRUST:
