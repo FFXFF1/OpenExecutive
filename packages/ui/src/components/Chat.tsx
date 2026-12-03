@@ -68,6 +68,7 @@ import {
   type LiveTurn,
 } from "@/lib/liveChat";
 import { useLiveChat } from "@/lib/useLiveChat";
+import { useEmbed } from "@/components/embed/EmbedProvider";
 import { useExecutiveName } from "@/components/executive/ExecutiveStatusContext";
 import { confirmRedoText, dropLastTurn, lastTurn, moveFrom, movedAnchor } from "@/lib/chatTurns";
 import { answerSourcesFrom, type AnswerSources } from "@/lib/answerSources";
@@ -176,6 +177,7 @@ const FALLBACK_SUBTITLE =
   "Pick up where we left off — decisions to revisit, drafts to push forward, people to pull in.";
 
 export default function Chat({ onDebugEvent, initialMessages, initialSessionId, initialInput, autoSubmitInitialInput, initialMemoryText, initialFiles, initialFileNotes, onTurnComplete, onTurnStart, initialFind, member, shareRequest, watch, onOpenChat, focusArea, startInFocusArea }: ChatProps) {
+  const embed = useEmbed();
   const { data: session } = useSession();
   const firstName = session?.user?.name?.trim().split(/\s+/)[0];
   const executiveName = useExecutiveName();
@@ -2079,6 +2081,11 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
               Your Executive routes your question to the right specialist
               behind the scenes — you don&apos;t pick which one.
             </InfoTip>
+          </p>
+          {/* Always under the box, so everyone who asks sees it. Embedded,
+              it names the host's product, the one the page is branded as. */}
+          <p className="text-center text-xs text-fg-muted mt-1">
+            {(embed.embedded && embed.init?.productName) || "Open Executive"} is an AI and can make mistakes.
           </p>
         </div>
       </div>
