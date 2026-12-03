@@ -2773,6 +2773,11 @@ memory:
     one else is in reads it, so the notes never reach a reader they weren't
     written for. A new chat from the area's page sends focus_area_id with its
     first turn and is filed before that turn runs.
+    Chat makes and tidies focus areas too (do_in_app make_focus_area,
+    make_topic_a_focus_area, the notes, people and documents actions,
+    remove_chat_from_topic), through the same routes, and find_in_app marks
+    which topics are focus areas. Why - asked to "create a focus area and move
+    the chats", the Executive only had topic actions and made a plain topic.
   session_scoping: |
     Retired. Decisions are standing facts read by everyone's turns, so
     format_for_prompt ignores session_id and renders active initiatives only.
