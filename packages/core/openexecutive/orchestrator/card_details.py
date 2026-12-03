@@ -24,6 +24,9 @@ SERVED_MAX = 20_000
 # The detail that quotes the other side on a reply's card: their words, so a
 # page that prints details as lines sets them apart (``channel_cards``).
 THEY_WROTE = "They wrote"
+# The texts that came in that conversation after a reply was held (the
+# other side's and the person's own): the reply never saw them.
+SINCE_THEN = "Since then"
 # A card's yes button says the step's own verb where it has a plain one, else
 # "Do it"; its no is always "Skip" (``yes_word``).
 YES = "Do it"
@@ -696,7 +699,7 @@ def yes_for(count: int) -> str:
     return YES if count <= 1 else f"Do all {count}"
 
 
-def served(payload: dict[str, Any], *, reader_id: int | None = None) -> dict[str, Any]:
+def served(payload: dict[str, Any], *, reader_id: int | None = None, waiting: bool = True) -> dict[str, Any]:
     """A held step's payload as a page reads it: its details in plain words
     (cards held before this read raw), its title naming the file it works
     on, and no field long enough to be a file's bytes. Approve never reads
@@ -704,17 +707,25 @@ def served(payload: dict[str, Any], *, reader_id: int | None = None) -> dict[str
     owner's private messages: the card keeps only which texts (``replying_to``),
     and their words are read here, as kept now, only for that person
     (``reader_id`` equal to ``acting_for``); no one when the reader isn't
-    known, and nothing once the texts are no longer kept."""
+    known, and nothing once the texts are no longer kept. The same goes for
+    what came in after it was held (``seen_upto``): shown as Since then, so
+    a tap never sends a reply the conversation has moved past unseen, and
+    only while it still ``waiting``: once answered, what came after is
+    history, not news it was decided on."""
     tool_input = payload.get("input")
     if not isinstance(tool_input, dict):
         return payload
     out = dict(payload)
-    they_wrote = ""
-    if reader_id is not None and reader_id == payload.get("acting_for") and payload.get("replying_to"):
+    they_wrote = since = ""
+    if reader_id is not None and reader_id == payload.get("acting_for"):
         with contextlib.suppress(Exception):
+            from openexecutive.orchestrator.text_tools import since_held
             from openexecutive.orchestrator.text_tools import they_wrote as words_of
 
-            they_wrote = words_of(reader_id, payload.get("replying_to"))
+            if payload.get("replying_to"):
+                they_wrote = words_of(reader_id, payload.get("replying_to"))
+            if waiting and payload.get("seen_upto") is not None:
+                since = since_held(reader_id, tool_input.get("conversation_id"), payload.get("seen_upto"))
     steps = held_steps(payload)
     out["details"] = plain_steps(str(payload.get("tool") or ""), steps) + _why(payload, steps)
     to_words = payload.get("to_words")
@@ -724,9 +735,12 @@ def served(payload: dict[str, Any], *, reader_id: int | None = None) -> dict[str
             {**d, "value": to_words.strip()} if isinstance(d, dict) and d.get("field") == "To" else d
             for d in out["details"]
         ]
+    if since.strip():
+        # What came after it was held, right above the reply.
+        out["details"] = [{"field": SINCE_THEN, "value": since.strip(), "quote": True}, *out["details"]]
     if they_wrote.strip():
         # A reply shows what it answers first, then the reply.
-        out["details"] = [{"field": THEY_WROTE, "value": they_wrote.strip()}, *out["details"]]
+        out["details"] = [{"field": THEY_WROTE, "value": they_wrote.strip(), "quote": True}, *out["details"]]
     with contextlib.suppress(Exception):
         out.update(_named(payload, tool_input))
     # What its yes button says, from the step's own line.

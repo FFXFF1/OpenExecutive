@@ -182,10 +182,12 @@ def version(decision_id: int, text: str, instance: Any = None) -> str:
 
 
 def _without_quote(text: str) -> str:
-    """A held step's card without the lines quoting the other side (they
-    open "What I'll do": ``card_text``). They are read from the kept texts
-    when the card is drawn and go when those do, and a tap answers for the
-    step, so they aren't part of the card's version."""
+    """A held step's card without the lines quoting what the other side
+    wrote (they open "What I'll do": ``card_text``): read from the kept
+    texts when the card is drawn, they go as those do, so they aren't part
+    of the card's version. What came in after it was held (Since then) is:
+    a card drawn before a new text came in is shown again with it, not
+    carried out, so a tap never sends a reply that text has overtaken."""
     from openexecutive.orchestrator.card_details import THEY_WROTE
 
     lines = text.split("\n")
@@ -264,8 +266,9 @@ def card_text(decision_id: int, instance: Any = None) -> str | None:
     if not isinstance(payload, dict):
         payload = {}
     lines = [_CLASS_LABEL[instance.decision_class]]
-    # Where the lines quoting the other side sit, when the card has them.
-    quoted: tuple[int, int] | None = None
+    # Where each quote block is (start, count, whether it is Since then):
+    # cut first when the card is long.
+    quoted: list[tuple[int, int, bool]] = []
     if instance.decision_class == "meeting_scheduling":
         title = str(payload.get("title") or "Meeting").strip()[:200]
         lines.append(title)
@@ -326,11 +329,14 @@ def card_text(decision_id: int, instance: Any = None) -> str | None:
         lines += ["", WHY_IT_WAITS, top["waits"][:300], "", WILL_DO]
         for detail in shown.get("details") or []:
             value = str(detail.get("value") or "")
-            if detail.get("field") == card_details.THEY_WROTE and quoted is None:
-                # The other side's words, each line marked as a quote, so a
-                # line of theirs ("To: …") never reads as one of the step's.
+            if detail.get("quote") is True and detail.get("field") in (card_details.THEY_WROTE, card_details.SINCE_THEN):
+                # Texts' words (theirs, and what came after it was held),
+                # each line marked as a quote, so a line of theirs ("To: …")
+                # never reads as one of the step's. Only the blocks served
+                # puts first (``quote``): a step's own field that happens to
+                # be named "Since then" is one of its lines like any other.
                 quote = [f"{detail['field']}:", *(f"> {line}" for line in value.splitlines() if line.strip())]
-                quoted = (len(lines), len(quote))
+                quoted.append((len(lines), len(quote), detail["field"] == card_details.SINCE_THEN))
                 lines += quote
                 continue
             if detail.get("href"):
@@ -348,11 +354,21 @@ def card_text(decision_id: int, instance: Any = None) -> str | None:
             if isinstance(action, dict) and action.get("summary"):
                 lines.append(f"- {str(action['summary'])[:400]}")
     text = "\n".join(lines)
-    if quoted is not None and len(text) > CARD_MAX:
-        # The step itself comes first: what they wrote is left out before
-        # the card is too long to show here at all.
-        start, count = quoted
-        text = "\n".join(lines[:start] + lines[start + count:])
+    # The step itself comes first: the quoted texts are cut, in the order
+    # served puts them (They wrote first), before the card is too long to
+    # show here at all. Only their own lines go. Since then keeps its head
+    # and its newest text, cut short, with a pointer to the app: what came
+    # last is still part of the card, so a newer text still changes it.
+    cut: dict[int, list[str]] = {}
+    for start, count, since in quoted:
+        if len(text) <= CARD_MAX:
+            break
+        for i in range(start, start + count):
+            cut[i] = []
+        if since:
+            newest = lines[start + count - 1].removeprefix("> ")
+            cut[start] = [lines[start], f"> {newest[:80]}{'…' if len(newest) > 80 else ''} (more in the app)"]
+        text = "\n".join(kept for i, line in enumerate(lines) for kept in cut.get(i, [line]))
     if instance.decision_class in _WHOLE_CLASSES and len(text) > CARD_MAX:
         # Too long to show whole: it waits in the app instead.
         return None

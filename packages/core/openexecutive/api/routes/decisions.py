@@ -126,9 +126,10 @@ def _reader(request: Request) -> int | None:
         return None
 
 
-def _served_json(raw: str | None, reader: int | None = None) -> str | None:
+def _served_json(raw: str | None, reader: int | None = None, *, waiting: bool = True) -> str | None:
     """A held step's stored payload (proposed or final) as served to
-    ``reader``, or None when it has no tool input to clean."""
+    ``reader``, or None when it has no tool input to clean. ``waiting``:
+    the card is still waiting on an answer."""
     from openexecutive.orchestrator import card_details
 
     try:
@@ -137,14 +138,14 @@ def _served_json(raw: str | None, reader: int | None = None) -> str | None:
         return None
     if not isinstance(payload, dict) or not isinstance(payload.get("input"), dict):
         return None
-    shown = card_details.served(payload, reader_id=reader)
+    shown = card_details.served(payload, reader_id=reader, waiting=waiting)
     said = payload.get(SAID_INPUT)
     if isinstance(said, dict) and said and not isinstance(payload.get("steps"), list):
         # The step with what was said on its card, for the cards whose
         # Approve sends it (``edits.input``). ``details`` stay the step as
         # filed: what a plain Approve, in chat or on a page, carries out.
         said_details = card_details.served(
-            {**payload, "input": {**payload["input"], **said}}, reader_id=reader,
+            {**payload, "input": {**payload["input"], **said}}, reader_id=reader, waiting=waiting,
         )["details"]
         shown = {**shown, "said_details": said_details}
     return json.dumps(shown, ensure_ascii=False)
@@ -159,7 +160,9 @@ def _served(instance: DecisionInstance, reader: int | None = None) -> DecisionIn
         return instance
     update: dict[str, Any] = {}
     for field in ("proposed_payload_json", "final_payload_json"):
-        shown = _served_json(getattr(instance, field, None), reader)
+        shown = _served_json(
+            getattr(instance, field, None), reader, waiting=instance.status == STATUS_PROPOSED,
+        )
         if shown is not None:
             update[field] = shown
     return instance.model_copy(update=update) if update else instance

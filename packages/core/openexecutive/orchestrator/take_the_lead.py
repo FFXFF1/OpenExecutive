@@ -2978,22 +2978,30 @@ def own_device_for(tool: str, tool_input: dict[str, Any], *, card_of: int | None
     that is known) and who it reaches in words (``to_words``). On the card
     of the person whose device it is (``card_of``), a reply also keeps
     which of their kept texts it answers (``replying_to``, ids only: the
-    words are read when the card is shown, and never for anyone else).
-    Empty for any other step. Never raises."""
+    words are read when the card is shown, and never for anyone else) and
+    the latest text it saw (``seen_upto``), so the card shows what came
+    after. Empty for any other step. Never raises."""
     if tool not in _OWN_DEVICE_TOOLS:
         return {}
     try:
-        from openexecutive.orchestrator.text_tools import _actor, recipient_words, replying_to
+        from openexecutive.orchestrator.text_tools import (
+            _actor,
+            recipient_words,
+            replying_to,
+            seen_upto,
+        )
 
         actor, words = _actor(), recipient_words(tool_input)
         own = isinstance(actor, int) and card_of == actor
         answers = replying_to(tool_input) if own else []
+        seen = seen_upto(tool_input) if own else None
     except Exception:
         return {}
     return {
         **({"acting_for": actor} if isinstance(actor, int) else {}),
         **({"to_words": words} if words else {}),
         **({"replying_to": answers} if answers else {}),
+        **({"seen_upto": seen} if seen is not None else {}),
     }
 
 

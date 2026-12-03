@@ -13195,7 +13195,20 @@ delegation:
     words). card_details.served reads the words as kept now
     (text_tools.they_wrote) and shows them first as "They wrote", only to
     that person (served's reader_id equal to acting_for; /decisions passes
-    the caller), so they go when the texts do (off, 30 days, tidy). A held text is always on its phone owner's own
+    the caller), so they go when the texts do (off, 30 days, tidy). The
+    card also keeps seen_upto (text_tools.seen_upto: the highest id kept
+    in that conversation when it was held), and served shows any text
+    kept after it, and not from before the minute of the newest text it
+    saw (an old text found on a scroll back isn't news), as "Since then" (text_tools.since_held:
+    theirs, the person's own marked "You: ", the latest three, same
+    reader only), so a tap never sends a reply the conversation has moved
+    past unseen; only while the card waits (served's waiting, from
+    /decisions' status), display only, nothing waits on it. Both details carry
+    quote: true (a step's own fields never do); a chat-app card quotes only
+    those and, when it is long, cuts They wrote first and Since then to its
+    head and its newest text, short, with "(more in the app)". They wrote is left out of the card's
+    version (channel_cards._without_quote); Since then is in it, so a tap
+    on a card drawn before a new text came shows the card again with it. A held text is always on its phone owner's own
     card, whatever held it (In training, Careful, a Waits rule, someone
     outside the team; a hold for the asker's role, NOT_OWNER or READ_ONLY,
     stays with the owner): take_the_lead.card_of and levels._approver both

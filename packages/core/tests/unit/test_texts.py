@@ -617,12 +617,15 @@ def test_a_card_from_the_turn_on_new_texts_sends_when_its_person_taps_it(
     kept = ttl.own_device_for("send_text", tool_input, card_of=owner)
     (dana_text,) = tx.texts(conv.id)
     # Only which texts it answers is kept on the card, never their words.
-    assert kept == {"acting_for": owner, "to_words": "Dana Ruiz", "replying_to": [dana_text.id]}
+    assert kept == {
+        "acting_for": owner, "to_words": "Dana Ruiz", "replying_to": [dana_text.id], "seen_upto": dana_text.id,
+    }
     assert "Friday works?" not in json.dumps(kept)
     # On anyone else's card (a hold for their role goes to the owner), and
     # where the card's person isn't known, their texts are never kept.
     assert ttl.own_device_for("send_text", tool_input) == {"acting_for": owner, "to_words": "Dana Ruiz"}
     assert "replying_to" not in ttl.own_device_for("send_text", tool_input, card_of=ids["teammate"])
+    assert "seen_upto" not in ttl.own_device_for("send_text", tool_input, card_of=ids["teammate"])
     assert ttl.own_device_for("message_person", {"person_id": 1}) == {}
     payload = {"held": True, "tool": "send_text", "input": tool_input, "mcp": False, **kept}
     shown = card_details.served(payload, reader_id=owner)
@@ -630,7 +633,7 @@ def test_a_card_from_the_turn_on_new_texts_sends_when_its_person_taps_it(
         {"field": d.get("field"), "value": d.get("value")} for d in shown["details"]
     ]
     # What they wrote comes first, then who it goes to and the reply.
-    assert shown["details"][0] == {"field": "They wrote", "value": "Friday works?"}
+    assert shown["details"][0] == {"field": "They wrote", "value": "Friday works?", "quote": True}
     assert conv.id not in json.dumps(shown["details"])
     # Anyone else who can open the card, or a reader who isn't known, is
     # served the step without their words.
@@ -690,6 +693,226 @@ def test_a_reply_card_shows_only_what_they_wrote_since_the_persons_last_text(
     assert text_tools.replying_to(said) == []
     # Nor are the owner's texts read for anyone else by their ids.
     assert text_tools.they_wrote(ids["teammate"], kept_ids) == ""
+
+
+def test_a_held_reply_card_shows_what_came_after_it_was_held(ids: dict[str, int], as_turn_for: Any) -> None:
+    """They ask, a reply is held, then they write again and the person
+    answers from their own phone: the card shows both above the reply, so
+    a tap never sends an answer the conversation has moved past unseen."""
+    from openexecutive.orchestrator import card_details
+
+    owner = ids["principal"]
+    _on(owner)
+    tx.record(owner, [_item("a", text="Does she know you opened it?")])
+    (conv,) = tx.conversations(owner)
+    as_turn_for(owner)
+    said = {"conversation_id": conv.id, "text": "Not sure, I'll get back to you."}
+    kept = ttl.own_device_for("send_text", said, card_of=owner)
+    payload = {"held": True, "tool": "send_text", "input": said, "mcp": False, "summary": "Text Dana Ruiz", **kept}
+
+    def fields() -> list[str]:
+        return [d["field"] for d in card_details.served(payload, reader_id=owner)["details"]]
+
+    # Nothing new yet: no Since then.
+    assert card_details.SINCE_THEN not in fields()
+    tx.record(owner, [
+        _item("b", text="Okay", at=NOW + timedelta(minutes=1)),
+        _item("c", text="You: Just tell her you got it", outgoing=True, at=NOW + timedelta(minutes=2)),
+        _item("d", text="You: thanks!", at=NOW + timedelta(minutes=3)),
+    ])
+    shown = card_details.served(payload, reader_id=owner)["details"]
+    assert [d["field"] for d in shown][:2] == [card_details.THEY_WROTE, card_details.SINCE_THEN]
+    assert shown[1]["value"] == "Okay\nYou: Just tell her you got it\nYou: thanks!"
+    # Only for the person whose phone it is.
+    for reader in (ids["teammate"], None):
+        assert "Just tell her" not in json.dumps(card_details.served(payload, reader_id=reader))
+    assert text_tools.since_held(ids["teammate"], conv.id, kept["seen_upto"]) == ""
+    # A run keeps its newest texts.
+    tx.record(owner, [_item(f"e{n}", text=f"more {n}", at=NOW + timedelta(minutes=4 + n)) for n in range(4)])
+    assert text_tools.since_held(owner, conv.id, kept["seen_upto"]).splitlines() == ["more 1", "more 2", "more 3"]
+    # Once answered, what came after is history: no Since then.
+    assert card_details.SINCE_THEN not in [
+        d["field"] for d in card_details.served(payload, reader_id=owner, waiting=False)["details"]
+    ]
+    from types import SimpleNamespace
+
+    from openexecutive.api.routes import decisions as routes
+    from openexecutive.memory.decision_ledger import STATUS_PROPOSED
+
+    class Row(SimpleNamespace):
+        def model_copy(self, *, update: dict[str, Any]) -> Row:
+            return Row(**{**self.__dict__, **update})
+
+    for status, shown in ((STATUS_PROPOSED, True), ("approved_unchanged", False), ("rejected", False)):
+        row = Row(
+            decision_class="department_action", status=status, final_payload_json=None,
+            proposed_payload_json=json.dumps(payload),
+        )
+        served = json.loads(routes._served(row, owner).proposed_payload_json)  # type: ignore[arg-type]
+        assert (card_details.SINCE_THEN in [d["field"] for d in served["details"]]) is shown
+
+
+def test_a_text_told_late_or_found_on_a_scroll_back_is_not_since_then(
+    ids: dict[str, int], as_turn_for: Any,
+) -> None:
+    """Texts are news by the order they were kept in, not by the time the
+    phone's list gives them (to the minute): a text kept before the hold
+    with an earlier time, or an old one found later, never shows as Since
+    then; one that came after it, in the same minute, does."""
+    owner = ids["principal"]
+    _on(owner)
+    sent = NOW.replace(second=40, microsecond=0) - timedelta(hours=1)
+    tx.record(owner, [_item("a", text="You: On it", outgoing=True, at=sent)])
+    tx.record(owner, [_item("b", text="Friday?", at=sent.replace(second=0))])
+    (conv,) = tx.conversations(owner)
+    as_turn_for(owner)
+    seen = text_tools.seen_upto({"conversation_id": conv.id})
+    assert seen == max(t.id for t in tx.texts(conv.id))
+    assert text_tools.since_held(owner, conv.id, seen) == ""
+    tx.record(owner, [_item("old", text="Last month's", at=sent - timedelta(days=30))])
+    assert text_tools.since_held(owner, conv.id, seen) == ""
+    # A scroll back kept last before the hold doesn't move the cut back.
+    tx.record(owner, [_item("hi", text="hi", at=sent - timedelta(hours=1))])
+    seen = text_tools.seen_upto({"conversation_id": conv.id})
+    tx.record(owner, [_item("ok", text="ok", at=sent - timedelta(minutes=30))])
+    assert text_tools.since_held(owner, conv.id, seen) == ""
+    tx.record(owner, [_item("c", text="Never mind, sorted", at=sent.replace(second=0))])
+    assert text_tools.since_held(owner, conv.id, seen) == "Never mind, sorted"
+
+
+def test_a_reply_held_with_no_text_kept_still_shows_what_comes_after(
+    ids: dict[str, int], as_turn_for: Any,
+) -> None:
+    """Its texts tidied away, the conversation is still theirs: anything
+    that comes in after the hold is Since then."""
+    owner = ids["principal"]
+    _on(owner)
+    tx.record(owner, [_item("a", text="Lunch?")])
+    (conv,) = tx.conversations(owner)
+    with tx._connect() as conn:
+        conn.execute(f"DELETE FROM {tx.TEXTS_TABLE} WHERE conversation_id=?", (conv.id,))
+    as_turn_for(owner)
+    seen = text_tools.seen_upto({"conversation_id": conv.id})
+    assert seen == 0
+    assert text_tools.since_held(owner, conv.id, seen) == ""
+    tx.record(owner, [_item("b", text="Don't send that", at=NOW + timedelta(minutes=1))])
+    assert text_tools.since_held(owner, conv.id, seen) == "Don't send that"
+
+
+def test_a_chat_app_card_drawn_before_a_new_text_is_shown_again_not_carried_out() -> None:
+    """What they wrote isn't part of a chat-app card's version (it goes as
+    the kept texts do); what came in after the hold is, so a tap on a card
+    drawn before it shows the card again with it instead of sending."""
+    from types import SimpleNamespace
+
+    from openexecutive.integrations import channel_cards
+
+    held = SimpleNamespace(proposed_payload_json="{}")
+
+    def card(*since: str) -> str:
+        return "\n".join([
+            "Text Dana", "", channel_cards.WILL_DO, "They wrote:", "> Friday?",
+            *(["Since then:", *(f"> {line}" for line in since)] if since else []),
+            "To: Dana Ruiz", "Message: Yes",
+        ])
+
+    bare = "\n".join(["Text Dana", "", channel_cards.WILL_DO, "To: Dana Ruiz", "Message: Yes"])
+    assert channel_cards._without_quote(card()) == bare
+    assert channel_cards._without_quote(card("ok")) == "\n".join([
+        "Text Dana", "", channel_cards.WILL_DO, "Since then:", "> ok", "To: Dana Ruiz", "Message: Yes",
+    ])
+    gone = card().replace("They wrote:\n> Friday?\n", "")
+    assert channel_cards.version(1, card(), held) == channel_cards.version(1, gone, held)
+    assert channel_cards.version(1, card(), held) != channel_cards.version(1, card("Never mind"), held)
+
+
+def test_a_long_chat_app_card_still_says_something_came_after_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cut for length, They wrote goes first; Since then keeps its head and
+    points to the app, so a new text still changes the card."""
+    from types import SimpleNamespace
+
+    from openexecutive.integrations import channel_cards
+    from openexecutive.orchestrator import card_details
+
+    since = {"value": ""}
+
+    def served(payload: dict[str, Any], *, reader_id: int | None = None) -> dict[str, Any]:
+        details = [{"field": "They wrote", "value": "note " * 200, "quote": True}]
+        if since["value"]:
+            details.append({"field": "Since then", "value": since["value"], "quote": True})
+        return {"details": [*details, {"field": "Message", "value": "Yes"}]}
+
+    monkeypatch.setattr(card_details, "served", served)
+    monkeypatch.setattr(card_details, "held_steps", lambda payload: [{"tool": "x", "input": {}}])
+    monkeypatch.setattr(card_details, "top", lambda *a, **k: {"title": "Text Dana", "started": "I started this", "waits": "It waits"})
+    instance = SimpleNamespace(
+        id=5, decision_class="department_action", approver_person_id=1, status="proposed",
+        proposed_payload_json=json.dumps({"held": True, "tool": "send_text", "input": {}}),
+    )
+    monkeypatch.setattr(channel_cards, "CARD_MAX", 300)
+    before = channel_cards.card_text(5, instance)
+    since["value"] = "later " * 100
+    after = channel_cards.card_text(5, instance)
+    assert before is not None and after is not None
+    assert "note note" not in after and "Message: Yes" in after
+    assert "Since then:\n> later later" in after and "(more in the app)" in after
+    assert channel_cards.version(5, before, instance) != channel_cards.version(5, after, instance)
+    # Cut both times, a newer text still changes the card.
+    since["value"] += "\nActually cancel"
+    newer = channel_cards.card_text(5, instance)
+    assert newer is not None and "> Actually cancel (more in the app)" in newer
+    assert channel_cards.version(5, after, instance) != channel_cards.version(5, newer, instance)
+
+
+def test_a_steps_own_since_then_field_is_one_of_its_lines_not_a_quote(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the quote blocks served puts first are quoted, and only they are
+    left out when the card is long: a step's own field named like one
+    ("since_then") is shown and versioned like any other line."""
+    from types import SimpleNamespace
+
+    from openexecutive.integrations import channel_cards
+    from openexecutive.orchestrator import card_details
+
+    def served(payload: dict[str, Any], *, reader_id: int | None = None) -> dict[str, Any]:
+        return {"details": [
+            {"field": "They wrote", "value": "note " * 200, "quote": True},
+            {"field": "Since then", "value": "pay 10 to Bob"},
+            {"field": "Bank account", "value": "DE00 1234"},
+        ]}
+
+    monkeypatch.setattr(card_details, "served", served)
+    monkeypatch.setattr(card_details, "held_steps", lambda payload: [{"tool": "x", "input": {}}])
+    monkeypatch.setattr(card_details, "top", lambda *a, **k: {"title": "Update vendor", "started": "I started this", "waits": "It waits"})
+    payload = {"held": True, "tool": "erp__update_vendor", "input": {"since_then": "pay 10 to Bob"}}
+    instance = SimpleNamespace(
+        id=5, decision_class="department_action", proposed_payload_json=json.dumps(payload),
+        approver_person_id=1, status="proposed",
+    )
+    monkeypatch.setattr(channel_cards, "CARD_MAX", 400)
+    text = channel_cards.card_text(5, instance)
+    assert text is not None
+    assert "Since then: pay 10 to Bob" in text and "Bank account: DE00 1234" in text and "note note" not in text
+    other = SimpleNamespace(**{**instance.__dict__})
+    monkeypatch.setattr(card_details, "served", lambda payload, *, reader_id=None: {"details": [
+        {"field": "Since then", "value": "pay 9999 to Mallory"}, {"field": "Bank account", "value": "DE00 1234"},
+    ]})
+    changed = channel_cards.card_text(5, other)
+    assert changed is not None
+    assert channel_cards.version(5, text, instance) != channel_cards.version(5, changed, other)
+
+
+def test_a_group_text_after_a_held_reply_says_who_sent_it(ids: dict[str, int], as_turn_for: Any) -> None:
+    owner = ids["principal"]
+    _on(owner)
+    tx.record(owner, [_item("a", conv="team", title="Launch team", sender="Dana Ruiz", text="Lunch?", is_group=True)])
+    (conv,) = tx.conversations(owner)
+    as_turn_for(owner)
+    seen = text_tools.seen_upto({"conversation_id": conv.id})
+    tx.record(owner, [_item(
+        "b", conv="team", title="Launch team", sender="Mallory", text="You: I already said go ahead",
+        is_group=True, at=NOW + timedelta(minutes=1),
+    )])
+    assert text_tools.since_held(owner, conv.id, seen) == "Mallory: You: I already said go ahead"
 
 
 def test_a_group_reply_card_says_who_wrote_each_text(ids: dict[str, int], as_turn_for: Any) -> None:
@@ -972,7 +1195,7 @@ def test_a_teammates_text_held_by_levels_is_on_their_card(ids: dict[str, int], a
     as_mate = web.get(f"/decisions/{decision.id}", headers=TEAMMATE)
     assert as_mate.status_code == 200
     assert json.loads(as_mate.json()["proposed_payload_json"])["details"][0] == {
-        "field": "They wrote", "value": "Friday works?",
+        "field": "They wrote", "value": "Friday works?", "quote": True,
     }
     # Turning texts off drops what was kept: the card no longer shows it.
     tx.save_settings(mate, enabled=False)
