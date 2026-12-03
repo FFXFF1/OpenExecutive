@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -52,6 +52,7 @@ export default function ProposalCard({
   onApproveWithEdits,
   onAnswer,
   onClosed,
+  onRead,
   busy = false,
   defaultBodyExpanded = false,
   emphasized = false,
@@ -72,6 +73,9 @@ export default function ProposalCard({
   onAnswer?: (p: ProposalItem, answer: string) => Promise<void>;
   // Other cards something said on this one closed (a correction to a watch).
   onClosed?: (alertIds: number[]) => void;
+  // A card that opening reads (`view.clears_on_open`) was opened (true) or
+  // closed again (false), so Home keeps it in place while it is read.
+  onRead?: (p: ProposalItem, open: boolean) => void;
   busy?: boolean;
   // Show the whole body while closed (no clamp) — the first card in the
   // queue, so its full text reads without a click.
@@ -101,6 +105,22 @@ export default function ProposalCard({
   // Something said on the card started the work or closed it: its own
   // buttons go, and it follows that to the end.
   const settled = now !== null && (now.card === null || !(now.card.view?.tell_me ?? false));
+  // A card that opening reads stays on Home while it is open. Home hears it
+  // closed when it is collapsed and also when it goes from the page while
+  // still open (another row of its stack opened, Show fewer, Older hidden),
+  // so it never stays pinned there after it is gone.
+  const readOpen = expanded && Boolean(view?.clears_on_open);
+  const onReadRef = useRef(onRead);
+  useEffect(() => {
+    onReadRef.current = onRead;
+  }, [onRead]);
+  useEffect(() => {
+    if (!readOpen) return;
+    const card = proposal;
+    return () => onReadRef.current?.(card, false);
+    // Only the open/closed change matters: the card it reports is the one opened.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readOpen]);
   // Cards answered on their own card. A roster request is never answered
   // through chat, so what a stranger wrote never seeds a turn.
   if (view?.panel === "new_sender" && proposal.roster_request) {
@@ -313,9 +333,14 @@ export default function ProposalCard({
         <button
           type="button"
           onClick={() => {
-            // Opening a card that is only to know reads it: it stays here
-            // for now and is in Tidied up, with Undo, on the next load.
-            if (!expanded && view?.clears_on_open) void markCardSeen(proposal.alert_id);
+            // Opening a card that is only to know reads it: it stays here,
+            // open, while it is read (a refresh doesn't take it away), and
+            // is in Tidied up, with Undo, once it is closed (the effect on
+            // `readOpen` above tells Home).
+            if (view?.clears_on_open && !expanded) {
+              void markCardSeen(proposal.alert_id);
+              onRead?.(proposal, true);
+            }
             setExpanded((v) => !v);
           }}
           aria-expanded={expanded}

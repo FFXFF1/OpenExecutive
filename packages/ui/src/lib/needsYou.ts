@@ -125,3 +125,21 @@ export function askerName(name: string): string {
   const first = words.find((w) => !/^(dr|mr|mrs|ms|mx|prof)\.?$/i.test(w));
   return first ?? words[0];
 }
+
+// A card that opening reads (`view.clears_on_open`) leaves the server's list
+// the moment it is opened (it is in Tidied up from then). While it is still
+// open on Home it stays where it was, so a refresh (the tab coming back, the
+// minute tick) never pulls it away mid-read. `open` holds each such card and
+// its place in the list when it was opened; one the fresh list still has is
+// left as it is.
+export function keepOpenCards<T extends { alert_id: number }>(
+  fresh: T[],
+  open: ReadonlyMap<number, { card: T; at: number }>,
+): T[] {
+  if (open.size === 0) return fresh;
+  const out = [...fresh];
+  const ids = new Set(fresh.map((c) => c.alert_id));
+  const missing = [...open.values()].filter((o) => !ids.has(o.card.alert_id)).sort((a, b) => a.at - b.at);
+  for (const o of missing) out.splice(Math.min(Math.max(o.at, 0), out.length), 0, o.card);
+  return out;
+}

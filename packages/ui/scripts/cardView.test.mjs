@@ -54,3 +54,11 @@ test("a card someone asked for says why, as the server words it", () => {
   assert.ok(src.includes("view?.why && <WhyYou text={view.why.text}"), "ProposalCard doesn't show Why you");
   assert.ok(src.includes("chatHref(view.why.session_id || null)"), "Why you doesn't link back to the chat");
 });
+
+test("a read-on-open card tells Home it closed, also when it leaves the page open", () => {
+  const src = readFileSync(CARD, "utf8");
+  // The close goes from an effect's cleanup on the open state, which runs on
+  // a collapse and on unmount (a stack row switch, Show fewer, Older hidden).
+  assert.match(src, /if \(!readOpen\) return;[\s\S]{0,80}return \(\) => onReadRef\.current\?\.\(card, false\);/);
+  assert.ok(!src.includes("onRead?.(proposal, !expanded)"), "the close is sent from the effect, not the click");
+});
