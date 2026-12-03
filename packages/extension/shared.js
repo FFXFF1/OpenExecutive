@@ -208,9 +208,6 @@
     return best;
   }
 
-  // How long Stop holds every step.
-  const STOP_MS = 2 * 60 * 1000;
-
   // A sign-in form's fields: a password, a code from their phone, or the
   // account name a sign-in page asks for first.
   const SIGN_IN_AUTOCOMPLETE = /\b(current-password|new-password|one-time-code|username|webauthn)\b/i;
@@ -306,5 +303,5 @@
     }
   }
 
-  root.OE = { sensitiveField, paymentFrame, scaledMasks, signInField, signInFieldKind, signInAreaOf, pickSignInFields, pastSignIn, sendingSite, sendingStop, blockedUrl, openableUrl, originOf, onConnected, managedOrigins, connectedOrigins, squeeze, pickOption, pagePath, workingTab, STOP_MS, PROTOCOL };
+  root.OE = { sensitiveField, paymentFrame, scaledMasks, signInField, signInFieldKind, signInAreaOf, pickSignInFields, pastSignIn, sendingSite, sendingStop, blockedUrl, openableUrl, originOf, onConnected, managedOrigins, connectedOrigins, squeeze, pickOption, pagePath, workingTab, PROTOCOL };
 })(globalThis);

@@ -23,7 +23,7 @@ only ever uses the browser of the person it's working for.
 - Clicking and typing follow the person's Approvals. On an email or chat site,
   where a click can send a message, it goes only on Hands-off, or once they
   approve its card.
-- A **Stop** bar sits at the top of the page while it works.
+- No bar shows on the page while it works. To stop it, press Stop in the chat, or on the workflow's run.
 - Saved workflows can use it too, in the browser of the workflow's creator,
   in the extension's own window. Only the creator can save a workflow with a
   browser step, and it uses their browser only on runs they start or that run

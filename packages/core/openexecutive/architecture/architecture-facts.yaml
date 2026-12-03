@@ -13317,7 +13317,8 @@ browser:
     only with send_ok (Hands-off or an approved card, levels.SEND_SITE),
     pinned to the page it was approved on. The extension never types into
     password, card or code fields, blacks them out of screenshots, never acts
-    on browser or store pages, and its Stop bar holds every step 2 minutes.
+    on browser or store pages. It shows no bar while it works (the Stop bar
+    was taken out in 0.4.13); stopping is the chat's Stop.
   handover: |
     browser_hand_over (browser.handover) gives a step to the person: a
     "Waiting on you" bar with Done and Stop, and a Needs you card
@@ -13348,8 +13349,7 @@ browser:
     and pairing (texts_seen, via the background to an Open Executive tab that
     posts /delegation/texts/seen), and types, sends and confirms a text it is
     handed (texts_send_here). The background keeps Google Messages pinned in
-    the extension's own window while Texts is on; a send is ignored while the
-    Stop bar holds steps.
+    the extension's own window while Texts is on.
   customizing: |
     packages/extension/build.mjs stamps name, icons and version and zips it
     for an operator's own store listing. site-rules.js holds the sending

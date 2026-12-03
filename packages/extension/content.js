@@ -4,8 +4,8 @@
 // next step the Executive wants done (signed in as the person, same origin),
 // hands it to the background, and posts back what happened. On any page it
 // does the steps the background sends it (look, click, type, pick, key,
-// scroll) and shows the Stop bar while it works. A step handed over to the
-// person shows the "Waiting on you" bar until they press Done or Stop.
+// scroll). A step handed over to the person shows the "Waiting on you" bar
+// until they press Done or Stop.
 
 (function () {
   if (window.top !== window) return;
@@ -381,25 +381,19 @@
     return { width: innerWidth, height: innerHeight, x: Math.round(scrollX), y: Math.round(scrollY) };
   }
 
-  // The page's element at a point, looking past the Stop bar.
+  // The page's element at a point.
   function elementAt(x, y) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-    const shown = bar && bar.isConnected;
-    if (shown) bar.remove();
-    try {
-      // A page built of components keeps its controls inside their shadow
-      // roots: the document only names the component, and a click on it
-      // never reaches the button inside. Go down to the element itself.
-      let el = document.elementFromPoint(x, y);
-      while (el && el.shadowRoot) {
-        const inner = el.shadowRoot.elementFromPoint(x, y);
-        if (!inner || inner === el) break;
-        el = inner;
-      }
-      return el;
-    } finally {
-      if (shown) document.documentElement.appendChild(bar);
+    // A page built of components keeps its controls inside their shadow
+    // roots: the document only names the component, and a click on it
+    // never reaches the button inside. Go down to the element itself.
+    let el = document.elementFromPoint(x, y);
+    while (el && el.shadowRoot) {
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
     }
+    return el;
   }
 
   function element(ref) {
@@ -603,41 +597,6 @@
     });
   }
 
-  // ---- The Stop bar ----
-
-  let bar = null;
-  let barTimer = 0;
-  // The bar was showing when a screenshot hid it.
-  let snapped = false;
-
-  function showBar() {
-    if (!bar) {
-      const host = document.createElement("div");
-      host.style.cssText = "all:initial;position:fixed;top:0;left:0;right:0;z-index:2147483647;";
-      const root = host.attachShadow({ mode: "closed" });
-      root.innerHTML = `
-        <style>
-          .b{display:flex;align-items:center;justify-content:center;gap:12px;padding:6px 12px;
-             background:#4f46e5;color:#fff;font:600 13px/1.4 system-ui,sans-serif;}
-          button{all:unset;cursor:pointer;background:#dc2626;color:#fff;border-radius:999px;padding:4px 14px;font:600 13px system-ui,sans-serif;}
-        </style>
-        <div class="b" role="status"><span>Open Executive is working in this tab</span><button type="button">Stop</button></div>`;
-      root.querySelector("button").addEventListener("click", () => {
-        void chrome.runtime.sendMessage({ type: "stop" }).catch(() => undefined);
-        hideBar();
-      });
-      bar = host;
-    }
-    if (!bar.isConnected) document.documentElement.appendChild(bar);
-    clearTimeout(barTimer);
-    barTimer = setTimeout(hideBar, 10000);
-  }
-
-  function hideBar() {
-    clearTimeout(barTimer);
-    bar?.remove();
-  }
-
   /** Where the password, card and code fields (and payment providers'
    * frames) are on screen, in CSS pixels: never shown in a screenshot. */
   function masks() {
@@ -770,10 +729,6 @@
       void hello().then(reply);
       return true;
     }
-    if (msg.type === "stopped") {
-      hideBar();
-      return false;
-    }
     if (msg.type === "signin") {
       // Only the background asks: whether a sign-in form is on the page.
       if (_sender.id !== chrome.runtime.id || _sender.tab) return false;
@@ -808,16 +763,9 @@
       return true;
     }
     if (msg.type === "snap") {
-      // Only the background asks: the Stop bar out of its screenshot.
+      // Only the background asks, before a screenshot.
       if (_sender.id !== chrome.runtime.id || _sender.tab) return false;
-      if (msg.hide) {
-        snapped = Boolean(bar && bar.isConnected);
-        bar?.remove();
-      } else if (snapped && bar) {
-        snapped = false;
-        document.documentElement.appendChild(bar);
-      }
-      // A frame for the page to draw without it before the screenshot, and
+      // A frame for the page to settle before the screenshot, and
       // where its password, card and code fields are, for the background to
       // black out in the picture. A page Chrome isn't drawing (a window
       // behind others, a locked screen) gets no frame: it answers anyway.
@@ -825,7 +773,7 @@
       const answer = () => {
         if (answered) return;
         answered = true;
-        reply({ ok: true, view: viewNow(), masks: msg.hide ? masks() : [] });
+        reply({ ok: true, view: viewNow(), masks: msg.masks ? masks() : [] });
       };
       requestAnimationFrame(() => setTimeout(answer, 30));
       setTimeout(answer, 300);
@@ -869,7 +817,6 @@
         }
       }
       try {
-        showBar();
         return act(msg);
       } catch (e) {
         return { now: { ok: false, error: `That didn't work on this page (${String(e && e.message ? e.message : e).slice(0, 120)}).` } };

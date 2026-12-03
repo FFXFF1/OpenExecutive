@@ -1,7 +1,6 @@
 // Open Executive browser extension: the popup. Connects the Open Executive
 // site in the current tab (after asking it who it is), lists connected sites,
-// lets the person go on after pressing Stop, and turns "Stay connected"
-// (its own window for workflows) on or off.
+// and turns "Stay connected" (its own window for workflows) on or off.
 
 const OE = globalThis.OE;
 const $ = (id) => document.getElementById(id);
@@ -59,9 +58,6 @@ async function render() {
   $("stay").hidden = list.length === 0;
   $("stay-box").checked = stayConnected !== false;
 
-  const { stoppedUntil } = await chrome.storage.session.get("stoppedUntil");
-  $("stopped").hidden = !(typeof stoppedUntil === "number" && stoppedUntil > Date.now());
-
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const origin = OE.originOf(tab?.url);
   $("connect").hidden = true;
@@ -110,11 +106,6 @@ $("stay-box").addEventListener("change", async (e) => {
   // Turning it back on also undoes closing its window.
   if (on) await chrome.storage.session.set({ ownClosed: false });
   await chrome.storage.local.set({ stayConnected: on });
-});
-
-$("resume").addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: "resume" });
-  void render();
 });
 
 void render();

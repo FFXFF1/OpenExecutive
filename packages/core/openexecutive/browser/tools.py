@@ -22,7 +22,7 @@ listing tabs, scrolling and switching tabs only read. The extension never
 types into password, card-number or code fields. On an email or chat site a
 click or typing can send a message, so it goes on Hands-off and otherwise
 waits on the Approve card (``levels.SEND_SITE``), which a tap carries out on
-that same page. It shows a Stop bar on the page while it works. Every answer from a page counts as outside content,
+that same page. Every answer from a page counts as outside content,
 and its audit row is private to the person.
 
 What only the person should do on a page (signing in, a code, a password or
