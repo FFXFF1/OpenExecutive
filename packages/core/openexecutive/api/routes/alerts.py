@@ -1268,16 +1268,49 @@ async def say_on_card(alert_id: int, body: SayBody, request: Request) -> SayResp
 
     Both what they said and what the Executive said back stay on the card.
     """
-    from openexecutive.alerts import card_talk, replan
-    from openexecutive.api import caller as api_caller
-    from openexecutive.api.routes.today import one_card
-
     line = " ".join((body.text or "").split())
     if not line:
         raise HTTPException(status_code=422, detail="Say something first.")
     if len(line) > SAY_MAX_CHARS:
         raise HTTPException(status_code=422, detail=f"Keep it under {SAY_MAX_CHARS} characters.")
     existing = _visible_alert(alert_id, request)
+    # A card only to know leaves Needs you the moment its reader opens it
+    # (``card_seen``), while its reply box is still on screen: their words
+    # on it ("try again") put it back and are taken like on any open card.
+    # When the words can't be taken after all, it goes back to Tidied up.
+    reopened = (
+        existing.status == "resolved"
+        and existing.tidied_reason == READ_REASON
+        and _reads_as_theirs(existing, request)
+        and store.unclear_read(alert_id, READ_REASON)
+    )
+    if not reopened:
+        return await _say_on_card(alert_id, body, request, existing, line)
+    try:
+        return await _say_on_card(alert_id, body, request, store.get_alert(alert_id) or existing, line)
+    except BaseException:
+        if store.set_status_if_open(alert_id, "resolved"):
+            store.stamp_tidied([alert_id], READ_REASON, at=existing.tidied_at)
+        raise
+
+
+def _reads_as_theirs(alert: Alert, request: Request) -> bool:
+    """Whether the caller's read is the one that clears this card: the
+    person it is for (unrouted: whoever clears those), as ``card_seen``."""
+    routed = alert.routed_to_person_id
+    if routed is not None:
+        return routed == _caller_person_id(request)
+    return _caller_clears_anything(request)
+
+
+async def _say_on_card(
+    alert_id: int, body: SayBody, request: Request, existing: Alert, line: str,
+) -> SayResponse:
+    """``say_on_card`` on the card as it reads now (``existing``)."""
+    from openexecutive.alerts import card_talk, replan
+    from openexecutive.api import caller as api_caller
+    from openexecutive.api.routes.today import one_card
+
     kind = card_talk.kind_of(existing)
     if kind == "none":
         raise HTTPException(status_code=409, detail="Use this card's own buttons.")

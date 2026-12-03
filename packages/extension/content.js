@@ -9,8 +9,17 @@
 
 (function () {
   if (window.top !== window) return;
-  if (globalThis.__oeLoaded) return;
+  // A copy from before an update is cut off from the extension and does
+  // nothing any more: the new one (injected on update) takes over.
+  if (globalThis.__oeLoaded && globalThis.__oeAlive?.()) return;
   globalThis.__oeLoaded = true;
+  globalThis.__oeAlive = () => {
+    try {
+      return Boolean(chrome.runtime?.id);
+    } catch {
+      return false;
+    }
+  };
   const OE = globalThis.OE;
 
   // ---- The relay (connected Open Executive sites only) ----

@@ -1387,3 +1387,57 @@ def test_a_cards_words_never_carry_a_person_id(db: Path) -> None:
     alert_store.update_alert_content(aid, headline=f"person:{dana} is waiting", body=f"Ask person:{dana}.", db_path=db)
     again = alert_store.get_alert(aid, db)
     assert again is not None and (again.headline, again.body) == ("Dana Park is waiting", "Ask Dana Park.")
+
+
+def test_words_on_a_card_that_cleared_when_opened_are_taken(
+    client: TestClient, db: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A card only to know leaves Needs you as it is opened, with its reply
+    box still on screen: "try again" typed there puts it back and is taken
+    like on any open card, never "Use this card's own buttons"."""
+    aid = _card(db, needs="fyi", suggested_action="")
+    assert client.post(f"/alerts/{aid}/seen").json() == {"cleared": True}
+    _model(monkeypatch, {"plan": "Run the Vrbo message check again.", "label": "Check again", "reply": "I'll check again."})
+    res = _say(client, aid, "Try again")
+    assert res.status_code == 200, res.text
+    card = alert_store.get_alert(aid)
+    assert card is not None and card.status in ("unread", "read") and card.tidied_reason == ""
+    assert res.json()["card"]["view"]["options"][0]["label"] == "Check again"
+
+
+def test_a_card_closed_another_way_still_takes_no_words(
+    client: TestClient, db: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _model(monkeypatch, {"plan": NEW, "reply": "Done."})
+    aid = _card(db, needs="fyi", suggested_action="")
+    alert_store.set_status_if_open(aid, "dismissed")
+    assert _say(client, aid, "Try again").status_code == 409
+    assert seen["calls"] == 0
+
+
+def test_words_that_cant_be_taken_leave_a_card_read_away_in_tidied_up(
+    client: TestClient, db: Path, monkeypatch: pytest.MonkeyPatch, caller: dict[str, Any],
+) -> None:
+    """Refused after all (here: not theirs to approve), the card goes back
+    to Tidied up rather than back into Needs you."""
+    aid = _card(db, needs="fyi", suggested_action="")
+    assert client.post(f"/alerts/{aid}/seen").json() == {"cleared": True}
+    monkeypatch.setattr(alerts_route, "_may_approve", lambda alert, request: False)
+    read_at = alert_store.get_alert(aid).tidied_at
+    assert _say(client, aid, "Try again").status_code == 403
+    card = alert_store.get_alert(aid)
+    assert card is not None and card.status == "resolved" and card.tidied_reason == alerts_route.READ_REASON
+    # Back as it was, read when it was read.
+    assert card.tidied_at == read_at
+
+
+def test_someone_elses_read_card_isnt_reopened_by_a_viewer(
+    client: TestClient, db: Path, monkeypatch: pytest.MonkeyPatch, caller: dict[str, Any],
+) -> None:
+    seen = _model(monkeypatch, {"plan": NEW, "reply": "Done."})
+    aid = _card(db, needs="fyi", suggested_action="", routed_to_person_id=1)
+    assert client.post(f"/alerts/{aid}/seen").json() == {"cleared": True}
+    caller["person_id"] = 2
+    assert _say(client, aid, "Try again").status_code == 409
+    card = alert_store.get_alert(aid)
+    assert card is not None and card.status == "resolved" and seen["calls"] == 0

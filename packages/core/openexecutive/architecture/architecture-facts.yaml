@@ -13342,6 +13342,11 @@ browser:
     password, card or code fields, blacks them out of screenshots, never acts
     on browser or store pages. It shows no bar while it works (the Stop bar
     was taken out in 0.4.13); stopping is the chat's Stop.
+    When the extension is installed or updated it injects its page script
+    again into the Open Executive tabs already open (since 0.4.14), in place,
+    so nothing typed is lost: the old copy is cut off from the new extension,
+    so its relay would never ask for a step again. A tab that can't take it
+    is reloaded unless it is the active one.
   handover: |
     browser_hand_over (browser.handover) gives a step to the person: a
     "Waiting on you" bar with Done and Stop, and a Needs you card

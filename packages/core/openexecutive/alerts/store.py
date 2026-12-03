@@ -496,6 +496,19 @@ def set_status_if_open(alert_id: int, status: str, db_path: Path | None = None) 
         return cursor.rowcount > 0
 
 
+def unclear_read(alert_id: int, reason: str, db_path: Path | None = None) -> bool:
+    """Put back a card that left Needs you only because its reader opened it
+    (``resolved``, tidied up for ``reason``): open and ``read`` again, as it
+    was a moment before. False when it is missing or closed any other way."""
+    with _get_conn(db_path) as conn:
+        cursor = conn.execute(
+            "UPDATE alerts SET status = 'read', tidied_at = NULL, tidied_reason = '' "
+            "WHERE id = ? AND status = 'resolved' AND tidied_reason = ?",
+            (alert_id, reason),
+        )
+        return cursor.rowcount > 0
+
+
 def close_open_by_source(source: str, status: str, db_path: Path | None = None) -> int:
     """Move every still-open (``unread`` or ``read``) alert of ``source`` to
     ``status``. How many."""
