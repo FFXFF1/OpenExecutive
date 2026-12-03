@@ -74,6 +74,103 @@ def unreadable_document_error(name: str, exc: Exception) -> HTTPException:
     return HTTPException(status_code=422, detail=f"Could not read {name}: {reason}.")
 
 
+async def _through(fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+    """``asyncio.to_thread``, run to its end even when the request is
+    cancelled. A worker thread can't be stopped, so a step of a change must
+    not be taken as never having happened while its thread still runs: this
+    waits for it, and raises only what the step itself raised. A step that
+    finished is kept, and the rest of the change goes on."""
+    return await _to_the_end(asyncio.to_thread(fn, *args, **kwargs))
+
+
+async def _to_the_end(aw: Any) -> Any:
+    """Await ``aw`` to its end, however often the request is cancelled
+    meanwhile, and raise only what it raised itself."""
+    task = asyncio.ensure_future(aw)
+    while True:
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if task.done():
+                return task.result()  # its own result or exception
+            # Cancelled while it still runs: wait for it.
+
+
+async def _roll_back(
+    store: Any,
+    docs_dir: Path,
+    filename: str,
+    kept: dict[str, Any] | None,
+    *,
+    index: bool = True,
+    as_was: dict[str, Any] | None = None,
+) -> None:
+    """Undo a change that didn't go through: the index put back as it was
+    (when ``index``; ``as_was`` names the document still there when no copy
+    of it was kept), then the set-aside copy taken back. Run to its end even
+    when the request is cancelled again while it runs, so a half-undone
+    change is never left behind. Best effort: failures are logged."""
+    from openexecutive.knowledge import doc_record
+
+    async def run() -> None:
+        if index:
+            await _index_as_was(store, docs_dir, filename, kept or as_was)
+        if kept:
+            try:
+                await asyncio.to_thread(doc_record.undo_keep, docs_dir, kept)
+            except Exception:
+                logger.exception("documents: couldn't take back the set-aside copy of %r", filename)
+
+    await _to_the_end(run())
+
+
+async def _index_as_was(
+    store: Any, docs_dir: Path, filename: str, replaced: dict[str, Any] | None
+) -> None:
+    """The new version's chunks went in but its file couldn't be placed: put
+    the index back to the document still there (or to none). Best effort."""
+    from openexecutive.knowledge.loader import UPLOAD_DOMAINS, ingest_file
+    from openexecutive.knowledge.store import ChromaDBStore
+
+    try:
+        if replaced and (docs_dir / filename).is_file():
+            # Replaces this name's chunks whole; with busy_raises, a document
+            # with no text is left with none, and busy parsers raise (logged)
+            # rather than leave it unindexed.
+            domain = replaced.get("domain")
+            await ingest_file(
+                path=docs_dir / filename,
+                store=store,
+                domain=str(domain) if domain in UPLOAD_DOMAINS else "general",
+                collection=ChromaDBStore.COMPANY_COLLECTION,
+                source_name=filename,
+                busy_raises=True,
+            )
+        else:
+            await asyncio.to_thread(
+                store.delete_documents,
+                collection=ChromaDBStore.COMPANY_COLLECTION,
+                where={"filename": filename},
+            )
+    except Exception:
+        logger.exception("documents: couldn't put the index of %r back", filename)
+
+
+def _place(src: Path, dest: Path) -> None:
+    """Put ``src`` at ``dest`` in one step: copied beside it under a dotfile
+    name (which the listing skips), then renamed over it. A copy that fails
+    leaves ``dest`` exactly as it was, never emptied or half-written."""
+    import secrets
+
+    tmp = dest.with_name(f".placing-{secrets.token_hex(6)}{dest.suffix}")
+    try:
+        shutil.copyfile(src, tmp)
+        tmp.replace(dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _read_head(path: Path, size: int) -> bytes:
     with path.open("rb") as f:
         return f.read(size)
@@ -117,8 +214,18 @@ async def upload_document(
         )
 
     tmp_path = await _stage_upload(file, ext)
+    from openexecutive.knowledge import doc_record
+
+    replaced = None
+    name_lock = doc_record.lock_for(safe_filename)
+    locked = False
 
     try:
+        # Inside the try, so a client gone while waiting still has its
+        # staged file removed.
+        who = await _who(request)
+        await name_lock.acquire()
+        locked = True
         from openexecutive.config import get_settings
         from openexecutive.knowledge.isolated import IsolatedError
         from openexecutive.knowledge.loader import ingest_file
@@ -130,6 +237,20 @@ async def upload_document(
             if request and hasattr(request.app.state, "store")
             else ChromaDBStore(persist_directory=settings.vector_store_path)
         )
+
+        company_docs_dir = settings.company_profile_path.parent / "docs"
+        # A document of this name is about to be replaced: keep the one
+        # there now as an earlier copy first, so it can be put back.
+        try:
+            replaced = await _through(
+                _keep_earlier, store, company_docs_dir, safe_filename, "replaced", who
+            )
+        except OSError as exc:
+            logger.exception("documents: couldn't keep the earlier copy of %r", safe_filename)
+            raise HTTPException(
+                status_code=500,
+                detail=f"Couldn't keep a copy of the {safe_filename} already there, so nothing was changed.",
+            ) from exc
 
         # `source_name` — NOT tmp_path.name. The temp file is only a staging
         # buffer so the PDF/DOCX extractors have a real path to open; the
@@ -150,13 +271,36 @@ async def upload_document(
         except IsolatedError as exc:
             # A Word/Excel parse that failed, died or ran out of time, or any
             # file every parser was too busy to try (a PDF otherwise never
-            # raises: it comes back empty, with a note).
+            # raises: it comes back empty, with a note). The document already
+            # there is untouched, so it keeps its record.
+            await _roll_back(store, company_docs_dir, safe_filename, replaced, index=False)
             raise unreadable_document_error(safe_filename, exc) from exc
+        except BaseException:  # cancelled too: the change never happened
+            # It may have written before failing: put the index back too.
+            await _roll_back(store, company_docs_dir, safe_filename, replaced)
+            raise
 
-        company_docs_dir = settings.company_profile_path.parent / "docs"
         company_docs_dir.mkdir(parents=True, exist_ok=True)
         dest = company_docs_dir / safe_filename
-        await asyncio.to_thread(shutil.copyfile, tmp_path, dest)
+        try:
+            await _through(_place, tmp_path, dest)
+        except BaseException:  # cancelled too: the change never happened
+            await _roll_back(store, company_docs_dir, safe_filename, replaced)
+            raise
+        # Logged first, and the bookkeeping run to its end: a request
+        # cancelled now still leaves who did it.
+        _log_change(
+            "replaced" if replaced else "added",
+            safe_filename,
+            who,
+            set_aside_id=replaced["id"] if replaced else None,
+        )
+        try:
+            await _through(
+                doc_record.record_added, company_docs_dir, safe_filename, who, domain=domain
+            )
+        except Exception:
+            logger.exception("documents: couldn't note who added %r", safe_filename)
 
         # Fire the proactive-alerts pipeline. Body is a best-effort excerpt
         # for triage context; PDFs/docx won't decode cleanly and that's fine —
@@ -189,8 +333,11 @@ async def upload_document(
             )
 
     finally:
+        if locked:
+            name_lock.release()
         tmp_path.unlink(missing_ok=True)
 
+    await asyncio.to_thread(doc_record.prune_quietly, company_docs_dir)
     return DocumentUploadResponse(
         filename=safe_filename,
         chunks_indexed=chunks_indexed,
@@ -208,8 +355,9 @@ def _store(request: Request | None) -> Any:
     return ChromaDBStore(persist_directory=get_settings().vector_store_path)
 
 
-def _upload_domains(store: Any) -> dict[str, str]:
+def _upload_domains(store: Any, filename: str | None = None) -> dict[str, str]:
     """filename → domain for uploaded documents, from their chunks' metadata.
+    With ``filename``, only that document's chunks are read.
 
     The domain is only a label on the list; a store that cannot be read
     leaves the list untagged rather than failing it.
@@ -218,7 +366,10 @@ def _upload_domains(store: Any) -> dict[str, str]:
 
     domains: dict[str, str] = {}
     try:
-        rows = store.iter_chunk_metadata(ChromaDBStore.COMPANY_COLLECTION)
+        rows = store.iter_chunk_metadata(
+            ChromaDBStore.COMPANY_COLLECTION,
+            where={"filename": filename} if filename else None,
+        )
     except Exception:
         logger.exception("documents: could not read upload domains")
         return domains
@@ -238,11 +389,272 @@ async def list_documents(request: Request = None) -> dict:  # type: ignore[assig
     docs_dir = settings.company_profile_path.parent / "docs"
     docs = list_company_docs(docs_dir)
     domains = await asyncio.to_thread(_upload_domains, _store(request)) if docs else {}
+    from openexecutive.knowledge.doc_record import added_by
+
+    try:
+        added = await asyncio.to_thread(added_by, docs_dir) if docs else {}
+    except OSError:
+        # Who added what is a label on the list: a passing read error leaves
+        # it off rather than failing the list.
+        logger.warning("documents: couldn't read who added each document", exc_info=True)
+        added = {}
     return {
         "documents": [
-            {**doc, "source": "upload", "domain": domains.get(doc["filename"])} for doc in docs
+            {
+                **doc,
+                "source": "upload",
+                "domain": domains.get(doc["filename"]),
+                "added_by": (added.get(doc["filename"]) or {}).get("name"),
+            }
+            for doc in docs
         ]
     }
+
+
+# ---------------------------------------------------------------------------
+# Earlier copies: a document replaced by a new upload of the same name, or
+# removed, is kept (``knowledge.doc_record``) so anyone can read it and put it
+# back. Declared before ``/documents/{filename}`` so "earlier" is never read
+# as an uploaded file's name.
+# ---------------------------------------------------------------------------
+
+
+def _docs_dir() -> Path:
+    from openexecutive.config import get_settings
+
+    return get_settings().company_profile_path.parent / "docs"
+
+
+async def _who(request: Request | None) -> Any:
+    """Who is making this change, from the signed-in caller. The People
+    reads run off the event loop."""
+    from openexecutive.knowledge.doc_record import Who, who_for_person
+
+    if request is None:
+        return Who()
+    from openexecutive.api.routes.chat import _resolve_caller_person_id
+
+    def look_up() -> Any:
+        return who_for_person(_resolve_caller_person_id(request))
+
+    return await asyncio.to_thread(look_up)
+
+
+def _log_change(
+    how: str,
+    filename: str,
+    who: Any,
+    *,
+    earlier_id: str | None = None,
+    set_aside_id: str | None = None,
+) -> None:
+    """An Activity row for a change to the company documents."""
+    try:
+        from openexecutive.audit import log_event
+
+        by = who.name or "Someone"
+        verbs = {
+            "added": "added",
+            "replaced": "uploaded a new version of",
+            "removed": "removed",
+            "put_back": "put back an earlier copy of",
+            "discarded": "deleted an earlier copy of",
+        }
+        log_event(
+            "company_document_changed",
+            f"{by} {verbs.get(how, how)} {filename}",
+            actor="user",
+            details={
+                "how": how,
+                "filename": filename,
+                "person_id": who.person_id,
+                "earlier_id": earlier_id,
+                "set_aside_id": set_aside_id,
+            },
+        )
+    except Exception:
+        logger.warning("documents: couldn't log the change to %r", filename, exc_info=True)
+
+
+def _keep_earlier(
+    store: Any, docs_dir: Path, filename: str, how: Any, who: Any
+) -> dict[str, Any] | None:
+    """``doc_record.keep_earlier``, with the domain the document is indexed
+    under now (from its chunks, as ``GET /documents`` reads it), so a
+    document added before the record was kept is put back where it was."""
+    from openexecutive.knowledge.doc_record import keep_earlier
+
+    domain = (
+        _upload_domains(store, filename).get(filename) if (docs_dir / filename).is_file() else None
+    )
+    return keep_earlier(docs_dir, filename, how, who, domain=domain)
+
+
+def _entry_out(e: dict[str, Any]) -> dict[str, Any]:
+    _by = e.get("by")
+    by: dict[str, Any] = _by if isinstance(_by, dict) else {}
+    _first = e.get("added_by")
+    first: dict[str, Any] = _first if isinstance(_first, dict) else {}
+    return {
+        "id": e["id"],
+        "filename": e["filename"],
+        "how": e.get("how"),
+        "by": by.get("name"),
+        "at": e.get("at"),
+        "added_by": first.get("name"),
+        "added_at": e.get("added_at"),
+        "size_bytes": e.get("size_bytes"),
+    }
+
+
+@router.get("/documents/earlier")
+async def list_earlier_documents() -> dict:
+    """Earlier copies of replaced or removed documents, newest first."""
+    from openexecutive.knowledge.doc_record import earlier_copies
+
+    rows = await asyncio.to_thread(earlier_copies, _docs_dir())
+    return {"earlier": [_entry_out(e) for e in rows]}
+
+
+def _earlier_or_404(entry_id: str) -> tuple[dict[str, Any], Path]:
+    from openexecutive.knowledge.doc_record import earlier_path, find_earlier
+
+    docs_dir = _docs_dir()
+    entry = find_earlier(docs_dir, entry_id)
+    path = earlier_path(docs_dir, entry) if entry else None
+    if entry is None or path is None:
+        raise HTTPException(status_code=404, detail="Earlier copy not found")
+    return entry, path
+
+
+@router.get("/documents/earlier/{entry_id}", response_model=CompanyDocContent)
+async def get_earlier_document(entry_id: str) -> CompanyDocContent:
+    """An earlier copy's text, as the document page shows a document's."""
+    from openexecutive.knowledge.isolated import IsolatedError
+    from openexecutive.knowledge.loader import extract_text_from_file_async
+
+    entry, path = await asyncio.to_thread(_earlier_or_404, entry_id)
+    filename = str(entry["filename"])
+    # Read through a copy named like the document: the readers pick the
+    # parser by the file's own suffix.
+    with tempfile.TemporaryDirectory() as tmp:
+        named = Path(tmp) / filename
+        try:
+            await asyncio.to_thread(shutil.copyfile, path, named)
+        except FileNotFoundError as exc:  # pruned since it was looked up
+            raise HTTPException(status_code=404, detail="Earlier copy not found") from exc
+        try:
+            content = await extract_text_from_file_async(named, busy_raises=True)
+        except IsolatedError as exc:
+            raise unreadable_document_error(filename, exc) from exc
+    if not content.strip():
+        content = "_No text could be read from this document._"
+    return CompanyDocContent(filename=filename, content=content)
+
+
+@router.post("/documents/earlier/{entry_id}/put-back", response_model=DocumentUploadResponse)
+async def put_back_earlier_document(
+    entry_id: str,
+    request: Request = None,  # type: ignore[assignment]
+) -> DocumentUploadResponse:
+    """Put an earlier copy back under its name. A document of that name
+    there now is kept as an earlier copy in turn, so nothing is lost."""
+    from openexecutive.knowledge import doc_record
+    from openexecutive.knowledge.isolated import IsolatedError
+    from openexecutive.knowledge.loader import UPLOAD_DOMAINS, ingest_file
+    from openexecutive.knowledge.store import ChromaDBStore
+
+    entry, _path = await asyncio.to_thread(_earlier_or_404, entry_id)
+    filename = str(entry["filename"])
+    docs_dir = _docs_dir()
+    who = await _who(request)
+    async with doc_record.lock_for(filename):
+        # Read again under the lock: another change may have used it up.
+        entry, path = await asyncio.to_thread(_earlier_or_404, entry_id)
+        domain = entry.get("domain") if entry.get("domain") in UPLOAD_DOMAINS else "general"
+        with tempfile.TemporaryDirectory() as tmp:
+            # Staged before anything changes, so the copy being put back is
+            # in hand whatever happens to the earlier copies after this.
+            staged = Path(tmp) / filename
+            try:
+                await asyncio.to_thread(shutil.copyfile, path, staged)
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=404, detail="Earlier copy not found") from exc
+            try:
+                replaced = await _through(
+                    _keep_earlier, _store(request), docs_dir, filename, "replaced", who
+                )
+            except OSError as exc:
+                logger.exception("documents: couldn't keep the earlier copy of %r", filename)
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Couldn't keep a copy of the {filename} there now, so nothing was changed.",
+                ) from exc
+            try:
+                chunks_indexed = await ingest_file(
+                    path=staged,
+                    store=_store(request),
+                    domain=str(domain),
+                    collection=ChromaDBStore.COMPANY_COLLECTION,
+                    source_name=filename,
+                    busy_raises=True,
+                )
+            except IsolatedError as exc:
+                await _roll_back(_store(request), docs_dir, filename, replaced, index=False)
+                raise unreadable_document_error(filename, exc) from exc
+            except BaseException:  # cancelled too: the change never happened
+                # It may have written before failing: put the index back too.
+                await _roll_back(_store(request), docs_dir, filename, replaced)
+                raise
+            try:
+                docs_dir.mkdir(parents=True, exist_ok=True)
+                await _through(_place, staged, docs_dir / filename)
+            except BaseException:  # cancelled too: the change never happened
+                await _roll_back(_store(request), docs_dir, filename, replaced)
+                raise
+
+        # Bookkeeping only: the put-back has gone through either way.
+        # Logged first, and the bookkeeping run to its end: a request
+        # cancelled now still leaves who did it.
+        _log_change(
+            "put_back",
+            filename,
+            who,
+            earlier_id=entry_id,
+            set_aside_id=replaced["id"] if replaced else None,
+        )
+        # Each step on its own: one failing doesn't skip the other.
+        try:
+            await _through(doc_record.forget_earlier, docs_dir, entry_id)
+        except Exception:
+            logger.exception("documents: couldn't drop the put-back copy of %r", filename)
+        try:
+            await _through(doc_record.record_put_back, docs_dir, entry, who)
+        except Exception:
+            logger.exception("documents: couldn't record putting back %r", filename)
+    await asyncio.to_thread(doc_record.prune_quietly, docs_dir)
+    return DocumentUploadResponse(
+        filename=filename, chunks_indexed=chunks_indexed, domain=str(domain), status="indexed"
+    )
+
+
+@router.delete("/documents/earlier/{entry_id}")
+async def delete_earlier_document(
+    entry_id: str,
+    request: Request = None,  # type: ignore[assignment]
+) -> dict:
+    """Delete an earlier copy for good, like deleting a document."""
+    from openexecutive.knowledge import doc_record
+
+    entry, _path = await asyncio.to_thread(_earlier_or_404, entry_id)
+    filename = str(entry["filename"])
+    who = await _who(request)
+    async with doc_record.lock_for(filename):
+        # Read again under the lock: a put-back may have used it up.
+        await asyncio.to_thread(_earlier_or_404, entry_id)
+        await _through(doc_record.forget_earlier, _docs_dir(), entry_id)
+        _log_change("discarded", filename, who, earlier_id=entry_id)
+    return {"deleted": entry_id}
 
 
 # ---------------------------------------------------------------------------
@@ -487,14 +899,56 @@ async def delete_document(
     if not path.exists():
         raise HTTPException(status_code=404, detail="Document not found")
 
-    store = (
-        request.app.state.store
-        if request and hasattr(request.app.state, "store")
-        else ChromaDBStore(persist_directory=settings.vector_store_path)
-    )
-    store.delete_documents(
-        collection=ChromaDBStore.COMPANY_COLLECTION,
-        where={"filename": safe},
-    )
-    path.unlink()
-    return {"deleted": safe}
+    # Kept as an earlier copy first, so it can be put back.
+    from openexecutive.knowledge import doc_record
+
+    who = await _who(request)
+    async with doc_record.lock_for(safe):
+        if not path.exists():
+            raise HTTPException(status_code=404, detail="Document not found")
+        store = (
+            request.app.state.store
+            if request and hasattr(request.app.state, "store")
+            else ChromaDBStore(persist_directory=settings.vector_store_path)
+        )
+        try:
+            kept = await _through(_keep_earlier, store, docs_dir, safe, "removed", who)
+        except OSError:
+            # A copy that can't be kept (a full disk) never stops a removal:
+            # it goes ahead without one, and Activity still says who did it.
+            logger.warning(
+                "documents: couldn't keep a copy of %r; removing it without one", safe, exc_info=True
+            )
+            kept = None
+        # What the document is indexed as, should it have to be indexed again.
+        as_was = (
+            None
+            if kept
+            else {"domain": (await asyncio.to_thread(_upload_domains, store, safe)).get(safe)}
+        )
+
+        # The chunks first, so a removed document never stays in retrieval.
+        try:
+            await _through(
+                store.delete_documents,
+                collection=ChromaDBStore.COMPANY_COLLECTION,
+                where={"filename": safe},
+            )
+        except BaseException:  # cancelled too: the change never happened
+            await _roll_back(store, docs_dir, safe, kept, index=False)
+            raise
+        try:
+            path.unlink()
+        except BaseException:  # cancelled too: the change never happened
+            # Still there: index it again and take the set-aside back.
+            await _roll_back(store, docs_dir, safe, kept, as_was=as_was)
+            raise
+        if not kept:
+            # No earlier copy to carry who added it: drop it with the file.
+            try:
+                await _through(doc_record.forget_added, docs_dir, safe)
+            except Exception:
+                logger.exception("documents: couldn't drop who added %r", safe)
+        _log_change("removed", safe, who, set_aside_id=kept["id"] if kept else None)
+    await asyncio.to_thread(doc_record.prune_quietly, docs_dir)
+    return {"deleted": safe, "earlier_id": kept["id"] if kept else None}

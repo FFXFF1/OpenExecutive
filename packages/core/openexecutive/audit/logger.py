@@ -114,6 +114,7 @@ EVENT_TYPES: tuple[str, ...] = (
     "fact_confirmation",            # an emailed standing-fact change held, confirmed, cancelled or refused (integrations/fact_confirmation.py)
     "content_flagged",  # the content check flagged something a chat turn read (orchestrator/outside_content.py), with which item it was
     "grounding",  # unattended prose held back / refused / rewritten for naming people or figures not in its inputs
+    "company_document_changed",  # a company document was added, replaced, removed or put back (api/routes/documents.py)
 )
 
 

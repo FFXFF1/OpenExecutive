@@ -12,6 +12,8 @@ export interface UploadedDocIn {
   /** Unix seconds (file mtime). */
   modified_at: number;
   domain?: string | null;
+  /** Who added it, when known. */
+  added_by?: string | null;
 }
 
 export interface SyncedDocIn {
@@ -43,6 +45,8 @@ export interface DocRow {
   indexed: boolean;
   /** Why a synced file has no readable text, when known. */
   unreadableReason: string | null;
+  /** Upload: who added it, when known. */
+  addedBy: string | null;
 }
 
 export const SOURCE_LABELS: Record<DocSource, string> = {
@@ -76,6 +80,7 @@ export function mergeDocs(
       domain: shownDomain(d.domain),
       indexed: true,
       unreadableReason: null,
+      addedBy: d.added_by ?? null,
     })),
     ...[
       ["drive", drive] as const,
@@ -94,6 +99,7 @@ export function mergeDocs(
         domain: null,
         indexed: f.indexed,
         unreadableReason: f.indexed ? null : (f.unreadable_reason ?? null),
+        addedBy: null,
       })),
     ),
   ];
@@ -101,6 +107,20 @@ export function mergeDocs(
   const when = (r: DocRow) =>
     Math.max(Date.parse(r.editedAt ?? "") || 0, Date.parse(r.addedAt ?? "") || 0);
   return rows.sort((a, b) => when(b) - when(a) || a.name.localeCompare(b.name));
+}
+
+/** "Added by Dana Reyes on 12/2/2026", or "Added 12/2/2026" when nobody is on record. */
+export function addedLine(addedAt: string | null, addedBy: string | null): string | null {
+  const day = addedAt ? new Date(addedAt).toLocaleDateString() : null;
+  if (addedBy) return day ? `Added by ${addedBy} on ${day}` : `Added by ${addedBy}`;
+  return day ? `Added ${day}` : null;
+}
+
+/** What happened to an earlier copy: "Replaced by Sam Ortiz on 12/2/2026" / "Removed on …". */
+export function earlierLine(e: { how: string; by: string | null; at: string | null }): string {
+  const verb = e.how === "removed" ? "Removed" : "Replaced";
+  const day = e.at ? ` on ${new Date(e.at).toLocaleDateString()}` : "";
+  return `${verb}${e.by ? ` by ${e.by}` : ""}${day}`;
 }
 
 export function filterDocs(rows: DocRow[], source: DocSource | "all", query: string): DocRow[] {

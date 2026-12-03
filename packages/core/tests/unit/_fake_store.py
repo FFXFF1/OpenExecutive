@@ -49,8 +49,10 @@ class FakeStore:
     def delete_documents(self, collection: str, where: dict[str, Any]) -> None:
         self.rows = {i: m for i, m in self.rows.items() if not _matches(m, where)}
 
-    def iter_chunk_metadata(self, collection: str) -> list[tuple[str, dict[str, Any]]]:
-        return list(self.rows.items())
+    def iter_chunk_metadata(
+        self, collection: str, where: dict[str, Any] | None = None
+    ) -> list[tuple[str, dict[str, Any]]]:
+        return [(i, m) for i, m in self.rows.items() if where is None or _matches(m, where)]
 
     def delete_by_ids(self, collection: str, ids: list[str]) -> int:
         # Returns the count actually removed, like ChromaDBStore.delete_by_ids —

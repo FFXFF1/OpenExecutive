@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  addedLine,
+  earlierLine,
   filterDocs,
   formatInterval,
   formatSize,
@@ -135,4 +137,31 @@ test("the big drop box shows only with no documents and no upload running", asyn
   assert.equal(showEmptyDropBox({ loaded: true, count: 3, uploading: false }), false);
   assert.equal(showEmptyDropBox({ loaded: false, count: 0, uploading: false }), false);
   assert.equal(showEmptyDropBox({ loaded: true, count: 0, uploading: false, canAdd: false }), false);
+});
+
+test("an upload says who added it; a synced file never does", () => {
+  const rows = mergeDocs(
+    [{ ...upload("plan.md", 1), added_by: "Dana Reyes" }, upload("old.md", 2)],
+    [synced("d1", "Budget", null)],
+    [],
+  );
+  const by = Object.fromEntries(rows.map((r) => [r.name, r.addedBy]));
+  assert.deepEqual(by, { "plan.md": "Dana Reyes", "old.md": null, Budget: null });
+});
+
+test("the added line names the person when one is on record", () => {
+  const day = new Date("2026-12-02T15:00:00Z").toLocaleDateString();
+  assert.equal(addedLine("2026-12-02T15:00:00Z", "Dana Reyes"), `Added by Dana Reyes on ${day}`);
+  assert.equal(addedLine("2026-12-02T15:00:00Z", null), `Added ${day}`);
+  assert.equal(addedLine(null, "Dana Reyes"), "Added by Dana Reyes");
+  assert.equal(addedLine(null, null), null);
+});
+
+test("an earlier copy says whether it was replaced or removed, and by whom", () => {
+  const day = new Date("2026-12-02T15:00:00Z").toLocaleDateString();
+  assert.equal(
+    earlierLine({ how: "replaced", by: "Sam Ortiz", at: "2026-12-02T15:00:00Z" }),
+    `Replaced by Sam Ortiz on ${day}`,
+  );
+  assert.equal(earlierLine({ how: "removed", by: null, at: null }), "Removed");
 });

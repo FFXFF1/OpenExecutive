@@ -311,16 +311,8 @@ async def _documents(item: Any, name: str) -> dict[str, Any]:
     """Into the company's Documents, as ``POST /documents`` would put it: the
     file in ``company/docs`` and its text in the company collection. A name
     already there gets " (2)" rather than replacing that document."""
-    import asyncio
-    import tempfile
-    from pathlib import Path
-
     from openexecutive.api.routes.documents import ALLOWED_EXTENSIONS
-    from openexecutive.config import get_settings
-    from openexecutive.knowledge.isolated import IsolatedError
-    from openexecutive.knowledge.loader import ingest_file
-    from openexecutive.knowledge.store import ChromaDBStore
-    from openexecutive.orchestrator.mail_file_save import SaveFailed, _free_name
+    from openexecutive.orchestrator.mail_file_save import SaveFailed
 
     name = PurePath(name).name
     suffix = PurePath(name).suffix.lower()
@@ -328,9 +320,33 @@ async def _documents(item: Any, name: str) -> dict[str, Any]:
         raise SaveFailed(
             "Documents take only PDF, Word, Excel, CSV, Markdown and text files."
         )
+    from openexecutive.config import get_settings
+    from openexecutive.knowledge.doc_record import lock_for
+    from openexecutive.orchestrator.mail_file_save import _free_name
+
     docs = get_settings().company_profile_path.parent / "docs"
     docs.mkdir(parents=True, exist_ok=True)
-    name = _free_name(name, {p.name.lower() for p in docs.iterdir()})
+    # Under the lock of the name it is written as, checked again once held,
+    # so a save and an upload of that name can't both take it
+    # (``knowledge.doc_record``).
+    while True:
+        free = _free_name(name, {p.name.lower() for p in docs.iterdir()})
+        async with lock_for(free):
+            if not (docs / free).exists():
+                return await _documents_locked(item, docs, free, suffix)
+
+
+async def _documents_locked(item: Any, docs: Any, name: str, suffix: str) -> dict[str, Any]:
+    import asyncio
+    import tempfile
+    from pathlib import Path
+
+    from openexecutive.config import get_settings
+    from openexecutive.knowledge.isolated import IsolatedError
+    from openexecutive.knowledge.loader import ingest_file
+    from openexecutive.knowledge.store import ChromaDBStore
+    from openexecutive.orchestrator.mail_file_save import SaveFailed
+
     # Staged next to the documents, so the move into place stays on one
     # filesystem; written there before it is indexed, so the index never
     # holds a document that isn't on disk.
@@ -353,7 +369,29 @@ async def _documents(item: Any, name: str) -> dict[str, Any]:
     except IsolatedError as exc:
         (docs / name).unlink(missing_ok=True)
         raise SaveFailed("The file couldn't be read.") from exc
+    # Read on the loop (the worker thread doesn't see the turn's session),
+    # written off it.
+    person_id = getattr(_current_session(), "caller_person_id", None)
+    await asyncio.to_thread(_record_added, docs, name, person_id)
     return {"name": name, "link": "", "where": "Documents on the Knowledge page"}
+
+
+def _current_session() -> Any:
+    from openexecutive.orchestrator.schedule_tools import current_session
+
+    return current_session.get()
+
+
+def _record_added(docs: Any, name: str, person_id: Any) -> None:
+    """Note on the documents list who asked for the file to be saved
+    (``knowledge.doc_record``). Never raises: the file is already saved."""
+    try:
+        from openexecutive.knowledge.doc_record import record_added, who_for_person
+
+        who = who_for_person(int(person_id) if person_id is not None else None)
+        record_added(docs, name, who, domain="general")
+    except Exception:
+        logger.warning("save_file: couldn't note who added %r", name, exc_info=True)
 
 
 async def handle_save_file(tool_input: dict[str, Any]) -> str:

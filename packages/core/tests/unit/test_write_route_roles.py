@@ -109,6 +109,7 @@ EVERYONE: frozenset[tuple[str, str]] = frozenset({
     # Company documents, built-in knowledge, skills and review are everyone's.
     ("POST", "/documents"), ("POST", "/documents/sources/{source}/sync"),
     ("DELETE", "/documents/{filename}"),
+    ("POST", "/documents/earlier/{entry_id}/put-back"), ("DELETE", "/documents/earlier/{entry_id}"),
     ("POST", "/knowledge/builtin"), ("PUT", "/knowledge/builtin/{domain}/{filename}"),
     ("DELETE", "/knowledge/builtin/{domain}/{filename}"), ("POST", "/knowledge/failures"),
     ("PUT", "/knowledge/failures/{domain}/{filename}"),

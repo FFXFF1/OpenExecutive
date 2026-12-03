@@ -818,6 +818,8 @@ export interface CompanyDoc {
   source?: "upload";
   /** The domain the upload was indexed under ("general" when untagged). */
   domain?: string | null;
+  /** Who added it, when known. */
+  added_by?: string | null;
 }
 
 export async function listDocuments(): Promise<CompanyDoc[]> {
@@ -827,11 +829,14 @@ export async function listDocuments(): Promise<CompanyDoc[]> {
   return data.documents;
 }
 
-export async function deleteDocument(filename: string): Promise<void> {
+/** `earlier_id` is null when no copy could be kept (a full disk). */
+export async function deleteDocument(filename: string): Promise<{ earlier_id: string | null }> {
   const res = await fetch(`${API_BASE}/documents/${encodeURIComponent(filename)}`, {
     method: "DELETE",
   });
   if (!res.ok) throw new Error("Failed to delete document");
+  const data = await res.json().catch(() => ({}));
+  return { earlier_id: typeof data.earlier_id === "string" ? data.earlier_id : null };
 }
 
 export interface CompanyDocContent {
@@ -843,6 +848,56 @@ export async function getDocument(filename: string): Promise<CompanyDocContent> 
   const res = await fetch(`${API_BASE}/documents/${encodeURIComponent(filename)}`);
   if (!res.ok) throw new Error("Failed to fetch document content");
   return res.json();
+}
+
+/** A document someone replaced with a new version or removed, kept so it can be put back. */
+export interface EarlierDoc {
+  id: string;
+  filename: string;
+  how: "replaced" | "removed";
+  /** Who replaced or removed it. */
+  by: string | null;
+  /** When (ISO). */
+  at: string | null;
+  /** Who first added it. */
+  added_by: string | null;
+  size_bytes: number | null;
+}
+
+export async function listEarlierDocuments(): Promise<EarlierDoc[]> {
+  const res = await fetch(`${API_BASE}/documents/earlier`);
+  if (!res.ok) throw new Error("Failed to list earlier copies");
+  const data = await res.json();
+  return data.earlier;
+}
+
+export async function getEarlierDocument(id: string): Promise<CompanyDocContent> {
+  const res = await fetch(`${API_BASE}/documents/earlier/${encodeURIComponent(id)}`);
+  if (!res.ok) throw new Error("Failed to fetch the earlier copy");
+  return res.json();
+}
+
+export async function deleteEarlierDocument(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/documents/earlier/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error("Failed to delete the earlier copy");
+}
+
+export async function putBackEarlierDocument(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/documents/earlier/${encodeURIComponent(id)}/put-back`, {
+    method: "POST",
+  });
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const data = await res.json();
+      if (typeof data?.detail === "string") detail = data.detail;
+    } catch {
+      // not JSON
+    }
+    throw new Error(detail || "Failed to put the earlier copy back");
+  }
 }
 
 // --- Connected sources (Google Drive, OneDrive, Notion) ----------------------

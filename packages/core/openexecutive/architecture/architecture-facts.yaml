@@ -2047,6 +2047,20 @@ knowledge:
         (DELETE /documents/{filename}) individual docs. Synced Notion pages
         do NOT land here — see NOTION_WIKI.
 
+        Any teammate may add, replace or delete these, and they are read as
+        curated, so knowledge.doc_record keeps docs/.record.json (who added
+        each one) and docs/.earlier/ (a copy, named by its id, of each document replaced by a
+        same-name upload or deleted, with who did it; after each change the
+        newest 10 per name are kept and any older than 90 days go).
+        GET /documents/earlier lists them, GET /documents/earlier/{id} reads
+        one, POST /documents/earlier/{id}/put-back restores it (staged before
+        anything changes) and keeps the version it displaces, DELETE
+        /documents/earlier/{id} deletes one for good. A copy that can't be
+        written stops the replace or delete (500), so the only copy is never
+        lost. Every change to one name holds doc_record.lock_for(name) end to
+        end, so concurrent changes can't set the same version aside twice.
+        Each change logs a company_document_changed audit row.
+
         The knowledge page shows ONE Company documents list: these uploads
         plus synced Drive and OneDrive files and Notion pages (GET
         /documents/drive, GET /documents/onedrive, GET /documents/notion,
