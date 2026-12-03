@@ -198,6 +198,7 @@ _HELD: dict[str, tuple[Any, ...]] = {}
 _FETCH_TOOLS: dict[str, str] = {
     "read_document": DOCUMENT,
     "run_executive_research": WEB,
+    "read_web_page": WEB,
     "read_texts": TEXTS,
 }
 

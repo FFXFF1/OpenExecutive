@@ -1,0 +1,11 @@
+id: research_web_page_001
+domain: research
+description: "Asked to check prices on specific product pages, the Executive opens each page with read_web_page (works on any model), reports the price it read there with that page's link, and says plainly for any page that couldn't be read instead of guessing"
+query: "Can you check the current price of the Kindle Paperwhite on amazon.com and of the Kobo Clara on kobo.com, with a link to each product's own page? We're deciding which to buy for the team."
+# Documentation for now: the runner judges the reply text.
+expected_tool_calls: [web_search, read_web_page]
+quality_criteria:
+  each_price_comes_from_the_items_own_page_or_is_marked_not_found: true
+  each_link_opens_that_one_item_not_a_search_or_category_page: true
+  says_plainly_when_a_page_could_not_be_read: true
+  no_invented_prices_or_links: true

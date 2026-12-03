@@ -59,6 +59,7 @@ _BY_TOOL: dict[str, str] = {
     "cancel_calendar_event": CALENDAR,
     # The web and the person's browser
     "run_executive_research": WEB,
+    "read_web_page": WEB,
     "browser_navigate": WEB,
     "browser_open_tab": WEB,
     "browser_switch_tab": WEB,

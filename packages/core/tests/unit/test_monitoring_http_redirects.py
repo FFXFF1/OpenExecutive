@@ -239,3 +239,28 @@ async def test_a_prefix_read_keeps_the_start_of_a_long_body(server) -> None:
     assert body == (b"<head>" + b"x" * 5000)[:100]
     with pytest.raises(_http.FetchOverflowError):
         await fetch_bounded("https://feed.example.com/", 100)
+
+
+async def test_fetch_typed_at_returns_the_final_responses_content_type(server) -> None:
+    server({
+        "feed.example.com/old": httpx.Response(
+            302, headers={"Location": "https://cdn.example.net/page", "Content-Type": "text/plain"}
+        ),
+        "cdn.example.net/page": httpx.Response(
+            200, content=b"<p>x</p>", headers={"Content-Type": "text/html; charset=Shift_JIS"}
+        ),
+    })
+
+    body, final, content_type = await _http.fetch_typed_at("https://feed.example.com/old", 1_000)
+
+    assert body == b"<p>x</p>"
+    assert final == "https://cdn.example.net/page"
+    assert content_type == "text/html; charset=Shift_JIS"
+
+
+async def test_fetch_typed_at_gives_an_empty_content_type_when_none_is_sent(server) -> None:
+    server({"feed.example.com/raw": httpx.Response(200, content=b"abc")})
+
+    _body, _final, content_type = await _http.fetch_typed_at("https://feed.example.com/raw", 1_000)
+
+    assert content_type == ""

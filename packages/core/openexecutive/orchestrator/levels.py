@@ -583,7 +583,8 @@ def acts(tool: str, tool_input: Any) -> bool:
         return True
 
 
-# Steps that only look: opening a page in the person's own browser. A look
+# Steps that only look: opening a page in the person's own browser, or
+# reading one on the server (``web_page_tool``). A look
 # sends, shares and changes nothing, so it never waits for what the turn
 # read, whatever the source (their own mail, a page, a file, a connected
 # app), on any level below Careful. A web address can carry words out, so
@@ -597,7 +598,7 @@ def acts(tool: str, tool_input: Any) -> bool:
 # (``app_read_runs`` below).
 # This is the one place that says what a look is; features ask ``look_runs``
 # and keep no list of their own.
-PAGE_OPENS: frozenset[str] = frozenset({"browser_navigate", "browser_open_tab"})
+PAGE_OPENS: frozenset[str] = frozenset({"browser_navigate", "browser_open_tab", "read_web_page"})
 LOOKS: frozenset[str] = PAGE_OPENS
 
 

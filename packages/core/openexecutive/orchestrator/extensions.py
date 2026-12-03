@@ -181,8 +181,9 @@ class Collection:
 
 
 # Built in: loaded whatever ``OPENEXECUTIVE_EXTENSIONS`` says. The browser
-# (``openexecutive.browser``) turns itself off with ``OE_BROWSER_OFF=1``.
-BUILTIN: tuple[str, ...] = ("openexecutive.browser.tools",)
+# (``openexecutive.browser``) turns itself off with ``OE_BROWSER_OFF=1``; the
+# page reader (``orchestrator.web_page_tool``) is offered while web search is on.
+BUILTIN: tuple[str, ...] = ("openexecutive.browser.tools", "openexecutive.orchestrator.web_page_tool")
 
 _tools: dict[str, ExtraTool] = {}
 _collections: dict[str, Collection] = {}

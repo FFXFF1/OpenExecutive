@@ -2316,6 +2316,14 @@ def summarize(tool: str, tool_input: dict[str, Any], *, mcp: bool = False, quote
         label = f"Open {page or 'a page in your browser'}"
         if quote and _own_line(tool_input):
             label = f"{label}: “{_own_line(tool_input)}”"
+    elif tool == "read_web_page":
+        # Reading a page on the server (web_page_tool) says which, like an
+        # open in the browser: the address is where the turn's words would go.
+        from openexecutive.orchestrator.web_page_tool import _address
+
+        url = tool_input.get("url")
+        page = _page_words(_address(url) or url, path=quote)
+        label = f"Read {page or 'a web page'}"
     elif tool in _BROWSER_LABELS:
         # A step in the person's own browser names the site (browser.tools).
         from urllib.parse import urlsplit
