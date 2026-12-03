@@ -990,3 +990,22 @@ def test_a_held_notes_card_says_who_it_goes_to(team: dict[str, Person]) -> None:
     )
     event = _raise_from_card(payload, by_principal=True)
     assert event.channel == "department:sales" and event.private is not True
+
+
+def test_a_teammates_card_keeps_who_its_result_is_private_to(
+    team: dict[str, Person], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A step held in someone's own chat makes something private to them when
+    # it is approved later, as on the Executive's own cards.
+    from openexecutive.orchestrator.schedule_tools import current_session
+
+    monkeypatch.setattr("openexecutive.orchestrator.fact_tools.private_owner", lambda _s: team["sam"].id)
+    session = _ask_as(team["sam"])
+    token = current_session.set(session)
+    try:
+        held = json.loads(levels.hold("send_slack_dm", _send(), mcp=False, reason=levels.OWN_MAIL, session=session))
+    finally:
+        current_session.reset(token)
+    instance = ledger.get_decision_instance(held["decision_instance_id"])
+    assert instance is not None and instance.decision_class == gate.DECISION_CLASS
+    assert json.loads(instance.proposed_payload_json)["private_to"] == team["sam"].id

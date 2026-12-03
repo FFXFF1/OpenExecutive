@@ -1,0 +1,124 @@
+"""Who is asking on a turn has one answer (levels.asking), and the older
+questions about the speaker agree with it."""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+
+from openexecutive.memory import episodic
+from openexecutive.orchestrator import levels
+from openexecutive.orchestrator import speaker as speaker_mod
+from openexecutive.orchestrator.session import Session
+from openexecutive.people import registry as people_registry
+from openexecutive.people import store as people_store
+
+
+@pytest.fixture(autouse=True)
+def people(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, int]]:
+    path = tmp_path / "episodic.db"
+    for module in (episodic, people_store):
+        monkeypatch.setattr(module, "DB_PATH", path)
+    monkeypatch.delenv("OE_PUBLIC_DEPLOYMENT", raising=False)
+    monkeypatch.delenv("CALLER_ASSERTION_PUBLIC_KEYS", raising=False)
+    episodic.initialize_db(path)
+    people_store.initialize_db(path)
+    ids = {
+        "owner": people_store.upsert_person(full_name="Olivia Owner", is_principal=True, email="olivia@co.example"),
+        "ria": people_store.upsert_person(full_name="Ria Ops", email="ria@co.example", slack_user_id="U_RIA"),
+        "dana": people_store.upsert_person(full_name="Dana Price", email="dana@else.example", kind="contact"),
+        "gone": people_store.upsert_person(full_name="Gil Gone", email="gil@co.example"),
+    }
+    people_store.archive_person(ids["gone"])
+    people_registry.invalidate()
+    yield ids
+    people_registry.invalidate()
+
+
+def _web(**kw: object) -> Session:
+    return Session(session_id="w", from_web_chat=True, web_caller_signed_in=True, **kw)  # type: ignore[arg-type]
+
+
+# name -> (the turn, who, proven)
+TURNS: dict[str, tuple[Callable[[dict[str, int]], Session | None], str, bool]] = {
+    "no turn": (lambda p: None, levels.NOBODY, False),
+    "a run nobody is watching": (
+        lambda p: Session(session_id="u", unattended=True, caller_person_id=p["ria"]), levels.NOBODY, False,
+    ),
+    "a turn private to the owner": (
+        lambda p: Session(session_id="p", private_to_principal=True, origin_channel="email"), levels.NOBODY, False,
+    ),
+    "no surface": (lambda p: Session(session_id="x"), levels.NOBODY, False),
+    "the owner signed in": (lambda p: _web(caller_person_id=p["owner"]), levels.OWNER, True),
+    "a teammate signed in": (lambda p: _web(caller_person_id=p["ria"]), levels.TEAMMATE, True),
+    "a teammate in Slack": (
+        lambda p: Session(session_id="s", origin_channel="slack", caller_person_id=p["ria"]), levels.TEAMMATE, True,
+    ),
+    "a teammate's mail nothing proved": (
+        lambda p: Session(session_id="e", origin_channel="email", caller_person_id=p["ria"]), levels.TEAMMATE, False,
+    ),
+    "a teammate's proven mail": (
+        lambda p: Session(
+            session_id="e", origin_channel="email", caller_person_id=p["ria"], email_sender_authenticated=True,
+        ),
+        levels.TEAMMATE, True,
+    ),
+    "a page in another app": (
+        lambda p: _web(caller_person_id=p["owner"], from_host=True), levels.OWNER, False,
+    ),
+    "a contact signed in": (lambda p: _web(caller_person_id=p["dana"]), levels.OUTSIDER, False),
+    "someone archived": (lambda p: _web(caller_person_id=p["gone"]), levels.OUTSIDER, False),
+    "an entry that is gone": (lambda p: _web(caller_person_id=99999), levels.OUTSIDER, False),
+    "signed in on nobody's entry": (lambda p: _web(), levels.OUTSIDER, False),
+    "an AI app signed in as no one": (
+        lambda p: Session(session_id="m", from_mcp_client=True), levels.OUTSIDER, False,
+    ),
+    "a chat sender matched to no one": (
+        lambda p: Session(session_id="g", origin_channel="google_chat"), levels.OUTSIDER, False,
+    ),
+    "mail from an address not on People": (
+        lambda p: Session(session_id="e", origin_channel="email"), levels.OUTSIDER, False,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(TURNS))
+def test_who_is_asking(people: dict[str, int], name: str) -> None:
+    make, who, proven = TURNS[name]
+    answer = levels.asking(make(people))
+    assert (answer.who, answer.proven) == (who, proven)
+    assert answer.on_team is (who in (levels.OWNER, levels.TEAMMATE))
+
+
+@pytest.mark.parametrize("name", sorted(TURNS))
+def test_the_verified_speaker_is_the_proven_team_member_asking(people: dict[str, int], name: str) -> None:
+    session = TURNS[name][0](people)
+    answer = levels.asking(session)
+    spoke = speaker_mod.speaker(session) if session is not None else None
+    assert (spoke is not None) is (answer.on_team and answer.proven)
+    if spoke is not None:
+        assert spoke.id == answer.person.id
+
+
+@pytest.mark.parametrize("name", sorted(TURNS))
+def test_not_in_people_is_an_outsider_asking(people: dict[str, int], name: str) -> None:
+    session = TURNS[name][0](people)
+    answer = levels.asking(session)
+    # Mail from an address on nobody's entry is marked by outside_content.
+    unmatched_mail = name == "mail from an address not on People"
+    assert levels.unrostered_speaker(session) is (answer.who == levels.OUTSIDER and not unmatched_mail)
+
+
+def test_a_replayed_turn_has_no_stranger(people: dict[str, int]) -> None:
+    assert not levels.unrostered_speaker(Session(session_id="r", origin_channel="google_chat", replay=True))
+
+
+def test_a_people_list_that_cant_be_read_is_an_outsider(people: dict[str, int], monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_a: object, **_k: object) -> None:
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(people_store, "get_person", broken)
+    session = _web(caller_person_id=people["ria"])
+    assert levels.asking(session).who == levels.OUTSIDER
+    assert levels.unrostered_speaker(session)

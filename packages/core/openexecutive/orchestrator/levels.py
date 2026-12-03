@@ -50,6 +50,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
+from dataclasses import dataclass
 from typing import Any, TypeVar
 
 logger = logging.getLogger(__name__)
@@ -379,39 +380,128 @@ def decide(reason: str, *, mode: str | None = None) -> str:
         return CARD
 
 
-def unrostered_speaker(session: Any) -> bool:
-    """Whether someone not in People is speaking on this turn: a web sign-in
-    on nobody's People entry (or an archived one), an AI app signed in as no
-    one, or a chat-app sender matched to no one. They have no level of their own, so what they ask to
-    send or change is the owner's to approve (``STRANGER``). Email is left
-    out: its sender is marked by ``outside_content`` instead. Never raises:
-    an error is someone not in People."""
+# Who is asking on a turn. This is the one place that answers it for the
+# rules engine: a feature that needs to know reads ``asking`` and keeps no
+# test of its own on the session's flags.
+OWNER = "owner"
+TEAMMATE = "teammate"
+# Someone who is not on the team: a contact, someone archived, a sign-in or
+# a sender matched to no one, mail from an address not on People.
+OUTSIDER = "outsider"
+# No one is there: a run nobody is watching, a turn private to the owner
+# that outside text started, or a turn with no surface at all.
+NOBODY = "nobody"
+
+
+@dataclass(frozen=True)
+class Asking:
+    """Who is asking on a turn (``asking``).
+
+    ``who`` is ``OWNER``, ``TEAMMATE``, ``OUTSIDER`` or ``NOBODY``.
+    ``person`` is their People row, when they have one that could be read
+    (an outsider's too: a contact, someone archived). ``proven`` says the
+    surface verified it is them (a sign-in, their own chat app, mail their
+    service authenticated), which their own words and settings need and a
+    step's run-or-wait does not. ``by_mail`` says the turn answers an
+    email, and ``matched`` that the surface named a People entry at all.
+    """
+
+    who: str
+    person: Any = None
+    proven: bool = False
+    by_mail: bool = False
+    matched: bool = False
+
+    @property
+    def on_team(self) -> bool:
+        return self.who in (OWNER, TEAMMATE)
+
+
+def _proven(session: Any) -> bool:
+    """Whether the turn's surface verified who is on it, as
+    ``speaker.speaker`` asks. Fails closed."""
+    from openexecutive.orchestrator.people_tools import _is_verified_speaker_surface
+    from openexecutive.utils.deployment import is_local_login
+
     try:
-        if session is None or getattr(session, "unattended", False) is True:
+        if (
+            getattr(session, "from_web_chat", False) is True or getattr(session, "from_mcp_client", False) is True
+        ) and not (getattr(session, "web_caller_signed_in", False) is True or is_local_login()):
+            # A request that only holds the shared secret is not a sign-in.
             return False
-        if getattr(session, "private_to_principal", False) is True:
-            return False
-        if getattr(session, "replay", False) is True:
-            # A graded turn replayed: its acting tools are faked.
-            return False
+        return _is_verified_speaker_surface(session)
+    except Exception:
+        logger.warning("levels: couldn't tell whether the surface proved who is asking", exc_info=True)
+        return False
+
+
+def _owner_row() -> Any:
+    from openexecutive.people.store import find_principal_person
+
+    try:
+        return find_principal_person()
+    except Exception:
+        return None
+
+
+def asking(session: Any) -> Asking:
+    """Who is asking on ``session``'s turn. Never raises: when it can't be
+    told (the People list can't be read), the answer is an outsider, who has
+    no level of their own."""
+    if (
+        session is None
+        or getattr(session, "unattended", False) is True
+        or getattr(session, "private_to_principal", False) is True
+    ):
+        return Asking(NOBODY)
+    channel = str(getattr(session, "origin_channel", "") or "")
+    by_mail = channel == "email"
+    try:
         person_id = getattr(session, "caller_person_id", None)
         if person_id is None:
             if getattr(session, "from_web_chat", False) is True:
-                return getattr(session, "web_caller_signed_in", False) is True
+                if getattr(session, "web_caller_signed_in", False) is True:
+                    # Signed in on nobody's People entry.
+                    return Asking(OUTSIDER)
+                # No sign-in at all: the one person running it for
+                # themselves.
+                return Asking(OWNER, _owner_row(), _proven(session))
             if getattr(session, "from_mcp_client", False) is True:
                 # An AI app signed in as no one (a service, or a sign-in on
                 # nobody's entry): ``mcp_server`` names the principal itself
                 # when the request names no one in open mode.
-                return True
-            channel = str(getattr(session, "origin_channel", "") or "")
-            return bool(channel) and channel != "email"
+                return Asking(OUTSIDER)
+            # A chat-app sender matched to no one, or mail from an address
+            # not on People.
+            return Asking(OUTSIDER, by_mail=by_mail) if channel else Asking(NOBODY)
         from openexecutive.people.store import get_person
 
         person = get_person(int(person_id))
-        return person is None or person.archived or (not person.is_principal and person.kind != "team")
+        if person is None or person.archived:
+            return Asking(OUTSIDER, person, by_mail=by_mail, matched=True)
+        if person.is_principal:
+            return Asking(OWNER, person, _proven(session), by_mail, True)
+        if person.kind == "team":
+            return Asking(TEAMMATE, person, _proven(session), by_mail, True)
+        return Asking(OUTSIDER, person, by_mail=by_mail, matched=True)
     except Exception:
-        logger.warning("levels: couldn't tell who is speaking — treating them as not in People", exc_info=True)
-        return True
+        logger.warning("levels: couldn't tell who is asking — treating them as not in People", exc_info=True)
+        return Asking(OUTSIDER, by_mail=by_mail, matched=True)
+
+
+def unrostered_speaker(session: Any) -> bool:
+    """Whether someone not in People is speaking on this turn: a web sign-in
+    on nobody's People entry (or an archived one), an AI app signed in as no
+    one, or a chat-app sender matched to no one. They have no level of their own, so what they ask to
+    send or change is the owner's to approve (``STRANGER``). Mail from an
+    address on nobody's entry is left out: its sender is marked by
+    ``outside_content`` instead. Never raises: an error is someone not in
+    People."""
+    if getattr(session, "replay", False) is True:
+        # A graded turn replayed: its acting tools are faked.
+        return False
+    who = asking(session)
+    return who.who == OUTSIDER and (who.matched or not who.by_mail)
 
 
 def acts(tool: str, tool_input: Any) -> bool:

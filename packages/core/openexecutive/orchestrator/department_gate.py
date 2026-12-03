@@ -173,6 +173,8 @@ def hold(
         "requested_by_person_id": person.id, "requested_by": who,
         **take_the_lead.documents_for(verdict.approver_person_id),
         **take_the_lead.private_turn_for(),
+        # Who what it makes is private to, as on the Executive's own cards.
+        **take_the_lead.kept_for(),
         # A text from someone's own phone: whose phone, and who it reaches.
         # What they wrote only on a card for one reply: several replies
         # answer different people.
