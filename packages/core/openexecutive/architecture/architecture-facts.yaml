@@ -13219,7 +13219,7 @@ delegation:
     card also keeps seen_upto (text_tools.seen_upto: the highest id kept
     in that conversation when it was held), and served shows any text
     kept after it, and not from before the minute of the newest text it
-    saw (an old text found on a scroll back isn't news), as "Since then" (text_tools.since_held:
+    saw (an old text found on a scroll back isn't news), as "Since then" (text_tools.since_seen:
     theirs, the person's own marked "You: ", the latest three, same
     reader only), so a tap never sends a reply the conversation has moved
     past unseen; only while the card waits (served's waiting, from

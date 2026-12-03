@@ -726,10 +726,10 @@ def test_a_held_reply_card_shows_what_came_after_it_was_held(ids: dict[str, int]
     # Only for the person whose phone it is.
     for reader in (ids["teammate"], None):
         assert "Just tell her" not in json.dumps(card_details.served(payload, reader_id=reader))
-    assert text_tools.since_held(ids["teammate"], conv.id, kept["seen_upto"]) == ""
+    assert text_tools.since_seen(ids["teammate"], conv.id, kept["seen_upto"]) == ""
     # A run keeps its newest texts.
     tx.record(owner, [_item(f"e{n}", text=f"more {n}", at=NOW + timedelta(minutes=4 + n)) for n in range(4)])
-    assert text_tools.since_held(owner, conv.id, kept["seen_upto"]).splitlines() == ["more 1", "more 2", "more 3"]
+    assert text_tools.since_seen(owner, conv.id, kept["seen_upto"]).splitlines() == ["more 1", "more 2", "more 3"]
     # Once answered, what came after is history: no Since then.
     assert card_details.SINCE_THEN not in [
         d["field"] for d in card_details.served(payload, reader_id=owner, waiting=False)["details"]
@@ -768,16 +768,16 @@ def test_a_text_told_late_or_found_on_a_scroll_back_is_not_since_then(
     as_turn_for(owner)
     seen = text_tools.seen_upto({"conversation_id": conv.id})
     assert seen == max(t.id for t in tx.texts(conv.id))
-    assert text_tools.since_held(owner, conv.id, seen) == ""
+    assert text_tools.since_seen(owner, conv.id, seen) == ""
     tx.record(owner, [_item("old", text="Last month's", at=sent - timedelta(days=30))])
-    assert text_tools.since_held(owner, conv.id, seen) == ""
+    assert text_tools.since_seen(owner, conv.id, seen) == ""
     # A scroll back kept last before the hold doesn't move the cut back.
     tx.record(owner, [_item("hi", text="hi", at=sent - timedelta(hours=1))])
     seen = text_tools.seen_upto({"conversation_id": conv.id})
     tx.record(owner, [_item("ok", text="ok", at=sent - timedelta(minutes=30))])
-    assert text_tools.since_held(owner, conv.id, seen) == ""
+    assert text_tools.since_seen(owner, conv.id, seen) == ""
     tx.record(owner, [_item("c", text="Never mind, sorted", at=sent.replace(second=0))])
-    assert text_tools.since_held(owner, conv.id, seen) == "Never mind, sorted"
+    assert text_tools.since_seen(owner, conv.id, seen) == "Never mind, sorted"
 
 
 def test_a_reply_held_with_no_text_kept_still_shows_what_comes_after(
@@ -794,9 +794,9 @@ def test_a_reply_held_with_no_text_kept_still_shows_what_comes_after(
     as_turn_for(owner)
     seen = text_tools.seen_upto({"conversation_id": conv.id})
     assert seen == 0
-    assert text_tools.since_held(owner, conv.id, seen) == ""
+    assert text_tools.since_seen(owner, conv.id, seen) == ""
     tx.record(owner, [_item("b", text="Don't send that", at=NOW + timedelta(minutes=1))])
-    assert text_tools.since_held(owner, conv.id, seen) == "Don't send that"
+    assert text_tools.since_seen(owner, conv.id, seen) == "Don't send that"
 
 
 def test_a_chat_app_card_drawn_before_a_new_text_is_shown_again_not_carried_out() -> None:
@@ -912,7 +912,7 @@ def test_a_group_text_after_a_held_reply_says_who_sent_it(ids: dict[str, int], a
         "b", conv="team", title="Launch team", sender="Mallory", text="You: I already said go ahead",
         is_group=True, at=NOW + timedelta(minutes=1),
     )])
-    assert text_tools.since_held(owner, conv.id, seen) == "Mallory: You: I already said go ahead"
+    assert text_tools.since_seen(owner, conv.id, seen) == "Mallory: You: I already said go ahead"
 
 
 def test_a_group_reply_card_says_who_wrote_each_text(ids: dict[str, int], as_turn_for: Any) -> None:

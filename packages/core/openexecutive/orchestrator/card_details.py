@@ -719,13 +719,13 @@ def served(payload: dict[str, Any], *, reader_id: int | None = None, waiting: bo
     they_wrote = since = ""
     if reader_id is not None and reader_id == payload.get("acting_for"):
         with contextlib.suppress(Exception):
-            from openexecutive.orchestrator.text_tools import since_held
+            from openexecutive.orchestrator.text_tools import since_seen
             from openexecutive.orchestrator.text_tools import they_wrote as words_of
 
             if payload.get("replying_to"):
                 they_wrote = words_of(reader_id, payload.get("replying_to"))
             if waiting and payload.get("seen_upto") is not None:
-                since = since_held(reader_id, tool_input.get("conversation_id"), payload.get("seen_upto"))
+                since = since_seen(reader_id, tool_input.get("conversation_id"), payload.get("seen_upto"))
     steps = held_steps(payload)
     out["details"] = plain_steps(str(payload.get("tool") or ""), steps) + _why(payload, steps)
     to_words = payload.get("to_words")

@@ -480,7 +480,7 @@ def replying_to(tool_input: dict[str, Any]) -> list[int]:
 def seen_upto(tool_input: dict[str, Any]) -> int | None:
     """The id of the latest kept text in the conversation a ``send_text``
     goes to, as the reply is held: what came after it is news the reply
-    never saw (``since_held``); 0 when none is kept. None when the
+    never saw (``since_seen``); 0 when none is kept. None when the
     conversation isn't this turn's person's. Never raises."""
     conversation_id = str(tool_input.get("conversation_id") or "").strip()
     if not conversation_id:
@@ -491,7 +491,7 @@ def seen_upto(tool_input: dict[str, Any]) -> int | None:
             return None
         from openexecutive.delegation import texts
 
-        # By id, the order texts were kept in, as ``since_held`` reads it:
+        # By id, the order texts were kept in, as ``since_seen`` reads it:
         # a text told late with an earlier time is still one the reply saw.
         # None kept (tidied away): every text from now on is news.
         kept = texts.texts(conv.id)
@@ -509,7 +509,7 @@ def _at(at: str) -> datetime | None:
     return when if when.tzinfo is not None else when.replace(tzinfo=UTC)
 
 
-def since_held(person_id: int, conversation_id: Any, after: Any) -> str:
+def since_seen(person_id: int, conversation_id: Any, after: Any) -> str:
     """The texts that came in that conversation after a reply was held
     (kept after text ``after``, and not from before its minute: an older
     text found later, on a first look or a scroll back, isn't news), as
