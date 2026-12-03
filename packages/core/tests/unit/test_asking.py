@@ -173,3 +173,78 @@ def test_an_unreadable_people_list_holds_a_named_callers_sends(
     spoke = department_gate.speaker(session)
     assert spoke is not None and spoke.id == people["ria"]
     assert speaker_mod.speaker(session) is None
+
+
+# Whose turn or run it is (levels.turn_for): the caller on People, whether
+# or not they are there. A run nobody watches is still theirs.
+TURN_FOR = {
+    "a run nobody is watching": "ria",
+    "the owner signed in": "owner",
+    "a teammate signed in": "ria",
+    "a teammate in Slack": "ria",
+    "a teammate's mail nothing proved": "ria",
+    "a teammate's proven mail": "ria",
+    "a page in another app": "owner",
+    "a contact signed in": "dana",
+    "someone archived": "gone",
+}
+
+
+@pytest.mark.parametrize("name", sorted(TURNS))
+def test_whose_turn_it_is(people: dict[str, int], name: str) -> None:
+    from openexecutive.orchestrator import take_the_lead
+    from openexecutive.orchestrator.schedule_tools import current_session
+
+    session = TURNS[name][0](people)
+    turn = levels.turn_for(session)
+    expected = TURN_FOR.get(name)
+    assert (turn.person.id if turn.person is not None else None) == (people[expected] if expected else None)
+    assert not turn.proven and turn.via == ""
+    token = current_session.set(session)
+    try:
+        on_team = expected in ("owner", "ria")
+        assert take_the_lead._team_asker_id() == (people[expected] if on_team else None)
+        teammate = take_the_lead._teammate_asking()
+        assert (teammate.id if teammate is not None else None) == (people["ria"] if expected == "ria" else None)
+    finally:
+        current_session.reset(token)
+
+
+@pytest.mark.parametrize("name", sorted(TURNS))
+def test_the_card_names_whose_turn_it_is(people: dict[str, int], name: str) -> None:
+    session = TURNS[name][0](people)
+    requester = levels._requester(session)
+    expected = TURN_FOR.get(name)
+    assert requester.id == people[expected or "owner"]
+
+
+def test_an_unreadable_people_list_names_the_owner_on_the_card(
+    people: dict[str, int], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openexecutive.orchestrator import take_the_lead
+    from openexecutive.orchestrator.schedule_tools import current_session
+
+    def broken(*_a: object, **_k: object) -> None:
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(people_store, "get_person", broken)
+    session = _web(caller_person_id=people["ria"])
+    assert levels.turn_for(session).unsure
+    token = current_session.set(session)
+    try:
+        assert take_the_lead._team_asker_id() is None
+        assert take_the_lead._teammate_asking() is None
+    finally:
+        current_session.reset(token)
+
+
+@pytest.mark.parametrize("name", sorted(TURNS))
+def test_the_teammate_on_a_verified_surface_is_the_teammate_asking(people: dict[str, int], name: str) -> None:
+    from openexecutive.orchestrator import people_tools
+
+    session = TURNS[name][0](people)
+    spoke = people_tools.teammate_on_verified_surface(session)
+    expected = name in ("a teammate signed in", "a teammate in Slack", "a teammate's proven mail")
+    assert (spoke is not None) is expected
+    if spoke is not None:
+        assert spoke.id == people["ria"]

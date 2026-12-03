@@ -537,19 +537,51 @@ def asking(session: Any) -> Asking:
             # sender matched to no one, or mail from an address not on
             # People.
             return Asking(OUTSIDER, via=via) if via else Asking(NOBODY)
-        from openexecutive.people.store import get_person
-
-        person = get_person(int(person_id))
-        if person is None or person.archived:
-            return Asking(OUTSIDER, person, via=via, matched=True)
-        if person.is_principal:
-            return Asking(OWNER, person, _proven(session), via, True)
-        if person.kind == "team":
-            return Asking(TEAMMATE, person, _proven(session), via, True)
-        return Asking(OUTSIDER, person, via=via, matched=True)
+        found = _on_people(person_id)
+        if found.unsure:
+            logger.warning("levels: couldn't tell who is asking — treating them as not in People")
+            return Asking(OUTSIDER, via=via, matched=True, unsure=True)
+        if found.on_team:
+            return Asking(found.who, found.person, _proven(session), via, True)
+        return Asking(OUTSIDER, found.person, via=via, matched=True)
     except Exception:
         logger.warning("levels: couldn't tell who is asking — treating them as not in People", exc_info=True)
         return Asking(OUTSIDER, via=via, matched=person_id is not None, unsure=True)
+
+
+def _on_people(person_id: Any) -> Asking:
+    """Where ``person_id`` stands on People: the owner, a teammate, someone
+    outside the team (a contact, someone archived, an id on nobody's entry)
+    or, for no id, nobody. Proves nothing about who is on the turn. Never
+    raises: ``unsure`` when the People list couldn't be read."""
+    if person_id is None:
+        return Asking(NOBODY)
+    try:
+        from openexecutive.people.store import get_person
+
+        person = get_person(int(person_id))
+    except Exception:
+        logger.warning("levels: couldn't read People for %r", person_id, exc_info=True)
+        return Asking(OUTSIDER, matched=True, unsure=True)
+    if person is None or person.archived:
+        return Asking(OUTSIDER, person, matched=True)
+    if person.is_principal:
+        return Asking(OWNER, person, matched=True)
+    if person.kind == "team":
+        return Asking(TEAMMATE, person, matched=True)
+    return Asking(OUTSIDER, person, matched=True)
+
+
+def turn_for(session: Any) -> Asking:
+    """Whose turn or run this is (``Session.caller_person_id``) on People,
+    whether or not they are there: an unattended run someone set up, or a
+    turn private to the owner, is still theirs. ``asking`` is who is
+    speaking right now; this is who the turn is for, which a card's
+    "asked by" and a step kept for its person read. ``proven`` and ``via``
+    are never set here. Never raises."""
+    if session is None:
+        return Asking(NOBODY)
+    return _on_people(getattr(session, "caller_person_id", None))
 
 
 def unrostered_speaker(session: Any) -> bool:
@@ -973,16 +1005,13 @@ def _carried_job(tool: str, tool_input: Any, reason: str | None) -> bool:
 def _requester(session: Any) -> Any:
     """Who the card says asked: the speaker on People, else the owner."""
     from openexecutive.people.models import Person
-    from openexecutive.people.store import find_principal_person, get_person
+    from openexecutive.people.store import find_principal_person
 
     pid = getattr(session, "caller_person_id", None)
     if isinstance(pid, int) and not isinstance(pid, bool):
-        try:
-            person = get_person(pid)
-            if person is not None:
-                return person
-        except Exception:
-            logger.debug("levels: speaker lookup failed", exc_info=True)
+        person = turn_for(session).person
+        if person is not None:
+            return person
     sender = str(getattr(session, "email_from", "") or "")
     if getattr(session, "sender_off_team", False) is True and sender:
         return Person(id=None, full_name=sender[:120])

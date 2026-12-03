@@ -918,26 +918,21 @@ def teammate_on_verified_surface(session: Any) -> Any:
     speaker = approved_speaker()
     if speaker is not None:
         return None if getattr(speaker, "is_principal", False) else speaker
-    if (
-        session is None
-        or getattr(session, "unattended", False)
-        or getattr(session, "private_to_principal", False)
-        or not _is_verified_speaker_surface(session)
-    ):
-        return None
-    person_id = getattr(session, "caller_person_id", None)
-    if person_id is None:
+    # Who is asking has one answer (``levels.asking``: nobody on a run no
+    # one is watching or a turn private to the owner); the surface must
+    # also have verified them.
+    from openexecutive.orchestrator import levels
+
+    who = levels.asking(session)
+    if who.who != levels.TEAMMATE:
         return None
     try:
-        from openexecutive.people.store import get_person
-
-        person = get_person(int(person_id))
+        if not _is_verified_speaker_surface(session):
+            return None
     except Exception:
-        logger.warning("people_tools: teammate lookup failed — refusing", exc_info=True)
+        logger.warning("people_tools: surface check failed — refusing", exc_info=True)
         return None
-    if person is None or person.is_principal or person.archived or person.kind != "team":
-        return None
-    return person
+    return who.person
 
 
 def _refuse_unless_owner(tool: str) -> str | None:

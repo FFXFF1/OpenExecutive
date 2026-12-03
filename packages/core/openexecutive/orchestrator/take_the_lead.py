@@ -2874,34 +2874,28 @@ def _asker_id() -> int | None:
 
 def _team_asker_id() -> int | None:
     """The owner or teammate whose own turn this is, or None (no one, or
-    someone outside the team). Never raises."""
+    someone outside the team): ``levels.turn_for``. Never raises."""
     try:
-        pid = _asker_id()
-        if pid is None:
-            return None
-        from openexecutive.people.store import get_person
+        from openexecutive.orchestrator import levels
+        from openexecutive.orchestrator.schedule_tools import current_session
 
-        person = get_person(pid)
-        if person is None or person.archived or not (person.is_principal or person.kind == "team"):
-            return None
-        return pid
+        turn = levels.turn_for(current_session.get())
+        return int(turn.person.id) if turn.on_team else None
     except Exception:
         return None
 
 
 def _teammate_asking() -> Any:
     """The teammate (on People, not the owner) whose own turn this is, or
-    None. Never raises."""
+    None: ``levels.turn_for``. Never raises."""
     try:
-        pid = _asker_id()
-        if pid is None:
-            return None
-        from openexecutive.people.store import get_person
+        from openexecutive.orchestrator import levels
+        from openexecutive.orchestrator.schedule_tools import current_session
 
-        person = get_person(pid)
-        if person is None or person.is_principal or person.archived or person.kind != "team" or not person.full_name:
+        turn = levels.turn_for(current_session.get())
+        if turn.who != levels.TEAMMATE or not turn.person.full_name:
             return None
-        return person
+        return turn.person
     except Exception:
         return None
 
