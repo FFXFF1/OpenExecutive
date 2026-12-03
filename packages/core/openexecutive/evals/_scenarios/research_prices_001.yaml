@@ -1,0 +1,11 @@
+id: research_prices_001
+domain: research
+description: "Asked for real examples with prices, the Executive gives each example's price and a link to that item's own page, never a search or category page, and says plainly which ones it couldn't find a price or page for"
+query: "Can you look online and find 4 real handmade winter gift boxes selling right now on Etsy or at holiday markets, with each one's price and a direct link? We're pricing ours under $60."
+# Documentation for now: the runner judges the reply text.
+expected_tool_calls: [web_search]
+quality_criteria:
+  each_example_has_a_price: true
+  each_link_opens_that_one_item_not_a_search_or_category_page: true
+  says_plainly_when_a_price_or_direct_link_was_not_found: true
+  no_invented_prices_or_links: true

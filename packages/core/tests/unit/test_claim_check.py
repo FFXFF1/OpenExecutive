@@ -97,6 +97,25 @@ def test_judge_is_told_a_call_backs_only_what_it_made() -> None:
         assert backs in claim_check._SYSTEM
 
 
+def test_a_promise_to_do_it_later_needs_what_will_do_it() -> None:
+    # Test lab 12-03: "Once it's shared, I'll schedule the recap" with nothing
+    # booked, and "I'll post the download link here" for a file that never came.
+    for promise in (
+        "Once it's shared, I'll schedule the recap for Fridays at 4:00 pm.",
+        "I'm building the spreadsheet now and will post the download link here when it's done.",
+        "Once Drew shares it, I'll set it up.",
+    ):
+        assert claim_check.may_claim(promise), promise
+    # Advice that only starts with "once" is no promise and costs no check.
+    assert not claim_check.may_claim("Once revenue is recognized, book it as deferred.")
+    assert "is a claim that something is set up to do it" in claim_check._SYSTEM
+    assert "still running and will be posted" in claim_check._SYSTEM
+    assert "is not such a promise" in claim_check._SYSTEM
+    text = claim_check.nudge("Once it's shared, I'll schedule the recap")
+    assert "set up now what will do it" in text
+    assert "nothing will happen unless they ask again" in text
+
+
 def test_claim_must_be_in_the_reply_word_for_word() -> None:
     reply = "Done — I’ll treat the draft as closed."
     assert claim_check.accept_claim({"unbacked": True, "claim": "I'll treat the draft as closed"}, reply)

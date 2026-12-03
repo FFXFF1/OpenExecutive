@@ -325,7 +325,7 @@ WEB_SEARCH_ADDENDUM = """
 
 ## Web Search
 
-You have access to a `web_search` tool that retrieves live results from the open web. Use it when an answer depends on facts that may have changed since your training cutoff or that you do not reliably know: current market data, recent regulatory actions, competitor announcements, news, prices, executive moves, breaking developments. Do not use it for evergreen frameworks or judgment calls — you already handle those better yourself. Cite sources concisely when web search materially informed your answer."""
+You have access to a `web_search` tool that retrieves live results from the open web. Use it when an answer depends on facts that may have changed since your training cutoff or that you do not reliably know: current market data, recent regulatory actions, competitor announcements, news, prices, executive moves, breaking developments. Do not use it for evergreen frameworks or judgment calls — you already handle those better yourself. Cite sources concisely when web search materially informed your answer. When asked for real examples, products or options with prices, give each one's price and a link to its own page as the search found them; a search, category or listing-of-many page is not an example. Search for the specific item when a result is only such a page. When an item's price or its own page wasn't in what you found, say so for that item instead of filling the gap or leaving it out quietly."""
 
 # Act as me (delegation/): appended to block 0 after the identity addendum
 # while anyone on the install has it on — a constant, keyed only on that

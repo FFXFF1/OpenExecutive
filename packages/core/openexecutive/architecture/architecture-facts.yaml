@@ -5948,6 +5948,12 @@ chat:
     the change or say it isn't done. Once a turn, never on the last
     iteration, fails open. Why: replies said "Done" or "I'll treat it as
     closed" with no tool call, and the brief kept the item.
+    A promise to do it later on its own ("once Drew shares it, I'll
+    schedule the recap", "I'll post the link when it's done") counts as a
+    claim that something is set up to do it: backed only by a follow-up,
+    watch, scheduled workflow or a job still running; the nudge asks it to
+    set that up now or say plainly nothing will happen unless asked again
+    (Test lab 12-03).
     CLAIM_CHECK_ENABLED (default true). Every call of the turn is shown,
     lines cut shorter on a long turn (render_calls, CALLS_BUDGET_CHARS;
     past 100 calls reads go first, then the middle),
@@ -8155,6 +8161,9 @@ workflows:
     then answers running: true with the job's label; the job runs on with
     PYTHON_JOB_BACKGROUND_TIMEOUT_S (900 s; run_job's local_timeout_s keeps a
     turned-away job here at PYTHON_JOB_TIMEOUT_S) and a python_jobs_running row
+    (run_job gives the runner a whole deadline, RUNNER_MARGIN_S = 180 s past
+    that limit plus 200 MiB at 256 KiB/s, and the job ends as a posted error: Test lab 12-03, a
+    promised spreadsheet link never came)
     (GET /python-jobs/running, caller's own chat only, else []). When it
     ends, an unattended Executive turn under the chat's turn lock, in a
     fresh Session for the asker (_asker keeps only who asked and privacy;

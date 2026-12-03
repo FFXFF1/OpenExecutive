@@ -10,9 +10,11 @@ its last reply is checked against the tool calls the turn made:
 2. Otherwise one small forced-tool call on ``ROUTING_MODEL`` reads the
    person's message, the reply and the turn's tool calls (name, what each was
    given, and the start of each result) and says whether the reply claims a change this turn that
-   none of those calls made. A claim about an earlier turn, a plan for later
-   that the reply doesn't present as set up, or a change a call did make (or
-   put up for approval) is not one.
+   none of those calls made. A promise to do something later on its own
+   ("once Drew shares it, I'll schedule it") claims that something is set up
+   to do it, so it needs a call that set that up. A claim about an earlier
+   turn, asking the person to come back, or a change a call did make (or put
+   up for approval) is not one.
 3. When it finds one, the claim must appear word for word in the reply (code
    check), or it is ignored. The loop then gets one more round with
    ``nudge(claim)``: when the person asked for it, do it now with the right
@@ -44,6 +46,10 @@ CLAIM_RE = re.compile(
     r"(?:minute|hour|day|week|month|quarter|morning|evening|weekday|monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?|"
     r"hourly|daily|weekly|monthly|quarterly|keep(?:ing)? an eye|watching|"
     r"(?:i['’]?ll|i will) (?:flag|ping|let you know|tell you|schedule|watch|send)|"
+    # A promise to do it later on its own ("I'll post the link when it's
+    # done", "once Drew shares it, I'll set it up").
+    r"(?:i['’]?ll|i will|and will) (?:post|set (?:it|this|that|them|the \w+) up|set up|follow up|check back|get back)|"
+    r"once [^.?!]{0,60}\b(?:i['’]?ll|i will)\b|"
     # Saying a message went to someone ("I just messaged her", "emailed
     # Pat", "let Kendall know") and anything the reply says it "just" or
     # "already" did.
@@ -97,6 +103,13 @@ _SYSTEM = (
     "result says it was added), checking as often as that watch says. A "
     "watch left as a suggestion backs only \"suggested\". A promise that a one-time "
     "step will set up the next one is an unbacked claim.\n\n"
+    "A promise to do something later on its own (\"I'll post the link when it's "
+    "done\", \"once Drew shares it, I'll schedule the recap\", \"I'll send it "
+    "Friday\") is a claim that something is set up to do it. Only a call that "
+    "set that up backs it: a follow-up or reminder scheduled for it, a watch, a "
+    "workflow with that schedule, or a job whose result says it is still "
+    "running and will be posted. Asking the person to come back (\"tell me "
+    "once it's shared and I'll set it up\") is not such a promise.\n\n"
     "Not unbacked: a change one of the calls made; something it says was "
     "done earlier or by someone else; an offer or a question ('want me to "
     "remove it?'); advice; a plain answer to a question; saying it can't do "
@@ -301,7 +314,11 @@ def nudge(claim: str) -> str:
         "tool call in this reply backs that. If a call already put it up for "
         "approval, don't make it again: say it's waiting for their OK. "
         "Otherwise, if the person asked for it, make it now with the right "
-        "tool, or say plainly you couldn't; if they didn't, offer it instead "
+        "tool, or say plainly you couldn't; when it is a promise to do what "
+        "they asked later, set up now what will do it (a follow-up for when it can be done, a "
+        "watch, or the schedule itself, each run saying plainly if it is still "
+        "blocked), or say plainly that nothing will happen unless they ask "
+        "again; if they didn't ask, offer it instead "
         "(\"want me to message her?\"). Then write your whole reply again, start to finish, "
         "saying only what is true: it replaces the one above, which the person "
         "will never see. No note about a correction."
