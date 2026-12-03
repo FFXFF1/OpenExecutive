@@ -4,6 +4,8 @@ import { CardDetailValue } from "@/components/CardDetailValue";
 import { cardDetails, type CardDetail } from "@/lib/cardDetails";
 import { useEffect, useState } from "react";
 
+import TextDraft from "@/components/briefing/TextDraft";
+import { oneText, TEXT_TOOL } from "@/lib/textDraft";
 import HeldFieldsEdit, { heldFields } from "@/components/HeldFieldsEdit";
 import Button from "@/components/ui/Button";
 import { NO, yesWord } from "@/lib/cardWords";
@@ -42,6 +44,8 @@ interface HeldPayload {
   fields: LeadCardField[];
   offers: unknown;
   yes: string;
+  // The step it holds: a text shows as a draft (TextDraft).
+  tool: string;
 }
 
 function readPayload(instance: DecisionInstance): HeldPayload | null {
@@ -61,6 +65,7 @@ function readPayload(instance: DecisionInstance): HeldPayload | null {
       fields: heldFields(raw.fields),
       offers: raw.offers,
       yes: yesWord(raw.yes),
+      tool: typeof raw.tool === "string" ? raw.tool : "",
     };
   } catch {
     return null;
@@ -105,6 +110,8 @@ export default function ChatHeldActionCard({
   const payload = readPayload(instance);
   if (!payload || !payload.heldStep) return null;
   const done = DONE.has(instance.status) || handed;
+  // One text reads like a draft; a card of several stays a list.
+  const isText = payload.tool === TEXT_TOOL && oneText(payload.details);
   // Approve through the chat: "Approved" while its turn runs, then the
   // card as the server has it now (done, or still waiting when it was
   // refused or nothing was sent), so it never stays "Approved" on a guess.
@@ -178,7 +185,15 @@ export default function ChatHeldActionCard({
         />
       ) : (
       <>
-      {payload.details.length > 0 && !done && (
+      {isText && !done && (
+        <TextDraft
+          details={payload.details}
+          canEdit={payload.fields.length > 0}
+          disabled={busy !== null || lockApprove}
+          onEdit={() => setEditing(true)}
+        />
+      )}
+      {!isText && payload.details.length > 0 && !done && (
         <dl className="mt-3 flex flex-col gap-2 rounded-xl border border-line bg-surface p-3">
           {payload.details.map((d) => (
             <div key={d.field} className="min-w-0">
@@ -222,7 +237,7 @@ export default function ChatHeldActionCard({
               {`${payload.yes}, and on its own next time`}
             </Button>
           )}
-          {payload.fields.length > 0 && (
+          {payload.fields.length > 0 && !isText && (
             <Button variant="secondary" onClick={() => setEditing(true)} disabled={busy !== null || lockApprove}>
               Edit
             </Button>

@@ -372,6 +372,22 @@ def _loggable_tool(label: str) -> str:
     return label if _LOGGABLE_TOOL_RE.fullmatch(label) else "call_tool:<unlisted>"
 
 
+def _log_replaced_text(label: str, *, session_id: str | None, turn_id: str | None, iteration: int) -> None:
+    """A text written again to the same conversation in one round: its
+    earlier version went on no card (only the last one did), so the audit
+    trail says so next to its "waiting for approval" row. Kept private,
+    as a text from someone's own phone is theirs."""
+    audit_log(
+        "tool_invocation",
+        f"{label} replaced by a later version of the same text",
+        session_id=session_id,
+        turn_id=turn_id,
+        actor="executive",
+        details={"tool": label, "iteration": iteration, "ok": False, "card": False, "replaced": True},
+        private=True,
+    )
+
+
 def _step_of(tu: dict[str, Any]) -> tuple[str, dict[str, Any] | None, bool]:
     """The step a tool call is, as a card holds it: a connected app's call
     (``call_tool``) is that app's tool and its arguments; any other call is
@@ -3546,7 +3562,9 @@ class Executive:
 
             event_cursor = len(debug_collector._events) if debug_collector else 0
             session_id = getattr(current_session.get(), "session_id", None)
-            to_card: dict[tuple[str, bool, str], list[tuple[dict[str, Any], str, dict[str, Any]]]] = {}
+            # Texts of this round so far, by where they go (own_device_slot).
+            held_texts: dict[str, list[tuple[str, str]]] = {}
+            to_card: dict[tuple[str, bool, str, str], list[tuple[dict[str, Any], str, dict[str, Any]]]] = {}
             for tu, reason in held_uses:
                 # Never dropped: the exact step goes on an Approve card for
                 # the owner, or the model is told why it didn't run.
@@ -3602,10 +3620,16 @@ class Executive:
                 if not can_card:
                     results_by_id[tu["id"]] = levels.not_carriable_error(label, reason)
                     continue
-                to_card.setdefault((held_tool, held_mcp, reason), []).append((tu, label, held_input))
+                slot = take_the_lead.own_device_slot(
+                    held_tool, held_input, mcp=held_mcp, step_id=tu["id"], seen=held_texts,
+                )
+                to_card.setdefault((held_tool, held_mcp, reason, slot), []).append((tu, label, held_input))
             # Steps of one kind held together (fourteen renames in a round)
-            # go on one card, so one Approve does them all.
-            for (held_tool, held_mcp, reason), group in to_card.items():
+            # go on one card, so one Approve does them all. A text never
+            # joins one to someone else, and one written twice to the same
+            # person is one card for its last version.
+            for (held_tool, held_mcp, reason, _slot), all_of in to_card.items():
+                group = take_the_lead.latest_text_only(held_tool, all_of, mcp=held_mcp)
                 held_result = await asyncio.to_thread(
                     levels.hold, held_tool, group[0][2],
                     mcp=held_mcp, reason=reason, session=current_session.get(),
@@ -3613,8 +3637,13 @@ class Executive:
                     levels.hold_many, held_tool, [held_input for _, _, held_input in group],
                     mcp=held_mcp, reason=reason, session=current_session.get(),
                 )
-                for tu, _, _ in group:
-                    results_by_id[tu["id"]] = held_result
+                kept_ids = {id(tu) for tu, _, _ in group}
+                for tu, label, _ in all_of:
+                    if id(tu) in kept_ids:
+                        results_by_id[tu["id"]] = held_result
+                        continue
+                    results_by_id[tu["id"]] = take_the_lead.replaced_text_result(held_result)
+                    _log_replaced_text(label, session_id=session_id, turn_id=turn_id, iteration=iteration)
                 # The card shows under this reply (the web chat) and goes to
                 # the chat app the turn came from (Executive.chat's cards).
                 held_chip = levels.waiting_chip(held_result, label=group[0][1], iteration=iteration)
@@ -3622,6 +3651,7 @@ class Executive:
                     yield held_chip
             # Steps Your rules, Careful or In training held: one card for each
             # tool and reason, its steps in the order asked.
+            lead_texts: dict[str, list[tuple[str, str]]] = {}
             lead_cards: dict[tuple[Any, ...], list[tuple[dict[str, Any], dict[str, Any]]]] = {}
             lead_hits: dict[tuple[Any, ...], take_the_lead.Hit] = {}
             for tu, hit, step_tool, step_input, step_mcp in lead_held:
@@ -3637,13 +3667,14 @@ class Executive:
                 key = (
                     step_tool, step_mcp, hit.kind, hit.rule_id, hit.reason,
                     take_the_lead.card_of(step_tool, step_input, hit, source="chat"),
-                    tu["id"] if not step_mcp and step_tool in take_the_lead.OWN_DEVICE_TOOLS else "",
+                    take_the_lead.own_device_slot(step_tool, step_input, mcp=step_mcp, step_id=tu["id"], seen=lead_texts),
                     grant[0] if grant else "",
                 )
                 lead_cards.setdefault(key, []).append((tu, step_input))
                 lead_hits[key] = hit
-            for key, lead_group in lead_cards.items():
+            for key, lead_all in lead_cards.items():
                 step_tool, step_mcp = key[0], key[1]
+                lead_group = take_the_lead.latest_text_only(step_tool, lead_all, mcp=step_mcp)
                 hit = lead_hits[key]
                 audit_log(
                     "tool_invocation",
@@ -3674,8 +3705,16 @@ class Executive:
                     lead_result = json.dumps({
                         "error": f"{step_tool} was not done and couldn't be put on a card for their OK. Do not retry.",
                     })
-                for tu, _ in lead_group:
-                    results_by_id[tu["id"]] = lead_result
+                kept_ids = {id(tu) for tu, _ in lead_group}
+                for tu, _ in lead_all:
+                    if id(tu) in kept_ids:
+                        results_by_id[tu["id"]] = lead_result
+                        continue
+                    results_by_id[tu["id"]] = take_the_lead.replaced_text_result(lead_result)
+                    _log_replaced_text(
+                        f"{'mcp' if step_mcp else 'skill'}:{_loggable_tool(step_tool)}",
+                        session_id=session_id, turn_id=turn_id, iteration=iteration,
+                    )
                 held_chip = levels.waiting_chip(lead_result, label=step_tool, iteration=iteration)
                 if held_chip is not None:
                     yield held_chip

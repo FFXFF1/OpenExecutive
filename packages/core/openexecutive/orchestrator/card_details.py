@@ -729,10 +729,13 @@ def served(payload: dict[str, Any], *, reader_id: int | None = None, waiting: bo
     steps = held_steps(payload)
     out["details"] = plain_steps(str(payload.get("tool") or ""), steps) + _why(payload, steps)
     to_words = payload.get("to_words")
-    if isinstance(to_words, str) and to_words.strip():
-        # Who it reaches, named on the turn that held it (a text).
+    reach = {(str(s.get("conversation_id") or ""), str(s.get("to") or "")) for s in steps}
+    if isinstance(to_words, str) and to_words.strip() and len(reach) == 1:
+        # Who it reaches, named on the turn that held it (a text): named
+        # for the first step, so only where every step reaches the same one.
         out["details"] = [
-            {**d, "value": to_words.strip()} if isinstance(d, dict) and d.get("field") == "To" else d
+            {**d, "value": to_words.strip()}
+            if isinstance(d, dict) and re.fullmatch(r"(\d+\. )?To", str(d.get("field") or "")) else d
             for d in out["details"]
         ]
     if since.strip():

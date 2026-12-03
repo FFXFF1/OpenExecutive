@@ -4472,6 +4472,18 @@ departments:
     (decisions._may_change: a Take the lead card's principal, a held
     step's principal or approver; anyone else gets 409), and the carried
     out payload drops said_input, so the final record shows what was sent.
+    PUT /decisions/{id}/said {said} sets said_input to the given fields
+    under the same rules (who may change it, apply_edits); the card's Undo
+    puts a text's words back as they read before the last change. A held
+    text (send_text) card shows like an email draft: what they wrote, who
+    it goes to, the reply as a bubble with changed sentences marked, Edit
+    the words myself, one-tap tones said as Or tell me, Undo. Texts held in
+    one round are never joined with a text to someone else
+    (take_the_lead.own_device_slot), and a later text of the round that
+    reads like a rewrite of an earlier one (same conversation and at, words
+    alike by REWRITE_LIKENESS) is one card for its last version
+    (latest_text_only); the replaced call answers replaced_text_result.
+    Any other text to the same person gets its own card.
     Both what the person said and the reply are kept as the card's
     conversation (alert_card_turns), each line with the person it is
     between (person_id); /today and the say response show a reader only

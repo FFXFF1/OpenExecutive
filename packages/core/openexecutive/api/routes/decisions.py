@@ -1419,6 +1419,61 @@ async def say_on_step(instance_id: int, body: StepSayBody, request: Request) -> 
     )
 
 
+class StepSaidBody(BaseModel):
+    """A held step's fields put back as they read before a change on its
+    card (Undo), or as typed there: ``said`` by field. A field left out
+    goes back to how the step was filed."""
+
+    said: dict[str, str] = {}
+    # What was said on the card as the page last loaded it (its ``said``):
+    # a change made since, in a chat app or another tab, is not put back
+    # over (409). Left out, nothing is compared.
+    seen: dict[str, str] | None = None
+
+
+UNDONE_LINE = "Put it back the way it was."
+
+
+@router.put("/decisions/{instance_id}/said", response_model=StepSayResponse)
+async def put_said(instance_id: int, body: StepSaidBody, request: Request) -> StepSayResponse:
+    """Set what was said on a held step's card to ``said``: Undo of a change
+    asked for on the card ("Shorter", "Tell me what to change…") puts the
+    fields back as they read before it. The same rules as a change said
+    there: whoever may change it with Approve's own edits, and only what
+    those edits take. Nothing is carried out."""
+    from openexecutive.memory.decision_ledger import update_open_payload
+
+    instance = _visible_instance(instance_id, request)
+    if instance.decision_class not in _HELD_CLASSES:
+        raise HTTPException(status_code=409, detail="Use this card's own buttons.")
+    if instance.status != STATUS_PROPOSED:
+        raise HTTPException(status_code=409, detail="This card was already answered.")
+    resolver = _resolver(instance, request)
+    payload = _parse_payload(instance)
+    fields = said_fields(payload) if _may_change(instance, request, resolver) else []
+    if not fields:
+        raise HTTPException(status_code=409, detail="This one can't be changed from its card.")
+    if body.seen is not None and (payload.get(SAID_INPUT) or {}) != body.seen:
+        raise HTTPException(status_code=409, detail="This card changed meanwhile. Look again.")
+    original = {f.field: f.value for f in said_fields({**payload, SAID_INPUT: {}})}
+    said = {k: v for k, v in body.said.items() if v != original.get(k)}
+    # The step's own rules for a change, as for one said or typed (422).
+    _with_edits(payload, said)
+    changed = {**payload, SAID_INPUT: said}
+    if not update_open_payload(instance_id, changed, expected_json=instance.proposed_payload_json):
+        raise HTTPException(status_code=409, detail="This card changed meanwhile. Look again.")
+    # Kept in the card's talk, as a change said there is, so the talk on a
+    # reload (and in a chat app) matches the words the card now shows.
+    from openexecutive.alerts import card_talk
+    from openexecutive.alerts.store import get_alert_by_external
+    from openexecutive.memory.decision_ledger import decision_alert_external_id
+
+    alert = get_alert_by_external(DECISION_ALERT_SOURCE, decision_alert_external_id(instance_id))
+    if alert is not None and alert.id is not None:
+        card_talk.add_turn(alert.id, "me", UNDONE_LINE, person_id=resolver)
+    return StepSayResponse(reply=UNDONE_LINE, fields=said_fields(changed))
+
+
 async def say_on_held(
     instance: DecisionInstance,
     text: str,

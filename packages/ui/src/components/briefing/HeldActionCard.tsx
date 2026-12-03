@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 
 import HeldFieldsEdit from "@/components/HeldFieldsEdit";
 import { YES } from "@/lib/cardWords";
+import { oneText, TEXT_TONES, TEXT_TOOL, textParts } from "@/lib/textDraft";
 import {
   approveDecision,
   approveLeadCard,
@@ -24,6 +25,7 @@ import HeldCardTop from "./HeldCardTop";
 import { parseOffers, useNextTimeRule } from "./NextTimeRule";
 import StepTalk from "./StepTalk";
 import SwipeToSkip from "./SwipeToSkip";
+import TextDraft, { useTextChanges } from "./TextDraft";
 
 // The tag such a card carries (department_gate.DECISION_CLASS).
 export const HELD_ACTION_TAG = "decision_class:department_action";
@@ -46,6 +48,28 @@ export default function HeldActionCard({
   const [stepBusy, setStepBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nextTime = useNextTimeRule(parseOffers(held?.offers), onResolved, editing || Object.keys(held?.said ?? {}).length > 0);
+
+  // Loads the card again; the words a text card now shows, or null.
+  const reload = (): Promise<string | null> =>
+    decisionId == null
+      ? Promise.resolve(null)
+      : getHeldAction(decisionId)
+          .then((next) => {
+            setHeld(next);
+            return textParts(next.saidDetails.length > 0 ? next.saidDetails : next.details).message;
+          })
+          .catch(() => {
+            setError("Couldn't load what it would do.");
+            return null;
+          });
+  // A text reads like a draft: what a change said here wrote, and Undo.
+  const isText = held?.tool === TEXT_TOOL && oneText(held.details);
+  const textChanges = useTextChanges(
+    decisionId,
+    textParts(held ? (held.saidDetails.length > 0 ? held.saidDetails : held.details) : []).message,
+    held?.said ?? {},
+    reload,
+  );
 
   useEffect(() => {
     if (decisionId == null) return;
@@ -111,7 +135,16 @@ export default function HeldActionCard({
         />
       ) : (
       <>
-      {held && shownDetails.length > 0 && (
+      {held && isText && (
+        <TextDraft
+          details={shownDetails}
+          changed={textChanges.changed}
+          canEdit={held.fields.length > 0 && held.mayChange}
+          disabled={busy}
+          onEdit={() => setEditing(true)}
+        />
+      )}
+      {held && !isText && shownDetails.length > 0 && (
         <div className="mt-3">
           <div className="mb-0.5 text-xs font-semibold uppercase tracking-wide text-fg-subtle">What I&apos;ll do</div>
           <dl className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-3">
@@ -150,8 +183,12 @@ export default function HeldActionCard({
             ),
         }]}
         onSaid={() => {
-          void getHeldAction(decisionId).then(setHeld).catch(() => setError("Couldn't load what it would do."));
+          const noted = isText ? textChanges.before() : null;
+          void reload().then((after) => noted?.(after));
         }}
+        suggestions={isText ? TEXT_TONES : []}
+        placeholder={isText ? "Tell me what to change…" : undefined}
+        undo={isText ? textChanges.undo : null}
         onResolved={nextTime.resolved}
         onSkip={() => rejectDecision(decisionId)}
         onBusy={setStepBusy}

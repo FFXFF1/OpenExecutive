@@ -673,3 +673,17 @@ def test_a_line_that_is_only_a_connected_tools_name_says_do_it():
     # A step with a plain line keeps its verb.
     assert card_details.yes_word("Email Leo Park", tool="send_email") == "Send"
     assert card_details.yes_word("Call Dana Ruiz", tool="call_person") == "Call"
+
+
+def test_a_card_of_several_texts_names_who_only_when_all_reach_one_person() -> None:
+    same = {
+        "tool": "send_text", "to_words": "Curt Floener", "summary": "Text Curt Floener",
+        "input": {"conversation_id": "c1", "text": "One"},
+        "steps": [{"conversation_id": "c1", "text": "One"}, {"conversation_id": "c1", "text": "Two"}],
+    }
+    to = [d["value"] for d in card_details.served(same)["details"] if d["field"].endswith("To")]
+    assert to == ["Curt Floener", "Curt Floener"]
+    # Texts to different people never all show the first one's name.
+    apart = {**same, "steps": [{"conversation_id": "c1", "text": "One"}, {"conversation_id": "c2", "text": "Two"}]}
+    to = [d["value"] for d in card_details.served(apart)["details"] if d["field"].endswith("To")]
+    assert "Curt Floener" not in to

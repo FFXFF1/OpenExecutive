@@ -160,6 +160,7 @@ EVERYONE: frozenset[tuple[str, str]] = frozenset({
     ("DELETE", "/artifacts/{composite_id}"), ("POST", "/artifacts/{composite_id}/share"),
     ("DELETE", "/artifacts/{composite_id}/share"),
     ("POST", "/decisions/{instance_id}/approve"), ("POST", "/decisions/{instance_id}/say"),
+    ("PUT", "/decisions/{instance_id}/said"),
     ("POST", "/decisions/{instance_id}/reject"), ("POST", "/decisions/{instance_id}/cancel"),
     ("PUT", "/take-the-lead"), ("POST", "/take-the-lead/rules"),
     ("DELETE", "/take-the-lead/rules/{rule_id}"), ("POST", "/take-the-lead/learned"),
