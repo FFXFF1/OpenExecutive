@@ -3337,19 +3337,30 @@ class Executive:
             # A step with several reasons keeps the one that waits on more
             # levels (levels.stronger), so a shared chat never lets a
             # flagged read's step run.
+            # The reply to a texter on People is decided at the company's
+            # level (levels.outside_step); every other step at the turn's.
+            step_modes: dict[str, str] = {}
+            outside_reasons: list[tuple[dict[str, Any], str]] = []
+            for tu in outside_uses:
+                why, mode = levels.outside_step(current_session.get(), tu["name"], tu["input"], stranger=stranger)
+                outside_reasons.append((tu, why))
+                if mode is not None and tu["id"] not in noticed:
+                    step_modes[tu["id"]] = mode
             for tu, why in [
                 *((tu, levels.mail_reason(pinned_delegation, tool=tu["name"], tool_input=tu["input"]))
                   for tu in mail_touched_uses),
-                *((tu, levels.STRANGER if stranger else levels.outside_reason()) for tu in outside_uses),
+                *outside_reasons,
             ]:
                 had = noticed.get(tu["id"])
+                if had is not None:
+                    step_modes.pop(tu["id"], None)
                 noticed[tu["id"]] = (tu, levels.stronger(had[1] if had else None, why))
             held_uses = [
                 (tu, reason) for tu, reason in noticed.values()
                 # The level now, not the turn's first: a flagged read drops
                 # Hands-off to Balanced for the rest of the turn
                 # (outside_content._flag).
-                if levels.decide(reason) == levels.CARD
+                if levels.decide(reason, mode=step_modes.get(tu["id"])) == levels.CARD
                 and not levels.only_to_owner(tu["name"], tu["input"])
                 # A follow-up run's message to the person who set it is
                 # kept for the runner's one send (setter_message).

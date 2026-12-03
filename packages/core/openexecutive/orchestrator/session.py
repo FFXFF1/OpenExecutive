@@ -239,6 +239,10 @@ class Session:
     # never sees the person's other texts, whoever it seems to be from: the
     # number a text shows can be one the sender picked.
     answers_a_text: bool = False
+    # With ``answers_a_text``: the conversation it answers, when its number
+    # is on People. The reply back into it follows the company's level
+    # (``levels.known_texter_reply``); the rest of the turn stays off the team.
+    texts_reply_to: str = ""
     # How many steps this turn put on an Approve card (``note_step_held``).
     steps_held: int = 0
     # The thread of the inbound email this turn answers: its cards are about

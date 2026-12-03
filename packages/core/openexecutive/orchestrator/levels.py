@@ -389,6 +389,48 @@ def decide(reason: str, *, mode: str | None = None) -> str:
         return CARD
 
 
+def known_texter_reply(session: Any, tool: str, tool_input: Any) -> bool:
+    """Whether this step is the reply back into the text conversation the
+    turn answers, whose number is on People (``Session.texts_reply_to``,
+    set by ``delegation.texts_watch``). Rufus (2026-12-03): that reply
+    follows the company's level, so Hands-off sends it; the turn is still
+    off the team for everything else, since a text's number can be faked
+    and only the reply is sure to reach the number's real owner. Never
+    raises."""
+    try:
+        conv = str(getattr(session, "texts_reply_to", "") or "")
+        return (
+            bool(conv)
+            and getattr(session, "answers_a_text", False) is True
+            and tool == "send_text"
+            and isinstance(tool_input, dict)
+            and str(tool_input.get("conversation_id") or "").strip() == conv
+        )
+    except Exception:
+        return False
+
+
+def outside_step(session: Any, tool: str, tool_input: Any, *, stranger: bool) -> tuple[str, str | None]:
+    """The reason and level a step the turn's outside read noticed is
+    decided with (``decide``): someone off the team asking (``STRANGER``)
+    or what was read (``outside_reason``), at the turn's level; the reply
+    to a texter on People at the company's level (``known_texter_reply``),
+    unless a read this turn was flagged.
+    Never raises."""
+    try:
+        if known_texter_reply(session, tool, tool_input):
+            from openexecutive.orchestrator import outside_content, outside_mode
+
+            reason = outside_reason()
+            # A flagged read drops the turn below Hands-off, the reply too.
+            if reason == OUTSIDE or getattr(outside_content.current(), "flags", None):
+                return reason, None
+            return reason, outside_mode.get_mode()
+    except Exception:
+        logger.debug("levels: couldn't read the company's level for a text reply", exc_info=True)
+    return (STRANGER if stranger else outside_reason()), None
+
+
 # Who is asking on a turn. This is the one place that answers it for the
 # rules engine: a feature that needs to know reads ``asking`` and keeps no
 # test of its own on the session's flags.
