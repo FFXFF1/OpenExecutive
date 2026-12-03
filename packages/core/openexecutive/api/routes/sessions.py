@@ -817,6 +817,60 @@ def leave_session(session_id: str, request: Request) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+class FocusOffer(BaseModel):
+    """An offer under a reply to make the chat's busy topic a focus area
+    (``memory.focus_offer``)."""
+
+    topic_id: int
+    name: str
+    chats: int
+    since: str
+    reply_id: int
+
+
+class FocusOfferAnswer(BaseModel):
+    topic_id: int
+
+
+@router.get("/sessions/{session_id:session}/focus-offer", response_model=FocusOffer | None)
+def get_focus_offer(session_id: str, reply_id: int, request: Request) -> FocusOffer | None:
+    """The offer to show under the latest reply in the caller's own chat, or
+    null. Only for the chat's owner: it is about their own topics."""
+    caller = _require_owner(request, session_id)
+    from openexecutive.memory import focus_offer
+
+    found = focus_offer.offer_for(session_id, caller, reply_id)
+    return FocusOffer(**found) if found else None
+
+
+class FocusOfferSeen(BaseModel):
+    topic_id: int
+    reply_id: int
+
+
+@router.post("/sessions/{session_id:session}/focus-offer/seen", status_code=status.HTTP_204_NO_CONTENT)
+def see_focus_offer(session_id: str, body: FocusOfferSeen, request: Request) -> Response:
+    """The chat showed the owner's offer: from now on it counts, and carrying
+    on past it ends it."""
+    caller = _require_owner(request, session_id)
+    from openexecutive.memory import focus_offer
+
+    if not focus_offer.seen(caller, body.topic_id, body.reply_id):
+        raise HTTPException(status_code=404, detail="Offer not found")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/sessions/{session_id:session}/focus-offer/not-now", status_code=status.HTTP_204_NO_CONTENT)
+def decline_focus_offer(session_id: str, body: FocusOfferAnswer, request: Request) -> Response:
+    """The owner said "Not now": the offer on that topic doesn't come back."""
+    caller = _require_owner(request, session_id)
+    from openexecutive.memory import focus_offer
+
+    if not focus_offer.answer(caller, body.topic_id, False):
+        raise HTTPException(status_code=404, detail="Offer not found")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get("/sessions/{session_id:session}/export")
 def export_session(session_id: str, request: Request) -> Response:
     """The chat as a Markdown file, for anyone in it."""

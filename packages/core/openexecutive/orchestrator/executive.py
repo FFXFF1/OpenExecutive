@@ -1432,6 +1432,12 @@ class Executive:
         focus = _focus_area_block(session, person_id) if focus_area is None else focus_area
         if focus:
             user_content_parts.append({"type": "text", "text": f"<focus_area>\n{focus}\n</focus_area>"})
+        # The person's yes to making a busy topic of theirs a focus area
+        # (memory.focus_offer): that topic and what its chats were about. Set
+        # by the chat route for this turn only, in their own chat only.
+        offer = str(getattr(session, "focus_offer_context", "") or "")
+        if offer and person_id is not None and own_chat_person(session) == person_id:
+            user_content_parts.append({"type": "text", "text": f"<focus_offer>\n{offer}\n</focus_offer>"})
         if retrieved_context:
             user_content_parts.append(
                 {

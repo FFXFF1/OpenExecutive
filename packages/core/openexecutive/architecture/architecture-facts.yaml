@@ -2793,6 +2793,18 @@ memory:
     remove_chat_from_topic), through the same routes, and find_in_app marks
     which topics are focus areas. Why - asked to "create a focus area and move
     the chats", the Executive only had topic actions and made a plain topic.
+    The Executive also offers one (memory.focus_offer): under its latest reply
+    in the owner's own chat, when the chat's topic is one the model made and
+    has 3 chats they wrote in, on 2 different days, one active in the last 14
+    days; at most one offer a week, each topic once (focus_offers table; Not
+    now or moving on ends it). An offer counts from when the chat shows it
+    (focus-offer/seen); until then it moves on to the latest reply, so one
+    fetched and dropped before it rendered costs nothing. Yes sends focus_offer_topic_id with a chat
+    message; that turn alone reads a <focus_offer> block (user turn, own chat
+    only) with the topic id and each chat's first ask and last answer, and the
+    Executive makes it with the do_in_app actions above, under Approvals. Why -
+    people keep coming back to one matter in separate chats without setting it
+    up; the bar is higher than the removed move offer, which misread one turn.
   session_scoping: |
     Retired. Decisions are standing facts read by everyone's turns, so
     format_for_prompt ignores session_id and renders active initiatives only.

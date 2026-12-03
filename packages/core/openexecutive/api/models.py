@@ -89,6 +89,11 @@ class ChatRequest(BaseModel):
     # from its first turn. Ignored on a chat that already has a message, and
     # when the area isn't the caller's.
     focus_area_id: int | None = Field(None, ge=1)
+    # The caller tapped "Make it a focus area" on the offer under a reply in
+    # this chat (memory.focus_offer): this turn reads that topic and what its
+    # chats were about, so the Executive can make it one. Ignored when the
+    # chat or the topic isn't the caller's, or they had no offer on it.
+    focus_offer_topic_id: int | None = Field(None, ge=1)
 
 
 class BackgroundChatRequest(BaseModel):

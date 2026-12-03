@@ -1060,6 +1060,27 @@ def _file_in_focus_area(session_id: str, owner: int, topic_id: int) -> None:
         logger.exception("chat.focus_area_file_failed session_id=%s", session_id)
 
 
+def _focus_offer_yes(session_id: str, owner: int, topic_id: int) -> str:
+    """The caller's yes to the offer to make their topic a focus area: what
+    this turn reads about it, or "" when the chat or the topic isn't theirs
+    or they had no offer on it. A failure never blocks the turn."""
+    from openexecutive.memory import focus_offer
+    from openexecutive.memory.session_store import get_session_owner, shared_with
+
+    try:
+        # Their own chat, and one nobody else is in (the turn reads their
+        # other chats, and the Executive reads it only there).
+        if get_session_owner(session_id) != (True, owner) or shared_with(session_id):
+            return ""
+        context = focus_offer.yes_context(owner, topic_id)
+        if context:
+            focus_offer.answer(owner, topic_id, True)
+        return context
+    except Exception:
+        logger.exception("chat.focus_offer_failed session_id=%s", session_id)
+        return ""
+
+
 def _carried_background(session_id: str) -> str:
     """What a chat moved out of another one carries over from it, as the
     Executive reads it: that chat's title and its short background. Empty
@@ -1265,6 +1286,7 @@ async def _run_chat_turn(
     notes_text: str | None = None,
     notes_context: str = "",
     focus_area_id: int | None = None,
+    focus_offer_topic_id: int | None = None,
 ) -> StreamingResponse:
     """Shared streaming-chat handler for both the JSON and multipart routes.
 
@@ -1287,6 +1309,8 @@ async def _run_chat_turn(
     what they were answering, never their words (`Session.notes_context`).
     `focus_area_id` files a new chat under one of the caller's focus areas
     before its first turn runs, so that turn already reads the area.
+    `focus_offer_topic_id` is the caller's yes to the offer to make that
+    topic a focus area (``memory.focus_offer``): this turn reads the topic.
     """
     from openexecutive.config import get_settings
     from openexecutive.knowledge.retriever import chat_builtin_results, retrieve
@@ -1584,6 +1608,11 @@ async def _run_chat_turn(
         logger.exception("chat.session_persist_failed turn_id=%s", turn_id)
     if focus_area_id is not None and is_first_turn and bind_owner and caller_person_id is not None:
         await asyncio.to_thread(_file_in_focus_area, session.session_id, caller_person_id, focus_area_id)
+    session.focus_offer_context = (
+        await asyncio.to_thread(_focus_offer_yes, session.session_id, caller_person_id, focus_offer_topic_id)
+        if focus_offer_topic_id is not None and bind_owner and caller_person_id is not None
+        else ""
+    )
     if host_call:
         # Now, not when the turn is saved: a turn from the person's own page
         # in this conversation, even one running alongside, is held too
@@ -2488,6 +2517,7 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
         approve_allow=body.approve_allow,
         notes_text=_app_seeded(body.memory_text),
         focus_area_id=body.focus_area_id,
+        focus_offer_topic_id=body.focus_offer_topic_id,
     )
 
 

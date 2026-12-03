@@ -60,6 +60,10 @@ class Session:
     # the talk changed topic (memory.chat_branch): what that chat was about,
     # read with the start of this one's history. Empty for any other chat.
     carried_background: str = ""
+    # This turn only: the person said yes to making a busy topic a focus area
+    # (memory.focus_offer.yes_context). Set by the chat route each turn, read
+    # into the user turn, never a cached block.
+    focus_offer_context: str = ""
     # Where this session's turns count a lesson as used (`memory.lessons`
     # `SURFACES`): set by a caller whose turns are not a plain chat, such as
     # a one-to-one call ("one_on_one") or a team meeting ("meeting"). Empty

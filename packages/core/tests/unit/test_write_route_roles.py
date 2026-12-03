@@ -100,6 +100,8 @@ EVERYONE: frozenset[tuple[str, str]] = frozenset({
     ("DELETE", "/sessions/{session_id:session}/shares/me"),
     ("POST", "/sessions/{session_id:session}/rewind"), ("DELETE", "/sessions/{session_id:session}"),
     ("POST", "/sessions/{session_id:session}/move"),
+    ("POST", "/sessions/{session_id:session}/focus-offer/not-now"),
+    ("POST", "/sessions/{session_id:session}/focus-offer/seen"),
     ("POST", "/sessions/moves/{move_id}/undo"),
     ("POST", "/sessions/{session_id:session}/messages/{message_id}/feedback"),
     # Setup's interview drafts; only its commit saves anything.
