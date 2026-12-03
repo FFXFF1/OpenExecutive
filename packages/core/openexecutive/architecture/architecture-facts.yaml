@@ -8161,6 +8161,26 @@ workflows:
     pages reload; on_posted listeners hear it. Cancelling the turn first
     cancels the job; recover() at startup posts CUT_OFF_REPLY to chats that
     still exist and clears the table.
+    Sites in jobs: with PYTHON_JOB_RUNNER_SITES the offered tool gains
+    sites (max 10 hosts; site_name: ASCII host names, no addresses or
+    address-spelling names like nip.io, no local names, and no *. at all,
+    since a wildcard over a shared platform opens strangers' sites). Why it is a reason and not a
+    check: reaching a site is reaching outside, so the dispatch guard notices
+    levels.JOB_SITES (not in BALANCED_WAITS) and the level decides; Careful
+    cards it. Why it is carriable although run_python_job is TURN_OWN: the
+    guard stamps _chat with this turn's session id, and the tap
+    (take_the_lead.carrying_out / carried_for) runs it in that chat as the
+    asker (person_may_write checked), never saves it, and posts the result
+    through python_job_later.start_approved, so the tap has a chat to answer
+    in (web chat only; held elsewhere it runs on the tap and answers
+    there). Carriable only when held as JOB_SITES or for what the turn read
+    (levels._JOB_CARDS: own mail, outside text), and on a tie the read
+    reason wins (levels.stronger) so the card names it; held for anything
+    else (unattended, stranger, not the owner) it stays the turn's own.
+    After a mail or outside read the lockdown notices a sites job too
+    (mail_touched_withholds), and its result counts as a web read
+    (outside_content.source_of gives WEB). A sites job never falls back to
+    the local sandbox (no network).
     Kept jobs, attachments, metering: run_python_job takes save_as +
     description (kept as saved_tools kind 'python', tools [], code as the
     script; only when the job worked) and tool + inputs to run one again

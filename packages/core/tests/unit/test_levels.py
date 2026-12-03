@@ -157,6 +157,33 @@ def test_a_step_that_cant_be_carried_out_is_told_not_dropped() -> None:
         assert tool in levels.TURN_OWN and not levels.carriable(tool, mcp=False)
 
 
+def test_a_job_that_reaches_sites_can_wait_on_a_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its result is posted in its chat once tapped, so the tap has a turn
+    to answer: Careful waits on it, Balanced and Hands-off run it."""
+    monkeypatch.setenv("PYTHON_JOB_RUNNER_URL", "https://runner.example.com/run")
+    monkeypatch.setenv("PYTHON_JOB_RUNNER_KEY", "k-123")
+    monkeypatch.setenv("PYTHON_JOB_RUNNER_SITES", "true")
+    job = {"code": "1", "sites": ["api.example.com"]}
+    assert levels.carriable("run_python_job", mcp=False, tool_input=job, reason=levels.JOB_SITES)
+    assert not levels.carriable(
+        "run_python_job", mcp=False, tool_input={"code": "1", "sites": []}, reason=levels.JOB_SITES,
+    )
+    assert not levels.carriable("read_document", mcp=False, tool_input=job, reason=levels.JOB_SITES)
+    # What the turn read outranks the sites on a tie, so a job after a mail
+    # or web read waits for that, and its card names it.
+    assert levels.stronger(levels.JOB_SITES, levels.OWN_MAIL) == levels.OWN_MAIL
+    assert levels.stronger(levels.OWN_MAIL, levels.JOB_SITES) == levels.OWN_MAIL
+    for read in (levels.OWN_MAIL, levels.OUTSIDE_READ, levels.MAIL_FLAGGED, levels.OUTSIDE):
+        assert levels.carriable("run_python_job", mcp=False, tool_input=job, reason=read)
+    assert not levels.carriable("run_python_job", mcp=False, tool_input={"code": "1"}, reason=levels.OWN_MAIL)
+    # Held for another reason (an unattended run, a stranger): still the turn's own.
+    assert not levels.carriable("run_python_job", mcp=False, tool_input=job, reason=levels.UNATTENDED)
+    assert not levels.carriable("run_python_job", mcp=False, tool_input=job)
+    assert levels.decide(levels.JOB_SITES, mode=outside_mode.ASK) == levels.CARD
+    assert levels.decide(levels.JOB_SITES, mode=outside_mode.OUTSIDERS) == levels.RUN
+    assert levels.decide(levels.JOB_SITES, mode=outside_mode.TRUST) == levels.RUN
+
+
 _SPEAKERS_OWN: dict[str, dict[str, Any]] = {
     "keep_figure": {"subject": "Pine View net to owner", "figure": "$330,241", "source": "DCA statement"},
     "remember_fact": {"fact": "We close the books on Fridays"},

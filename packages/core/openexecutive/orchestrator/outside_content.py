@@ -1698,6 +1698,11 @@ def source_of(tool_name: str, tool_input: Any) -> str | None:
         return GATEWAY
     if tool_name in _FETCH_TOOLS:
         return _FETCH_TOOLS[tool_name]
+    from openexecutive.workflows import python_job
+
+    if tool_name == python_job.TOOL_NAME and python_job.names_sites(tool_input):
+        # What it prints came from the sites it reached: a read of the web.
+        return WEB
     from openexecutive.orchestrator.extensions import reads_outside
 
     return APP if reads_outside(tool_name) else None

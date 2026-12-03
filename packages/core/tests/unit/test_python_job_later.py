@@ -913,3 +913,65 @@ def test_who_may_still_write_in_a_chat(
     monkeypatch.setattr(people_store, "is_principal_or_self", lambda pid, o: principal)
     monkeypatch.setattr(chat_route, "_shared_member", lambda sid, pid: shared)
     assert chat_route.person_may_write("chat-1", 8) is expected
+
+
+def test_an_approved_job_posts_in_its_chat_as_the_asker_with_its_privacy(
+    db: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A job tapped on its card (start_approved) runs on its own: its row is
+    listed while it runs, the turn after runs as the person who asked with
+    what privacy hid from the turn that held it, and it never lets go of
+    another job's claim on the chat."""
+    seen: list[tuple[Any, dict[str, Any], str]] = []
+    listed: list[list[dict[str, str]]] = []
+
+    async def carry_on(job: Any, asker: dict[str, Any], reply: str) -> str:
+        listed.append(python_job_later.running("chat-3"))
+        seen.append((job, asker, reply))
+        return "Your report is ready."
+
+    monkeypatch.setattr(python_job_later, "_carry_on", carry_on)
+    monkeypatch.setattr(python_job_later, "_listeners", [])
+    monkeypatch.setattr(python_job_later, "_profile", lambda: None)
+    monkeypatch.setattr(python_job_later, "_carrying", {"chat-3"})  # a job the chat runs on its own
+
+    async def go() -> dict[str, Any]:
+        async def work() -> str:
+            return json.dumps({"result": "4"})
+
+        told = json.loads(await python_job_later.start_approved(
+            work(), session_id="chat-3", person_id=7, label="report",
+            private={"private_to": 7, "private_to_principal": True, "documents_viewer": 7, "other": "x"},
+        ))
+        while python_job_later._tasks:
+            await asyncio.sleep(0.01)
+        return told
+
+    told = asyncio.run(go())
+    assert told["running"] is True and told["label"] == "report"
+    [(job, asker, reply)] = seen
+    assert (job.session_id, job.person_id) == ("chat-3", 7)
+    assert asker["caller_person_id"] == 7 and asker["private_to"] == 7
+    assert asker["private_to_principal"] is True and asker["documents_viewer"] == 7 and "other" not in asker
+    assert json.loads(reply) == {"result": "4"}
+    assert [j["label"] for j in listed[0]] == ["report"]
+    assert python_job_later.running("chat-3") == []
+    assert python_job_later._carrying == {"chat-3"}
+
+
+def test_an_approved_job_that_cant_be_recorded_never_starts(db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(job: Any) -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(python_job_later, "_record", broken)
+    monkeypatch.setattr(python_job_later, "_profile", lambda: None)
+    ran: list[bool] = []
+
+    async def work() -> str:
+        ran.append(True)
+        return "{}"
+
+    coro = work()
+    with pytest.raises(RuntimeError):
+        asyncio.run(python_job_later.start_approved(coro, session_id="chat-3", person_id=7, label="x"))
+    assert ran == [] and coro.cr_frame is None  # closed, never run

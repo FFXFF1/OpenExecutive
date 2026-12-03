@@ -941,3 +941,197 @@ def test_prune_drops_only_old_half_arrived_folders(company: Path) -> None:
     os.utime(old, (stale, stale))
     python_job._prune(root)
     assert not old.exists() and fresh.exists()
+
+
+# --------------------------------------------------------------------------- #
+# Sites a job names (a runner that opens them)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture()
+def sites_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHON_JOB_RUNNER_URL", "https://runner.example.com/run")
+    monkeypatch.setenv("PYTHON_JOB_RUNNER_KEY", "k-123")
+    monkeypatch.setenv("PYTHON_JOB_RUNNER_SITES", "true")
+
+
+@pytest.mark.parametrize(("given", "site"), [
+    ("api.shopify.com", "api.shopify.com"), (" API.Example.COM. ", "api.example.com"),
+    ("*.example.co.uk", None), ("*.shopify.com", None), ("7f000001.08080808.rbndr.us", None), ("app.flycast", None),
+    ("*", None), ("example", None), ("1.2.3.4", None), ("localhost", None), ("printer.local", None),
+    ("db.internal", None), ("https://example.com", None), ("example.com/x", None), ("*.*.example.com", None),
+    (5, None), ("x.internal\n.", None), ("a b.com", None), ("1.2.3.4.nip.io", None), ("*.co.uk", None),
+    ("*.amazonaws.com", None), ("bucket.s3.amazonaws.com", "bucket.s3.amazonaws.com"),
+])
+def test_a_site_is_a_host_name(given: Any, site: str | None) -> None:
+    assert python_job.site_name(given) == site
+
+
+def test_a_runner_that_opens_sites_offers_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHON_JOB_RUNNER_URL", "https://runner.example.com/run")
+    monkeypatch.setenv("PYTHON_JOB_RUNNER_KEY", "k-123")
+    python_job.offered_definition.cache_clear()
+    try:
+        assert "sites" not in python_job.offered_definition()["input_schema"]["properties"]
+        python_job.offered_definition.cache_clear()
+        monkeypatch.setenv("PYTHON_JOB_RUNNER_SITES", "true")
+        offered = python_job.offered_definition()
+    finally:
+        python_job.offered_definition.cache_clear()
+    assert offered["input_schema"]["properties"]["sites"]["maxItems"] == python_job.MAX_SITES
+    assert "list in sites every host it reaches" in offered["description"]
+    assert "sites" not in python_job.TOOL_DEFINITION["input_schema"]["properties"]
+
+
+def test_sites_go_to_the_runner_and_never_run_here(sites_runner: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    seen = _runner(monkeypatch, lambda r: httpx.Response(200, json={"result": "ok"}))
+    asyncio.run(python_job.run_job("1", {}, timeout_s=30, sites=["api.example.com"]))
+    assert json.loads(seen[0].content)["sites"] == ["api.example.com"]
+    asyncio.run(python_job.run_job("1", {}, timeout_s=30))
+    assert "sites" not in json.loads(seen[1].content)
+    # Turned away (the month's hours used up): the local sandbox has no
+    # network, so a job that needs sites says why instead of running there.
+    _runner(monkeypatch, lambda r: httpx.Response(429, json={"run_locally": True, "reason": "hours used up"}))
+    monkeypatch.setattr(python_job, "_local_sandbox_ready", lambda: True)
+
+    async def local(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise AssertionError("ran locally")
+
+    monkeypatch.setattr(python_job, "_run_in", local)
+    body = asyncio.run(python_job.run_job("1", {}, timeout_s=30, sites=["api.example.com"]))
+    assert body["error"] == "hours used up"
+
+
+def test_the_handler_checks_the_sites_and_meters_them(
+    company: Path, sites_runner: None, metered: list, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ran: list[Any] = []
+
+    async def fake(code: str, files: dict[str, bytes], *, sites: Any = None, **_: Any) -> dict[str, Any]:
+        ran.append(sites)
+        return {"result": "ok"}
+
+    monkeypatch.setattr(python_job, "run_job", fake)
+    assert "host name" in _run({"code": "1", "sites": ["https://x.com/a"]})["error"]
+    assert "at most" in _run({"code": "1", "sites": "x.com"})["error"]
+    assert ran == []
+    assert _run({"code": "1", "sites": ["B.example.com", "a.example.com", "b.example.com"]})["result"] == "ok"
+    assert ran == [["a.example.com", "b.example.com"]]
+    [row] = [r for r in metered if r["type"] == "python_job"]
+    assert row["details"]["sites"] == ["a.example.com", "b.example.com"]
+    # A machine whose runner opens no sites: the job is told to do without.
+    monkeypatch.delenv("PYTHON_JOB_RUNNER_SITES")
+    assert "without the internet" in _run({"code": "1", "sites": ["a.example.com"]})["error"]
+
+
+def test_names_sites_notices_any_list(sites_runner: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert python_job.names_sites({"sites": ["x.com"]})
+    # A list the handler would turn away is left to it, in the turn.
+    assert not python_job.names_sites({"sites": ["not a site"]})
+    assert not python_job.names_sites({"sites": ["*.example.com"]})
+    assert not python_job.names_sites({"sites": [f"h{i}.example.com" for i in range(11)]})
+    assert not python_job.names_sites({"sites": []})
+    assert not python_job.names_sites({"code": "1"})
+    assert not python_job.names_sites("x")
+    # Not a list, or no runner that opens sites: the handler turns it away
+    # in its own turn instead of a card that could never run.
+    assert not python_job.names_sites({"sites": "x.com"})
+    monkeypatch.delenv("PYTHON_JOB_RUNNER_SITES")
+    assert not python_job.names_sites({"sites": ["x.com"]})
+
+
+def test_an_approved_job_runs_in_its_chat_as_the_asker(
+    company: Path, sites_runner: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tapped on its card: run on its own in the chat it was asked in, as the
+    person who asked, never kept as a Custom tool."""
+    from openexecutive.orchestrator import take_the_lead
+    from openexecutive.orchestrator.schedule_tools import current_session
+    from openexecutive.orchestrator.session import Session
+    from openexecutive.workflows import python_job_later
+
+    started: list[dict[str, Any]] = []
+    sessions: list[Any] = []
+
+    async def start(work: Any, *, session_id: str, person_id: int, label: str, private: dict[str, Any]) -> str:
+        started.append({
+            "session_id": session_id, "person_id": person_id, "label": label, "private": private,
+            "reply": await work,
+        })
+        return json.dumps({"running": True})
+
+    async def fake(code: str, files: dict[str, bytes], *, sites: Any = None, **_: Any) -> dict[str, Any]:
+        sessions.append(current_session.get())
+        return {"result": code, "files": {}}
+
+    monkeypatch.setattr(python_job_later, "start_approved", start)
+    monkeypatch.setattr(python_job_later, "_may_write", lambda sid, pid: (sid, pid) == ("chat-9", 7))
+    monkeypatch.setattr(python_job, "run_job", fake)
+    held = {"code": "2+2", "sites": ["api.example.com"], "_chat": "chat-9", "save_as": "keep_me", "label": "pull"}
+
+    async def tapped(tool_input: dict[str, Any], asker: int | None) -> str:
+        token = take_the_lead._CARRIED.set((asker, False, None))
+        outer = current_session.set(Session(unattended=True))
+        try:
+            return await python_job.handle_run_python_job(tool_input)
+        finally:
+            current_session.reset(outer)
+            take_the_lead._CARRIED.reset(token)
+
+    assert json.loads(asyncio.run(tapped(held, 7))) == {"running": True}
+    [one] = started
+    assert (one["session_id"], one["person_id"], one["label"]) == ("chat-9", 7, "pull")
+    assert one["private"] == {"documents_viewer": None, "private_to": None, "private_to_principal": False}
+    reply = json.loads(one["reply"])
+    assert reply["result"] == "2+2" and "saved" not in reply and "save_error" not in reply
+    assert sessions[0].session_id == "chat-9" and sessions[0].caller_person_id == 7
+    # A file sent with the asking message: that turn is over by the tap, so
+    # it comes from the copy the chat kept.
+    from openexecutive.orchestrator import conversation_files
+
+    conversation_files.keep("chat-9", {"orders.csv": b"a,b"})
+    given: list[dict[str, bytes]] = []
+
+    async def with_files(code: str, files: dict[str, bytes], **_: Any) -> dict[str, Any]:
+        given.append(files)
+        return {"result": code, "files": {}}
+
+    monkeypatch.setattr(python_job, "run_job", with_files)
+    asyncio.run(tapped({**held, "attachment_files": ["orders.csv"]}, 7))
+    assert given == [{"orders.csv": b"a,b"}] and json.loads(started[-1]["reply"])["result"] == "2+2"
+    # Outside a tap, attachment_files is this message's files only.
+    assert "attached to this message" in _run({"code": "1", "attachment_files": ["orders.csv"]})["error"]
+    del started[1:]
+    monkeypatch.setattr(python_job, "run_job", fake)
+    # Code and a kept job both: the card ran neither.
+    assert "not both" in json.loads(asyncio.run(tapped({**held, "tool": "kept"}, 7)))["error"]
+    # A chat they may not write in: nothing runs.
+    assert "nothing ran" in json.loads(asyncio.run(tapped({**held, "_chat": "chat-other"}, 7)))["error"]
+    assert len(started) == 1
+    # Outside a tap, a _chat the model wrote means nothing: the job runs in the turn.
+    sessions.clear()
+    out = _run({"code": "3", "sites": ["api.example.com"], "_chat": "chat-9"})
+    assert out["result"] == "3" and len(started) == 1
+    # Tapped with no asker to post for (a sender not on People): it runs
+    # here, read as from outside and never kept.
+    seen: list[dict[str, Any]] = []
+    real = python_job._run_and_reply
+
+    async def spy(*args: Any, **kwargs: Any) -> str:
+        seen.append({"save_as": args[5], **kwargs})
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(python_job, "_run_and_reply", spy)
+    out = json.loads(asyncio.run(tapped(held, None)))
+    assert out["result"] == "2+2" and "saved" not in out and len(started) == 1
+    assert seen[-1]["save_as"] is None and seen[-1]["read_outside"] and seen[-1]["from_mail"]
+    # Tapped with no chat kept (held outside a web chat): the same.
+    no_chat = {k: v for k, v in held.items() if k != "_chat"}
+    out = json.loads(asyncio.run(tapped(no_chat, 7)))
+    assert out["result"] == "2+2" and "saved" not in out and len(started) == 1
+    assert seen[-1]["save_as"] is None and seen[-1]["read_outside"] and seen[-1]["from_mail"]
+    # Its files were the asking turn's, which a chat app doesn't keep.
+    out = json.loads(asyncio.run(tapped({**no_chat, "attachment_files": ["orders.csv"]}, 7)))
+    assert "web chat" in out["error"]

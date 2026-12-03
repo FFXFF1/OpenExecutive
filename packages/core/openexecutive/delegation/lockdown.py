@@ -115,7 +115,8 @@ MAIL_TOUCHED_ALLOWED_TOOLS: frozenset[str] = frozenset({
     # A Python job runs with no network (Deno with no net permission, or a
     # Sprite whose network is shut), and read_document reads files already on
     # this machine: neither can carry what the mail said anywhere, so work on
-    # the mail's own files (split the PDF, read the scan) goes on.
+    # the mail's own files (split the PDF, read the scan) goes on. Not a job
+    # that names sites (``mail_touched_withholds``): that one reaches out.
     "run_python_job",
     "read_document",
     # Messages and invites: only people on the roster (_guard_outbound,
@@ -401,6 +402,12 @@ def mail_touched_withholds(tool_name: str, tool_input: Any) -> bool:
         return not (private_turn_allows_mcp_call(tool_input) or levels.app_read_runs(tool_input))
     if tool_name == "upsert_person":
         return not speaker_named_contact(tool_input)
+    if tool_name == "run_python_job":
+        from openexecutive.workflows import python_job
+
+        # A job that reaches sites could carry what the mail said to them.
+        if python_job.names_sites(tool_input):
+            return True
     if tool_name in MAIL_TOUCHED_ALLOWED_TOOLS or own_inbox_watch(tool_name, tool_input):
         return False
     from openexecutive.orchestrator.extensions import allowed_after_mail_read

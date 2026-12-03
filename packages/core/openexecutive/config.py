@@ -1059,6 +1059,9 @@ class Settings(BaseSettings):
     # (e.g. "ffmpeg, soffice (LibreOffice), pandoc"), named in the same
     # description. Used only with PYTHON_JOB_RUNNER_URL.
     python_job_extra_commands: str | None = Field(None, alias="PYTHON_JOB_EXTRA_COMMANDS")
+    # The runner can open the sites a job names (``sites``) for that job:
+    # the job tool then offers them. Used only with PYTHON_JOB_RUNNER_URL.
+    python_job_runner_sites: bool = Field(False, alias="PYTHON_JOB_RUNNER_SITES")
 
     @field_validator("python_job_runner_url")
     @classmethod

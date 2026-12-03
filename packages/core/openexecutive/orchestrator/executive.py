@@ -3251,6 +3251,9 @@ class Executive:
                     return levels.READ_ONLY
                 if others_spoke and (name in shared_withheld or (is_mcp and shared_chat_withholds(name, given))):
                     return levels.SHARED
+                if name == python_job.TOOL_NAME and python_job.names_sites(given):
+                    # A job that reaches sites on the internet reaches outside.
+                    return levels.JOB_SITES
                 return None
 
             gate_reasons: dict[str, str] = {
@@ -3478,11 +3481,27 @@ class Executive:
                             arguments = None
                     if isinstance(named, str) and named and isinstance(arguments, dict | None):
                         held_tool, held_input, held_mcp = named, dict(arguments or {}), True
+                if held_tool == python_job.TOOL_NAME and isinstance(held_input, dict):
+                    # The chat it was asked in, where its result is posted
+                    # once approved: this turn's, never the model's. Only a
+                    # web chat someone on People is in shows a post made
+                    # later (``python_job_later.can_carry_on``); elsewhere
+                    # the job runs on the tap and answers there.
+                    asking = current_session.get(None)
+                    posts_later = (
+                        isinstance(session_id, str) and session_id
+                        and getattr(asking, "from_web_chat", False)
+                        and isinstance(getattr(asking, "caller_person_id", None), int)
+                    )
+                    held_input = {
+                        **{k: v for k, v in held_input.items() if k != python_job.HELD_CHAT_KEY},
+                        **({python_job.HELD_CHAT_KEY: session_id} if posts_later else {}),
+                    }
                 can_card = (
                     tu["id"] not in script_ids
                     and (held_mcp or tu["name"] not in MCP_TOOL_NAMES)
                     and isinstance(held_input, dict)
-                    and levels.carriable(held_tool, mcp=held_mcp)
+                    and levels.carriable(held_tool, mcp=held_mcp, tool_input=held_input, reason=reason)
                 )
                 logger.info("%s:%s held for approval (%s)", kind, _loggable_tool(label), reason)
                 audit_log(

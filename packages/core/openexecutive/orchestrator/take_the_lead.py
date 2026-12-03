@@ -2272,6 +2272,12 @@ def summarize(tool: str, tool_input: dict[str, Any], *, mcp: bool = False, quote
             pass
     elif tool == "create_calendar_event" and tool_input.get("title"):
         label = f"Book {tool_input.get('title')}"
+    elif tool == "run_python_job" and isinstance(tool_input.get("sites"), list) and tool_input["sites"]:
+        # Which sites it reaches, always: that is what the card asks about.
+        from openexecutive.workflows import python_job
+
+        sites = [python_job.site_name(x) or str(x)[:60] for x in tool_input["sites"][:python_job.MAX_SITES]]
+        label = f"Run a job that reaches {', '.join(sites)}"
     elif tool == "create_alert":
         # Who it goes to, always: a note can go to a whole department, and
         # the one approving reads that before anything else. Then its
