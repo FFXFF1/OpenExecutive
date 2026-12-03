@@ -34,6 +34,7 @@ three. Nothing here calls a model.
 """
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, tzinfo
@@ -47,6 +48,8 @@ from openexecutive.utils.clock import clock
 
 if TYPE_CHECKING:
     from openexecutive.briefing.live_signals import LiveSignals
+
+logger = logging.getLogger(__name__)
 
 MAX_POINTS = 3
 
@@ -431,6 +434,152 @@ def needs_you_tags(context: str) -> frozenset[str]:
     return frozenset(tags)
 
 
+def _tagged_lines(context: str) -> dict[str, str]:
+    """Tag → the text of its MOVED TODAY or COMING UP TODAY line, read the
+    same way as ``tags_in``."""
+    lines: dict[str, str] = {}
+    tagged = False
+    for line in context.splitlines():
+        if not line.strip():
+            tagged = False
+        elif line.startswith(("MOVED TODAY (", "COMING UP TODAY (")):
+            tagged = True
+        elif tagged:
+            m = _LINE_TAG_RE.match(line)
+            if m:
+                lines[m.group(1)] = line[m.end():]
+    return lines
+
+
+_WORD_RE = re.compile(r"[^\W\d_][\w'’-]*")
+_POSSESSIVE_RE = re.compile(r"['’]s?$")
+# The bold subject a bullet opens with.
+_SUBJECT_RE = re.compile(r"^\*\*(.+?)\*\*")
+
+
+def _bare(word: str) -> str:
+    return _POSSESSIVE_RE.sub("", word).lower()
+
+
+# Who a line is from, as the renderer writes it: "[09:02] email from Pat
+# Kim: subject", "Reply overdue from Pat Kim (2 awaited)".
+_SENDER_RE = re.compile(r"\bfrom ([^:()\[\]\n]{1,80}?)(?::| \()")
+
+
+# The lines whose first "from …" is who they are from.
+_FROM_LINES = (
+    "Mail or chat in:",
+    "Email to the reader's own inbox:",
+    "Reply overdue from",
+)
+# A chat ask has no "from": "Chat message asking the reader, not answered
+# yet: Slack #launch, Pat Kim at 10:30 AM: text" (``live_signals._chat_asks``).
+_CHAT_ASK_RE = re.compile(r"^Chat message asking the reader[^:\n]*: [^,\n]*, ([^:,\n]{1,60}?)(?: at |: )")
+
+
+def _sender(text: str) -> tuple[str, ...]:
+    """The capitalised words of the person a line says it is from, in
+    order: the first ``_SENDER_RE`` match of a line in
+    ``_FROM_LINES``, or a chat ask's name before its time
+    (``_CHAT_ASK_RE``), the slot the renderer writes. Never a match further on,
+    inside the quoted subject or preview ("Notes from Board Meeting:
+    agenda"), which an outside sender writes; and never a title-cased
+    subject or meeting title ("Q4 Budget Review"), which is a thing, not a
+    person."""
+    m = _SENDER_RE.search(text) if text.startswith(_FROM_LINES) else _CHAT_ASK_RE.match(text)
+    if m is None:
+        return ()
+    return tuple(
+        _bare(w.group(0)) for w in _WORD_RE.finditer(m.group(1))
+        if w.group(0)[0].isupper()
+    )
+
+
+def _caps(text: str) -> list[str]:
+    """Each word of ``text``, bare and lowercased, or "" where it is not
+    capitalised."""
+    return [_bare(w.group(0)) if w.group(0)[0].isupper() else "" for w in _WORD_RE.finditer(text)]
+
+
+def _whole(caps: list[str], sender: tuple[str, ...]) -> bool:
+    n = len(sender)
+    return any(tuple(caps[i:i + n]) == sender for i in range(len(caps) - n + 1))
+
+
+def _on_line(line: str, sender: tuple[str, ...]) -> bool:
+    """Whether a cited line has ``sender`` (the name a subject used) on it.
+    A line from someone must have that name whole ("Pat Lee" is not on a
+    mail from Pat Kim, though both are Pat); a line from no one (a meeting, a watchlist signal) needs
+    one of its words, capitalised ("Sync with Pat" has Pat Kim; "rates
+    price in" has no Sarah Price)."""
+    caps = _caps(line)
+    own = _sender(line)
+    if own:
+        # Read the way ``_sender`` reads a name: capitalised words only, so
+        # "Anna van Dijk" is ("anna", "dijk") on its own line too.
+        # A shorter form of the same name ("Pat" in Slack for Pat Kim)
+        # is the same person.
+        short = min(len(own), len(sender))
+        return own[:short] == sender[:short] or _whole([w for w in caps if w], sender)
+    # A line naming someone only by address ("to pat@acme.com", "from
+    # pat@acme.com:") can't be told apart, so it is never held against them.
+    return "@" in line or any(w in caps for w in sender)
+
+
+def _named(subject: str, sender: tuple[str, ...]) -> tuple[str, ...]:
+    """The part of ``sender``'s name that ``subject`` uses, or ``()``: its
+    whole name of two or more words, capitalised and in order ("Pat Kim",
+    "Pat Kim's"), or its first name as a possessive ("Pat's"). One word
+    alone, even a one-word sender's whole name, is not enough, since names
+    and senders are often ordinary words ("Sarah Price", "Google Calendar",
+    "Finance")."""
+    words = [w.group(0) for w in _WORD_RE.finditer(subject)]
+    caps = _caps(subject)
+    if len(sender) > 1 and _whole(caps, sender):
+        return sender
+    if any(c == sender[0] and _POSSESSIVE_RE.search(w) for w, c in zip(words, caps, strict=True)):
+        return sender[:1]
+    return ()
+
+
+def drop_misnamed_points(text: str, context: str) -> str:
+    """``text`` without the bullets whose bold subject names someone from
+    another line and not from the lines it cites.
+
+    Two lines about different people were made one bullet under the wrong
+    name ("**Pat Kim's text** — a text from Parker Ellis is in"), so the
+    reader saw one person's message under another's. A subject is judged
+    only when it names, whole or as "Pat's", who some tagged line is from
+    (``_sender``, ``_named``), so a plain subject ("Office lease", "Price
+    increase" beside a mail from Sarah Price) is never judged, and the
+    bullet goes only when none of its names is on the lines it cites
+    (``_on_line``), so "Pat Kim" over a meeting with "Pat" stays and "Pat
+    Lee" over a mail from Pat Kim goes. A bullet citing no known tag is left for ``keep_cited_points``."""
+    lines = _tagged_lines(context)
+    if not lines:
+        return text
+    senders = {s for s in (_sender(line) for line in lines.values()) if s}
+    out: list[str] = []
+    for is_bullet, block in _blocks(text):
+        if is_bullet:
+            cited = [t for ln in block for t in (m.group(1) for m in _TAG_RE.finditer(ln)) if t in lines]
+            subject = _SUBJECT_RE.match(_BULLET_RE.sub("", block[0], count=1).strip())
+            if cited and subject:
+                # Each held to the name the subject used: "Pat's" over a
+                # mail from Dana Lee that says "Pat signed" stays.
+                names = [n for n in (_named(subject.group(1), s) for s in senders) if n]
+                # Wrong only when none of them is on its lines: a calendar
+                # line may name "Pat" where the mail said "Pat Kim".
+                if names and not any(_on_line(lines[t], s) for t in cited for s in names):
+                    logger.info(
+                        "header: dropped a point citing %s under a name those lines don't have",
+                        " ".join(cited),
+                    )
+                    continue
+        out.extend(block)
+    return "\n".join(out)
+
+
 def keep_cited_points(text: str, tags: frozenset[str] | set[str]) -> str:
     """``text`` with every bullet that cites no known tag dropped, the tags
     stripped everywhere, and at most ``MAX_POINTS`` bullets kept. A bullet
@@ -461,6 +610,7 @@ __all__ = [
     "MAX_POINTS",
     "NEEDS_YOU_PREFIXES",
     "HeaderContext",
+    "drop_misnamed_points",
     "keep_cited_points",
     "needs_you_tags",
     "point_citations",

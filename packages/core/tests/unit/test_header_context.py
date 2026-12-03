@@ -16,6 +16,7 @@ import pytest
 
 from openexecutive.agents import overrides as ov_mod
 from openexecutive.briefing.header_context import (
+    drop_misnamed_points,
     keep_cited_points,
     render_header_context,
     tags_in,
@@ -540,3 +541,230 @@ def test_a_point_on_home_says_which_email_it_is(tmp_path: Path, monkeypatch: pyt
         "kind": "mail", "message_id": "m1", "thread_id": "t1", "decision_id": None, "alert_id": None,
         "url": None, "app": None,
     }
+
+
+# --------------------------------------------------------------------------- #
+# drop_misnamed_points
+# --------------------------------------------------------------------------- #
+
+_TWO_PEOPLE = (
+    "MOVED TODAY (what happened or came due today):\n"
+    "[M1] Mail or chat in: [04:57] email from Pat Kim: Order status, Nov 30 order, arrival by Fri Dec 11\n"
+    "[M2] Mail or chat in: [02:10] text from Parker Ellis: still wants the call Fri Dec 4 at 10:30am\n"
+    "[M3] Stuck: the Office lease renewal waits on legal.\n"
+    "[M4] Meeting: Sync with Pat at 3 PM.\n"
+    "[M5] Mail or chat in: [09:02] email from Dana Lee: Re: Q4 Budget Review - deck for the Board\n"
+    "[M6] Meeting: Quarterly Business Review at 2 PM.\n"
+    "[M7] Reply overdue from Sam Rivera (2 awaited)\n"
+    "\n"
+    "STILL OPEN (background):\n"
+    "- Sam Rivera's expense report\n"
+)
+
+
+def test_a_point_under_another_persons_name_is_dropped() -> None:
+    """Test lab, 12-03: "**Pat Kim's text** — a 2:10 AM text from Parker
+    Ellis is in", so Parker's text showed under Pat's name."""
+    draft = (
+        "**Pat Kim is waiting on the order status.**\n"
+        "- **Pat Kim's order** — Pat asks for the status by Fri Dec 11. [M1]\n"
+        "- **Pat Kim's text** — a text from Parker Ellis is in. [M2]\n"
+        "**Move today:** Reply to Pat."
+    )
+    out = drop_misnamed_points(draft, _TWO_PEOPLE)
+    assert "**Pat Kim's order**" in out
+    assert "Pat Kim's text" not in out
+    assert out.endswith("**Move today:** Reply to Pat.")
+
+
+def test_a_subject_naming_its_own_lines_people_stays() -> None:
+    draft = (
+        "**Two people want answers.**\n"
+        "- **Pat and Parker** — both want answers today. [M1] [M2]\n"
+        "- **Parker Ellis's call** — Fri Dec 4 still stands. [M2]\n"
+        # A plain subject is never judged, and a name nobody's line has is
+        # left to the grounding rule.
+        "- **Office lease** — waits on legal. [M3]\n"
+        "- **Quinn's note** — something. [M3]\n"
+        "- **Sam Rivera** — not a tagged line, left for keep_cited_points. [M9]\n"
+    )
+    assert drop_misnamed_points(draft, _TWO_PEOPLE) == draft.rstrip("\n")
+
+
+def test_months_and_days_are_not_names() -> None:
+    draft = "- **Fri Dec 4 order** — Pat's order is due. [M1]\n"
+    assert drop_misnamed_points(draft, _TWO_PEOPLE) == draft.rstrip("\n")
+
+
+def test_a_fuller_form_of_the_lines_own_name_stays() -> None:
+    """Calendar lines often carry a first name where mail has the full one."""
+    draft = "- **Pat Kim sync** — the call is at 3. [M4]\n"
+    assert drop_misnamed_points(draft, _TWO_PEOPLE) == draft.rstrip("\n")
+
+
+def test_a_lone_capitalised_word_is_not_a_name() -> None:
+    """"Office", "Q4" and "Board" are capitalised in other lines, but a
+    plain subject citing a different line stays."""
+    draft = (
+        "- **Office lease** — Pat asks about it. [M1]\n"
+        "- **Q4 order status** — Pat asks. [M1]\n"
+        "- **Board deck** — Parker mentioned it. [M2]\n"
+        # A title-cased subject or meeting title is not a name.
+        "- **Q4 budget** — sign-off waits on legal. [M3]\n"
+        "- **Business review deck** — Pat asks. [M1]\n"
+    )
+    assert drop_misnamed_points(draft, _TWO_PEOPLE) == draft.rstrip("\n")
+
+
+def test_a_reply_overdue_names_its_person() -> None:
+    draft = "- **Sam Rivera's reply** — Parker's text is in. [M2]\n"
+    assert drop_misnamed_points(draft, _TWO_PEOPLE) == ""
+
+
+def test_a_from_inside_a_subject_names_nobody() -> None:
+    """An outside sender writes the subject: "Notes from Board Meeting" must
+    not make "Board" a person whose name drops the reader's points."""
+    context = _TWO_PEOPLE.replace(
+        "[M7] Reply overdue",
+        "[M8] Mail or chat in: [08:00] email from Dana Lee: Notes from Board Meeting: agenda\n[M7] Reply overdue",
+    )
+    draft = "- **Board prep** — the review is at 2. [M6]\n"
+    assert drop_misnamed_points(draft, context) == draft.rstrip("\n")
+
+
+def test_one_word_of_a_senders_name_is_not_a_name() -> None:
+    """Surnames and senders are often ordinary words: a mail from Sarah
+    Price or Google Calendar must not make "Price" or "Calendar" a person."""
+    context = (
+        "MOVED TODAY (what happened or came due today):\n"
+        "[M1] Mail or chat in: [04:57] email from Sarah Price: Order status\n"
+        "[M2] Outside signal today (watchlist): Vendor raises rates 8% next week\n"
+        "[M5] Mail or chat in: [09:02] email from Google Calendar: Updated invitation\n"
+        "[M6] Meeting: Sync with Pat at 3 PM.\n"
+    )
+    draft = (
+        "- **Price increase** — the vendor's new rates land soon. [M2]\n"
+        "- **Calendar today** — sync at 3. [M6]\n"
+    )
+    assert drop_misnamed_points(draft, context) == draft.rstrip("\n")
+    # The whole name, or a first name as a possessive, still counts.
+    assert drop_misnamed_points("- **Sarah Price's rates** — new rates. [M2]\n", context) == ""
+    assert drop_misnamed_points("- **Sarah's rates** — new rates. [M2]\n", context) == ""
+
+
+def test_a_common_noun_sender_is_not_a_name() -> None:
+    context = (
+        "MOVED TODAY (what happened or came due today):\n"
+        "[M1] Mail or chat in: [04:57] email from Finance Team: invoice\n"
+        "[M2] Meeting: Quarterly Business Review at 2 PM.\n"
+    )
+    draft = "- **Finance review** — the QBR deck is due. [M2]\n- **Team offsite** — plan it. [M2]\n"
+    assert drop_misnamed_points(draft, context) == draft.rstrip("\n")
+
+
+def test_a_one_word_sender_needs_a_possessive() -> None:
+    context = (
+        "MOVED TODAY (what happened or came due today):\n"
+        "[M1] Mail or chat in: [04:57] email from Finance: invoice overdue\n"
+        "[M2] Meeting: Quarterly Business Review at 2 PM.\n"
+    )
+    draft = "- **Finance review** — the QBR deck is due. [M2]\n"
+    assert drop_misnamed_points(draft, context) == draft.rstrip("\n")
+    assert drop_misnamed_points("- **Finance's invoice** — overdue. [M2]\n", context) == ""
+
+
+def test_a_chat_ask_is_from_the_name_before_its_time() -> None:
+    """A chat ask reads "<where>, <name> at <time>: <text>"; a "from" in the
+    text is the asker's words, not who asked."""
+    context = (
+        "MOVED TODAY (what happened or came due today):\n"
+        "[M1] Chat message asking the reader, not answered yet: Slack #launch, Pat Kim at 10:30 AM: "
+        "can you send the deck from Dana Lee: today?\n"
+        "[M2] Mail or chat in: [02:10] text from Parker Ellis: still wants the call\n"
+        "[M3] Meeting: Quarterly Business Review at 2 PM.\n"
+    )
+    assert drop_misnamed_points("- **Pat Kim's ask** — Parker wants the call. [M2]\n", context) == ""
+    kept = "- **Dana Lee review** — at 2. [M3]\n"
+    assert drop_misnamed_points(kept, context) == kept.rstrip("\n")
+
+
+def test_a_shared_first_name_or_a_lowercase_word_is_not_the_person() -> None:
+    context = (
+        "MOVED TODAY (what happened or came due today):\n"
+        "[M1] Mail or chat in: [04:57] email from Pat Kim: Order status\n"
+        "[M2] Mail or chat in: [05:10] email from Pat Lee: Invoice\n"
+        "[M3] Mail or chat in: [06:00] email from Sarah Price: Rates\n"
+        "[M4] Outside signal today (watchlist): vendors price in an 8% rise\n"
+    )
+    assert drop_misnamed_points("- **Pat Lee's order** — status asked. [M1]\n", context) == ""
+    assert drop_misnamed_points("- **Sarah Price's note** — rates rise. [M4]\n", context) == ""
+    kept = "- **Pat Kim's order** — status asked. [M1]\n"
+    assert drop_misnamed_points(kept, context) == kept.rstrip("\n")
+
+
+def test_a_name_with_a_lowercase_particle_is_on_its_own_line() -> None:
+    context = (
+        "MOVED TODAY (since 9):\n"
+        "[M1] Mail or chat in: [09:02] email from Anna van Dijk: Lease terms\n"
+    )
+    for draft in ("- **Anna's lease terms** — revised terms are in. [M1]\n",
+                  "- **Anna van Dijk's terms** — revised. [M1]\n"):
+        assert drop_misnamed_points(draft, context) == draft.rstrip("\n")
+
+
+def test_a_line_naming_someone_by_address_is_not_judged() -> None:
+    context = (
+        "MOVED TODAY (since 9):\n"
+        "[M1] Reply overdue from Pat Kim (2 awaited)\n"
+        "[M2] My follow-up, due 15:00: send the signed contract (to pat@acme.com)\n"
+        "[M3] Email to the reader's own inbox: [09:02] from pat@acme.com: \"Contract\"\n"
+    )
+    for draft in ("- **Pat Kim's contract** — my follow-up goes out at 3. [M2]\n",
+                  "- **Pat's contract** — her mail is in. [M3]\n"):
+        assert drop_misnamed_points(draft, context) == draft.rstrip("\n")
+
+
+def test_a_first_name_that_is_a_month_is_still_a_name() -> None:
+    context = (
+        "MOVED TODAY (since 9):\n"
+        "[M1] Mail or chat in: [09:02] email from Jan Novak: Q3 report\n"
+        "[M2] Meeting: 1:1 with Jan at 3 PM.\n"
+    )
+    draft = "- **Jan Novak's 1:1** — at 3. [M2]\n"
+    assert drop_misnamed_points(draft, context) == draft.rstrip("\n")
+
+
+def test_an_accented_first_name_is_a_name() -> None:
+    context = (
+        "MOVED TODAY (since 9):\n"
+        "[M3] Mail or chat in: [09:05] email from Ángel Ruiz: deal\n"
+        "[M4] Meeting: Call with Ángel at 4 PM.\n"
+    )
+    draft = "- **Ángel Ruiz's call** — at 4. [M4]\n"
+    assert drop_misnamed_points(draft, context) == draft.rstrip("\n")
+
+
+def test_a_first_name_possessive_is_held_to_the_first_name() -> None:
+    """A mail from Dana that mentions Pat has Pat on it, though Pat Kim's
+    own line is elsewhere."""
+    context = (
+        "MOVED TODAY (since 9):\n"
+        "[M1] Reply overdue from Pat Kim (2 awaited)\n"
+        "[M2] Mail or chat in: [09:02] email from Dana Lee: Pat signed the contract\n"
+    )
+    draft = "- **Pat's contract** — Dana says it is signed. [M2]\n"
+    assert drop_misnamed_points(draft, context) == draft.rstrip("\n")
+    assert drop_misnamed_points("- **Pat Kim's contract** — signed. [M2]\n", context) == ""
+
+
+def test_a_shorter_display_name_is_the_same_person() -> None:
+    context = (
+        "MOVED TODAY (since 9):\n"
+        "[M1] Reply overdue from Pat Kim (2 awaited)\n"
+        "[M2] Chat message asking the reader, not answered yet: Slack #launch, Pat at 10:30 AM: can you send the deck?\n"
+        "[M3] Mail or chat in: [09:02] email from Pat: Re: contract\n"
+        "[M4] Mail or chat in: [09:05] email from Pat Lee: Invoice\n"
+    )
+    for draft in ("- **Pat Kim's ask** — wants the deck. [M2]\n", "- **Pat Kim's mail** — contract. [M3]\n"):
+        assert drop_misnamed_points(draft, context) == draft.rstrip("\n")
+    assert drop_misnamed_points("- **Pat Lee's ask** — wants the deck. [M1]\n", context) == ""

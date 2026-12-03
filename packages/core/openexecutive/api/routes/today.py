@@ -2996,7 +2996,11 @@ async def _regen_briefing_narrative_locked(
     import time
 
     from openexecutive.briefing import narrative_cache
-    from openexecutive.briefing.header_context import keep_cited_points, tags_in
+    from openexecutive.briefing.header_context import (
+        drop_misnamed_points,
+        keep_cited_points,
+        tags_in,
+    )
     from openexecutive.briefing.narrative import (
         NOTHING_NEW,
         QUIET_PRINCIPAL,
@@ -3079,7 +3083,8 @@ async def _regen_briefing_narrative_locked(
                 # Right now: a point must cite a line of what moved today.
                 # A draft with nothing left is still cached (as the fixed
                 # line), or every view would pay for the same draft again.
-                text = keep_cited_points(text, tags_in(context)) or NOTHING_NEW
+                # And its subject names who its own line names.
+                text = keep_cited_points(drop_misnamed_points(text, context), tags_in(context)) or NOTHING_NEW
     except Exception:
         logger.exception("today: briefing narrative regen failed (scope=%s)", expected_scope)
         return False
