@@ -189,7 +189,7 @@ def render_header_context(
         headline = _one_line(p.get("headline"), 160)
         age = _age_label(p.get("created_at"), now)
         # What a held step does, when its card is one (``step``, from
-        # today._with_held_steps): its title alone ("Call to Dana") left
+        # today._with_step_lines): its title alone ("Call to Dana") left
         # the header saying only that "a decision" waits.
         step = f" (the step: {_one_line(p['step'], 240)})" if p.get("step") else ""
         if _local_day(p.get("created_at"), tz) == today:

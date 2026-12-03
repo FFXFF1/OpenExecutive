@@ -918,7 +918,7 @@ def step_words(payload: dict[str, Any], zone: tzinfo | None = None) -> str:
     return line if len(line) <= _STEP_WORDS_MAX else line[: _STEP_WORDS_MAX - 1].rstrip() + "…"
 
 
-def held_payload(decision_id: int, *, viewer_id: int | None, principal: bool) -> dict[str, Any] | None:
+def step_payload(decision_id: int, *, viewer_id: int | None, principal: bool) -> dict[str, Any] | None:
     """A held step's stored payload by its decision, for a reader who may
     open that decision as ``GET /decisions/{id}`` would let them
     (``api.routes.decisions.shown_to``). None for anyone else, or when it

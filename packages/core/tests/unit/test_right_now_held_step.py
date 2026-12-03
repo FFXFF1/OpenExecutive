@@ -93,19 +93,19 @@ def test_the_header_reads_held_steps_for_their_cards(monkeypatch: pytest.MonkeyP
         seen.append((d, viewer_id, principal))
         return CALL if d == 7 else None
 
-    monkeypatch.setattr(card_details, "held_payload", _payload)
+    monkeypatch.setattr(card_details, "step_payload", _payload)
     data: dict[str, Any] = {"proposals": [
         {"alert_id": 1, "source": decision_ledger.DECISION_ALERT_SOURCE, "headline": "Call to Logan Brooks"},
         # Not a held step's card: never read.
         {"alert_id": 2, "source": "triage", "headline": "Acme wrote in"},
     ]}
-    out = today_route._with_held_steps(data, NY, viewer_id=4, principal=True)
+    out = today_route._with_step_lines(data, NY, viewer_id=4, principal=True)
     assert "Thu Dec 3, 10:30 AM" in out["proposals"][0]["step"]
     assert "step" not in out["proposals"][1]
     assert "step" not in data["proposals"][0]  # the snapshot itself is left as it was
     assert seen == [(7, 4, True)]
     # The whole-company header (no reader) never reads a held step.
-    assert today_route._with_held_steps(data, NY, viewer_id=None, principal=False) is data
+    assert today_route._with_step_lines(data, NY, viewer_id=None, principal=False) is data
     assert len(seen) == 1
 
 
@@ -127,7 +127,7 @@ def test_only_who_may_open_the_decision_gets_its_step(tmp_path: Path, monkeypatc
         with pytest.MonkeyPatch.context() as mp:
             real = decision_ledger.get_decision_instance
             mp.setattr(decision_ledger, "get_decision_instance", lambda i: real(i, db_path=db))
-            return card_details.held_payload(decision, viewer_id=viewer_id, principal=principal)
+            return card_details.step_payload(decision, viewer_id=viewer_id, principal=principal)
 
     # take_the_lead_action is the principal's and its approver's alone.
     assert read(5, False) is not None  # its OK is theirs
