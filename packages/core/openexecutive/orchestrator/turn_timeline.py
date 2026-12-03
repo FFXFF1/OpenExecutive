@@ -289,7 +289,9 @@ class Step:
             out["found"] = list(self.found)
         if self.card_id is not None:
             out["card_id"] = self.card_id
-        icon = step_icons.APP if self.app and self.site else step_icons.icon_for(self.tool, self.kind)
+        # A step that reached an app keeps its own picture (an envelope for
+        # Gmail), which the chat shows when the app's icon won't load.
+        icon = step_icons.icon_for(self.tool, self.kind) or (step_icons.APP if self.app and self.site else "")
         if icon:
             out["icon"] = icon
         # Only a step that ran shows the site it was on.

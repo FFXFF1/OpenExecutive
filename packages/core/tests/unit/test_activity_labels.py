@@ -245,3 +245,71 @@ def test_every_registered_executive_tool_has_a_label() -> None:
     # `call_tool` is labelled dynamically from the tool it wraps.
     missing = registered - set(al._LABELS) - {"call_tool"}
     assert not missing, f"tools with no activity label: {sorted(missing)}"
+
+
+def _round(name: str) -> dict:
+    return summarize_activity([{"id": "t1", "name": name, "input": {}}]) or {}
+
+
+def test_own_mail_steps_carry_the_mailbox_the_speaker_connected(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import types
+
+    from openexecutive.delegation import gmail
+    from openexecutive.delegation.settings import TurnDelegation
+    from openexecutive.orchestrator.schedule_tools import current_session
+    from openexecutive.people import store
+
+    monkeypatch.setattr(gmail, "credentials_dir", lambda: tmp_path)
+    dana = types.SimpleNamespace(id=7, email="Dana@Example.com")
+    monkeypatch.setattr(store, "get_person", lambda person_id, *a, **k: dana if person_id == 7 else None)
+    session = types.SimpleNamespace(
+        session_id="s1", turn_delegation=TurnDelegation(enabled=True, offered=True, person_id=7, session_id="s1")
+    )
+    token = current_session.set(session)
+    try:
+        # Nothing connected: no mailbox's icon, the envelope stays.
+        assert "site" not in _round("search_my_email")
+        gmail.credential_path("dana@example.com").write_text(json.dumps({"provider": "microsoft"}))
+        assert _round("search_my_email")["site"] == "outlook.office.com"
+        assert _round("my_calendar")["site"] == "outlook.office.com"
+        gmail.credential_path("dana@example.com").write_text(json.dumps({}))
+        assert _round("read_my_email")["site"] == "mail.google.com"
+        assert _round("my_calendar")["site"] == "calendar.google.com"
+    finally:
+        current_session.reset(token)
+
+
+def test_an_override_turn_carries_its_persons_mailbox(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import types
+
+    from openexecutive.delegation import gmail
+    from openexecutive.delegation.settings import DelegationOverride
+    from openexecutive.orchestrator.schedule_tools import current_session
+
+    monkeypatch.setattr(gmail, "credentials_dir", lambda: tmp_path)
+    gmail.credential_path("lee@example.com").write_text(json.dumps({"provider": "microsoft"}))
+    person = types.SimpleNamespace(id=3, email="lee@example.com")
+    session = types.SimpleNamespace(session_id="s2", delegation_override=DelegationOverride(enabled=True, person=person))
+    token = current_session.set(session)
+    try:
+        assert _round("search_my_email")["site"] == "outlook.office.com"
+    finally:
+        current_session.reset(token)
+
+
+def test_no_speaker_means_no_mailbox_icon() -> None:
+    assert "site" not in _round("search_my_email")
+
+
+def test_message_and_company_calendar_steps_carry_their_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+
+    from openexecutive import config
+
+    assert _round("send_slack_dm")["site"] == "slack.com"
+    for provider, site in (("google", "calendar.google.com"), ("microsoft", "outlook.office.com")):
+        monkeypatch.setattr(config, "get_settings", lambda p=provider: types.SimpleNamespace(calendar_provider=p))
+        assert _round("create_calendar_event")["site"] == site
+    assert "site" not in _round("remember_fact")
