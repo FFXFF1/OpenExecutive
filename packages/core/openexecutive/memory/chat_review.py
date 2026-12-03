@@ -2174,10 +2174,13 @@ async def _apply(
     if name == "raise_in_brief":
         from openexecutive.briefing import brief_requests
 
-        kind = brief_requests.KIND_FIXED if tool_input.get("put_right") is True else brief_requests.KIND_RAISE
+        line_text = str(tool_input.get("line") or "")
+        # A put-right line that asks something isn't done: it is a line to
+        # raise, checked as one.
+        put_right = tool_input.get("put_right") is True and "?" not in line_text
+        kind = brief_requests.KIND_FIXED if put_right else brief_requests.KIND_RAISE
         # A line rests on their own words and is about them, or (put right)
         # names a change this pass made: never only what a reply or mail said.
-        line_text = str(tool_input.get("line") or "")
         tells_a_change = kind == brief_requests.KIND_FIXED and bool(made) and _tells(line_text, made)
         unbacked = None if tells_a_change else (
             _not_their_words(quote, words) or _not_named(line_text, quote)

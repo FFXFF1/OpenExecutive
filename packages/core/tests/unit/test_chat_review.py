@@ -1053,6 +1053,20 @@ def test_a_put_right_line_follows_a_change_this_pass(db: Path, roster: SimpleNam
     assert _tool_results(provider, 2)[0]["status"] == "raised"
 
 
+def test_a_put_right_line_that_asks_is_checked_as_a_raise(db: Path, roster: SimpleNamespace,
+                                                          provider: _Provider) -> None:
+    loop_id = open_loop(owner_person_id=roster.principal.id, description="Send the vendor email",
+                        due_at=NOW + timedelta(days=1))
+    _record(roster.principal)
+    provider.script = [[("close_open_loop", {"loop_id": loop_id, "source_quote": "I sent the vendor email already"})],
+                       [("raise_in_brief", {"line": "I closed out the vendor email. Want me to cancel the Acme order too?",
+                                            "put_right": True, "source_quote": "that one out please"})]]
+    _review(db)
+    # Not their words, so not raised, and never stored as done.
+    assert _tool_results(provider, 2)[0]["status"] == "not_raised"
+    assert brief_requests.active(db_path=db) == []
+
+
 def test_a_put_right_line_never_tells_a_change_that_did_not_go_through(
     db: Path, roster: SimpleNamespace, provider: _Provider,
 ) -> None:

@@ -672,3 +672,26 @@ async def test_brief_lines_only_on_the_delivery_to_the_principal(
     finally:
         PRINCIPAL_DELIVERY.reset(token)
     assert asked == [None, 7]
+
+
+@pytest.mark.asyncio
+async def test_a_raised_line_filed_on_a_quiet_day_unsuppresses_the_brief(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openexecutive.api.routes import today as today_route
+    from openexecutive.briefing import brief_requests
+
+    _capture(monkeypatch)
+    _stub_aggregators(monkeypatch)
+    monkeypatch.setattr("openexecutive.workflows.morning_brief._private_ok", lambda: True)
+    monkeypatch.setattr(today_route, "principal_id", lambda: 1)
+    first = [e async for e in MorningBriefWorkflow().run(MorningBriefInput(), MagicMock())]
+    fp = next(e for e in first if e.type == "result").data["brief_fingerprint"]
+    brief_state.record_delivered("principal_brief_morning", fp, "FULL BRIEF")
+    row, _ = brief_requests.place(
+        brief_requests.KIND_RAISE, "You said the Cedar Court lease was signed. Want me to file it?",
+        source_quote="q", person_id=1,
+    )
+    assert row is not None
+    second = [e async for e in MorningBriefWorkflow().run(MorningBriefInput(), MagicMock())]
+    assert next(e for e in second if e.type == "result").data["suppressed"] is False

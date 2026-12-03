@@ -45,7 +45,7 @@ def test_render_context_splits_new_vs_carried_and_lists_handled() -> None:
         period_label="2026-09-11", today_data=_today(), activity=[], since=since, handled=handled,
     )
     assert "NEEDS YOU — NEW SINCE LAST BRIEF:" in text
-    assert "- item 1 (why now: SLA ends today) [next move: nudge]" in text
+    assert "- item 1 (why now: SLA ends today) (my review: it waits on someone else)" in text
     # Older items are each named, never only counted.
     assert "STILL OPEN FROM BEFORE" in text
     assert "- item 2 (open 2d, likely stale)" in text
@@ -392,3 +392,23 @@ def test_an_app_link_cannot_show_another_address_as_its_text(monkeypatch) -> Non
     assert card_refs.keep_app_links(text) == (
         "[(link removed)](https://app.example.com/?card=4) and [Open](https://app.example.com/?card=5)"
     )
+
+
+def test_an_escalated_card_is_the_readers_decision_not_my_next_step() -> None:
+    since = datetime.now(UTC) - timedelta(hours=24)
+    today = _today()
+    today["proposals"] = [_proposal(1, hours_ago=2, recommended_move="escalate")]
+    text = render_briefing_context(period_label="2026-09-11", today_data=today, activity=[], since=since)
+    assert "- item 1 (needs the reader's decision)" in text
+    assert "my review" not in text
+
+
+def test_a_move_is_worded_as_done_only_when_it_was() -> None:
+    from openexecutive.briefing.brief_state import MOVE_WORDS, move_words
+
+    # The review stores the move whether or not it ran: no promise either way.
+    assert not any(w.startswith(("I plan", "I will")) for w in MOVE_WORDS.values())
+    assert move_words({"recommended_move": "route", "review_verdict": "routed"}).startswith("I passed it")
+    assert move_words({"recommended_move": "draft", "review_verdict": "drafted"}).startswith("I drafted")
+    assert move_words({"recommended_move": "draft", "review_verdict": "relevant"}) == "it needs a reply"
+    assert move_words({"recommended_move": "none"}) == ""

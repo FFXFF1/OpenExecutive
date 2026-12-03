@@ -9,11 +9,18 @@ from typing import Any
 
 import pytest
 
-from openexecutive.briefing import brief_items, brief_state, narrative_cache, teammate_brief
+from openexecutive.briefing import (
+    brief_items,
+    brief_requests,
+    brief_state,
+    narrative_cache,
+    teammate_brief,
+)
 from openexecutive.people.models import Person
 from openexecutive.scheduler import runner
 
 NOW = datetime.now(UTC)
+_REAL_RENDER_PARTS = brief_requests.render_parts
 
 
 def _person(pid: int, **kw: Any) -> Person:
@@ -255,6 +262,8 @@ def test_a_kept_brief_sent_after_a_newer_one_does_not_replace_it(
     monkeypatch.setattr(held_messages, "_connect", lambda db_path=None: original(tmp_path / "held.db"))
     old = asyncio.run(teammate_brief.write(_person(5), NOW))
     assert old is not None
+    # It told a raised line that the newer one, written while it waited, left out.
+    old = replace(old, items={**old.items, "ask:5": "told"})
     first = held_messages.hold(5, old.text, source=teammate_brief.KIND, release_at=NOW)
     teammate_brief.record_kept(5, old, first)
     # A second one kept while the first still waits keeps both.
@@ -262,7 +271,7 @@ def test_a_kept_brief_sent_after_a_newer_one_does_not_replace_it(
     teammate_brief.record_kept(5, old, second)
     assert [e["held_id"] for e in teammate_brief._read_kept(5)] == [first, second]
     # The next day's brief went straight out, then the first kept one was sent.
-    newer = replace(old, text="Newer brief", fingerprint="newer", items={"newer:item": "s"})
+    newer = replace(old, text="Newer brief", fingerprint="newer", items={"newer:item": "s", "ask:5": "seen"})
     teammate_brief.record_delivered(5, newer, at="2099-01-01T00:00:00+00:00")
     held_messages.mark_sent([first])
     teammate_brief.settle_kept(5)
@@ -351,3 +360,65 @@ def test_a_brief_that_could_not_be_kept_counts_as_told_now(
     monkeypatch.setattr(teammate_brief, "_write_kept", _fail)
     teammate_brief.record_kept(5, brief, 1)
     assert brief_items.told(teammate_brief.KIND, 5) == brief.items
+
+
+def test_a_raised_line_the_brief_told_is_not_raised_again(
+    board: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "requests.db"
+    monkeypatch.setattr(brief_requests, "_db", lambda path=None: path or db)
+    monkeypatch.setattr(brief_requests, "render_parts", _REAL_RENDER_PARTS)
+    line = "You said the Lakeside invoice went out Friday. Want me to mark it sent?"
+    row, _ = brief_requests.place(
+        brief_requests.KIND_RAISE, line, source_quote="q", person_id=5, session_id="s1"
+    )
+    assert row is not None
+    board["texts"] = [
+        "**Do today**\n1. Approve the Lakeside PO.\n\n"
+        "You said the Lakeside invoice went out Friday, want me to mark it sent?"
+    ]
+    first = asyncio.run(teammate_brief.write(_person(5), NOW))
+    assert first is not None and line in board["contexts"][-1]
+    assert first.items.get(brief_requests.ask_key(row.id)) == "told"
+    teammate_brief.record_delivered(5, first)
+    board["data"]["proposals"].append(_card(302, "Sign the Catoosa lease"))
+    second = asyncio.run(teammate_brief.write(_person(5), NOW + timedelta(days=1)))
+    assert second is not None and line not in board["contexts"][-1]
+    teammate_brief.record_delivered(5, second)
+    # Nothing else moves, but they bring it up again in another chat: the
+    # same words under a new id are news, and this brief raises it.
+    again, _ = brief_requests.place(
+        brief_requests.KIND_RAISE, line, source_quote="it went out", person_id=5, session_id="s2"
+    )
+    assert again is not None
+    board["texts"].append(
+        "**Do today**\n1. Approve the Lakeside PO.\n\n"
+        "You said the Lakeside invoice went out Friday, want me to mark it sent?"
+    )
+    third = asyncio.run(teammate_brief.write(_person(5), NOW + timedelta(days=2)))
+    assert third is not None and line in board["contexts"][-1]
+    assert third.items.get(brief_requests.ask_key(again.id)) == "told"
+    teammate_brief.record_delivered(5, third)
+    # The line it told is taken back and nothing else moves: no message.
+    assert brief_requests.remove(again.id)
+    assert asyncio.run(teammate_brief.write(_person(5), NOW + timedelta(days=5))) is None
+
+
+def test_a_raised_line_a_brief_left_out_gets_one_more_brief(
+    board: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "requests.db"
+    monkeypatch.setattr(brief_requests, "_db", lambda path=None: path or db)
+    monkeypatch.setattr(brief_requests, "render_parts", _REAL_RENDER_PARTS)
+    line = "You said Jamie's contact name may be misspelled. Want me to change it?"
+    row, _ = brief_requests.place(brief_requests.KIND_RAISE, line, source_quote="q", person_id=5)
+    assert row is not None
+    first = asyncio.run(teammate_brief.write(_person(5), NOW))
+    assert first is not None and first.items.get(brief_requests.ask_key(row.id)) == brief_requests.SEEN
+    teammate_brief.record_delivered(5, first)
+    # Nothing else changes, but the line was left out: one more brief says it.
+    second = asyncio.run(teammate_brief.write(_person(5), NOW + timedelta(days=1)))
+    assert second is not None and line in board["contexts"][-1]
+    teammate_brief.record_delivered(5, second)
+    # Left out again, and nothing else changes: no message every day.
+    assert asyncio.run(teammate_brief.write(_person(5), NOW + timedelta(days=2))) is None

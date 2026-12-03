@@ -96,7 +96,7 @@ def test_due_soon_block_lists_overdue_today_and_soon_with_their_words(roster: Si
     block = hb.due_soon_block(roster.owner, TODAY)
     lines = block.text.splitlines()
     assert lines[0].startswith("FROM YOUR NOTES — DUE SOON")
-    assert lines[1].startswith(f"- overdue since {(TODAY - timedelta(days=2)).isoformat()}: you promised, email")
+    assert lines[1].startswith(f"- overdue since {(TODAY - timedelta(days=2)).isoformat()}, ask if it happened: you promised, email")
     assert lines[2].startswith("- due today: you promised, email, with Dana Lee (dana@acme.example)")
     assert 'their words: "the price list goes to Dana on Friday"' in lines[2]
     assert lines[3].startswith(f"- due {(TODAY + timedelta(days=3)).isoformat()}: you asked")
