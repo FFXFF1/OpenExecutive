@@ -40,35 +40,16 @@ def _session() -> Any:
 
 def speaker(session: Any = None) -> Any:
     """The verified speaker's People row (principal or teammate), or None.
-    ``session`` defaults to the turn's own (``current_session``). Fails
-    closed. Never raises."""
-    from openexecutive.orchestrator.people_tools import (
-        is_principal_on_verified_surface,
-        teammate_on_verified_surface,
-    )
-    from openexecutive.people.store import find_principal_person, get_person
-    from openexecutive.utils.deployment import is_local_login
+    ``session`` defaults to the turn's own (``current_session``). Who is
+    asking is ``levels.asking``'s answer: this is the owner or teammate it
+    names, when the surface proved it is them. Fails closed. Never raises."""
+    from openexecutive.orchestrator import levels
 
     session = session if session is not None else _session()
-    if (
-        session is None
-        or getattr(session, "unattended", False) is True
-        or getattr(session, "private_to_principal", False) is True
-    ):
-        return None
-    if (
-        getattr(session, "from_web_chat", False) is True or getattr(session, "from_mcp_client", False) is True
-    ) and not (getattr(session, "web_caller_signed_in", False) is True or is_local_login()):
-        # A request that only holds the shared secret is not a sign-in.
-        return None
-    try:
-        if is_principal_on_verified_surface(session):
-            caller = getattr(session, "caller_person_id", None)
-            return get_person(int(caller)) if caller is not None else find_principal_person()
-        return teammate_on_verified_surface(session)
-    except Exception:
-        logger.warning("speaker: lookup failed", exc_info=True)
-        return None
+    who = levels.asking(session)
+    if who.on_team and who.proven and who.matched:
+        return who.person
+    return None
 
 
 def own_private_speaker(session: Any = None) -> Any:

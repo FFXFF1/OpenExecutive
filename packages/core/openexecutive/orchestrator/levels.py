@@ -402,19 +402,28 @@ class Asking:
     (an outsider's too: a contact, someone archived). ``proven`` says the
     surface verified it is them (a sign-in, their own chat app, mail their
     service authenticated), which their own words and settings need and a
-    step's run-or-wait does not. ``by_mail`` says the turn answers an
-    email, and ``matched`` that the surface named a People entry at all.
+    step's run-or-wait does not. ``via`` is where the turn came from: "web",
+    "app" (another AI app), a chat or mail channel's name, or "" for none.
+    ``matched`` says the surface named a People entry at all, and
+    ``unsure`` that the People list couldn't be read, so the answer is the
+    safe one and not a known one.
     """
 
     who: str
     person: Any = None
     proven: bool = False
-    by_mail: bool = False
+    via: str = ""
     matched: bool = False
+    unsure: bool = False
 
     @property
     def on_team(self) -> bool:
         return self.who in (OWNER, TEAMMATE)
+
+    @property
+    def by_mail(self) -> bool:
+        """The turn answers an email."""
+        return self.via == "email"
 
 
 def _proven(session: Any) -> bool:
@@ -455,38 +464,41 @@ def asking(session: Any) -> Asking:
     ):
         return Asking(NOBODY)
     channel = str(getattr(session, "origin_channel", "") or "")
-    by_mail = channel == "email"
+    if getattr(session, "from_web_chat", False) is True:
+        via = "web"
+    elif getattr(session, "from_mcp_client", False) is True:
+        via = "app"
+    else:
+        via = channel
+    person_id = getattr(session, "caller_person_id", None)
     try:
-        person_id = getattr(session, "caller_person_id", None)
         if person_id is None:
-            if getattr(session, "from_web_chat", False) is True:
+            if via == "web":
                 if getattr(session, "web_caller_signed_in", False) is True:
                     # Signed in on nobody's People entry.
-                    return Asking(OUTSIDER)
+                    return Asking(OUTSIDER, via=via)
                 # No sign-in at all: the one person running it for
                 # themselves.
-                return Asking(OWNER, _owner_row(), _proven(session))
-            if getattr(session, "from_mcp_client", False) is True:
-                # An AI app signed in as no one (a service, or a sign-in on
-                # nobody's entry): ``mcp_server`` names the principal itself
-                # when the request names no one in open mode.
-                return Asking(OUTSIDER)
-            # A chat-app sender matched to no one, or mail from an address
-            # not on People.
-            return Asking(OUTSIDER, by_mail=by_mail) if channel else Asking(NOBODY)
+                return Asking(OWNER, _owner_row(), _proven(session), via)
+            # An AI app signed in as no one (a service, or a sign-in on
+            # nobody's entry; ``mcp_server`` names the principal itself
+            # when the request names no one in open mode), a chat-app
+            # sender matched to no one, or mail from an address not on
+            # People.
+            return Asking(OUTSIDER, via=via) if via else Asking(NOBODY)
         from openexecutive.people.store import get_person
 
         person = get_person(int(person_id))
         if person is None or person.archived:
-            return Asking(OUTSIDER, person, by_mail=by_mail, matched=True)
+            return Asking(OUTSIDER, person, via=via, matched=True)
         if person.is_principal:
-            return Asking(OWNER, person, _proven(session), by_mail, True)
+            return Asking(OWNER, person, _proven(session), via, True)
         if person.kind == "team":
-            return Asking(TEAMMATE, person, _proven(session), by_mail, True)
-        return Asking(OUTSIDER, person, by_mail=by_mail, matched=True)
+            return Asking(TEAMMATE, person, _proven(session), via, True)
+        return Asking(OUTSIDER, person, via=via, matched=True)
     except Exception:
         logger.warning("levels: couldn't tell who is asking — treating them as not in People", exc_info=True)
-        return Asking(OUTSIDER, by_mail=by_mail, matched=True)
+        return Asking(OUTSIDER, via=via, matched=person_id is not None, unsure=True)
 
 
 def unrostered_speaker(session: Any) -> bool:
@@ -501,7 +513,7 @@ def unrostered_speaker(session: Any) -> bool:
         # A graded turn replayed: its acting tools are faked.
         return False
     who = asking(session)
-    return who.who == OUTSIDER and (who.matched or not who.by_mail)
+    return who.who == OUTSIDER and (who.matched or who.unsure or not who.by_mail)
 
 
 def acts(tool: str, tool_input: Any) -> bool:

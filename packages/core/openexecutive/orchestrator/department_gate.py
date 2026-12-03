@@ -40,43 +40,31 @@ def speaker(session: Any) -> Person | None:
     """The team member talking on this turn when it is theirs to gate: a
     turn someone is in (not an unattended run, not one private to the
     principal) whose caller is a team member other than the principal, not
-    archived. None otherwise. A roster that can't be read is no answer
-    either way, so it holds: the caller is treated as a team member."""
-    if session is None or getattr(session, "unattended", False):
-        return None
-    if getattr(session, "private_to_principal", False):
+    archived. None otherwise. Who is asking is ``levels.asking``'s answer.
+    A roster that can't be read is no answer either way, so it holds: the
+    caller is treated as a team member."""
+    from openexecutive.orchestrator import levels
+
+    who = levels.asking(session)
+    if who.who == levels.TEAMMATE:
+        return who.person  # type: ignore[no-any-return]
+    if who.who != levels.OUTSIDER:
         return None
     person_id = getattr(session, "caller_person_id", None)
-    if person_id is None:
-        # Signed in on the web but on nobody's People entry (an archived
-        # teammate still allowed in, an allowlisted email): not the
-        # principal, so not ungated either. They wait like someone in no
-        # department.
-        if getattr(session, "from_web_chat", False) is True and getattr(
-            session, "web_caller_signed_in", False,
-        ) is True:
-            return Person(id=None, full_name="", kind="team")
-        # The same on a chat channel (Slack, Telegram, Discord, Google
-        # Chat): a sender it couldn't match to anyone on People. Slack,
-        # Telegram and Discord turn those away before the turn starts;
-        # Google Chat matches its sender by email (`caller_person_id` when
-        # on People) and lets an unmatched one through to this. Email is left out: whoever writes in is never on People,
-        # and its replies go through the mailbox's own gates.
-        channel = str(getattr(session, "origin_channel", "") or "")
-        if channel and channel != "email":
-            return Person(id=None, full_name="", kind="team")
-        return None
-    from openexecutive.people.store import get_person
-
-    try:
-        person = get_person(int(person_id))
-    except Exception:
-        logger.warning("department_gate: couldn't read the speaker — holding their sends", exc_info=True)
+    if who.unsure and person_id is not None:
         return Person(id=int(person_id), full_name="", kind="team")
-    if person is None or person.is_principal or person.archived or person.kind != "team":
+    if who.matched or who.unsure:
         return None
-    return person
-
+    # On nobody's People entry: signed in on the web (an archived teammate
+    # still allowed in, an allowlisted email), or a sender a chat channel
+    # couldn't match (Google Chat lets those through). Not the principal, so
+    # not ungated either: they wait like someone in no department. Email is
+    # left out: whoever writes in is never on People, and its replies go
+    # through the mailbox's own gates. So is another AI app signed in as no
+    # one.
+    if who.via in ("email", "app", ""):
+        return None
+    return Person(id=None, full_name="", kind="team")
 
 
 def _headline(person: Any, who: str, plain: str, *, approver: int | None) -> str:

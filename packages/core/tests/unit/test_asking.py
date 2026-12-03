@@ -122,3 +122,54 @@ def test_a_people_list_that_cant_be_read_is_an_outsider(people: dict[str, int], 
     session = _web(caller_person_id=people["ria"])
     assert levels.asking(session).who == levels.OUTSIDER
     assert levels.unrostered_speaker(session)
+
+
+# What the department's own question makes of each turn: the teammate, a
+# stand-in for someone on no People entry ("nobody's"), or no one.
+DEPARTMENT_SPEAKER = {
+    "a teammate signed in": "ria",
+    "a teammate in Slack": "ria",
+    "a teammate's mail nothing proved": "ria",
+    "a teammate's proven mail": "ria",
+    "signed in on nobody's entry": "nobody's",
+    "a chat sender matched to no one": "nobody's",
+}
+
+
+@pytest.mark.parametrize("name", sorted(TURNS))
+def test_the_departments_speaker_reads_the_same_answer(people: dict[str, int], name: str) -> None:
+    from openexecutive.orchestrator import department_gate
+
+    spoke = department_gate.speaker(TURNS[name][0](people))
+    expected = DEPARTMENT_SPEAKER.get(name)
+    if expected is None:
+        assert spoke is None
+    elif expected == "nobody's":
+        assert spoke is not None and spoke.id is None and spoke.kind == "team"
+    else:
+        assert spoke is not None and spoke.id == people[expected]
+
+
+def test_where_the_turn_came_from(people: dict[str, int]) -> None:
+    assert levels.asking(_web(caller_person_id=people["ria"])).via == "web"
+    assert levels.asking(Session(session_id="m", from_mcp_client=True)).via == "app"
+    mail = levels.asking(Session(session_id="e", origin_channel="email"))
+    assert mail.via == "email" and mail.by_mail
+    assert levels.asking(Session(session_id="s", origin_channel="slack", caller_person_id=people["ria"])).via == "slack"
+
+
+def test_an_unreadable_people_list_holds_a_named_callers_sends(
+    people: dict[str, int], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openexecutive.orchestrator import department_gate
+
+    def broken(*_a: object, **_k: object) -> None:
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(people_store, "get_person", broken)
+    session = _web(caller_person_id=people["ria"])
+    answer = levels.asking(session)
+    assert answer.unsure and answer.who == levels.OUTSIDER
+    spoke = department_gate.speaker(session)
+    assert spoke is not None and spoke.id == people["ria"]
+    assert speaker_mod.speaker(session) is None
