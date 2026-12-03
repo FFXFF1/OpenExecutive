@@ -820,6 +820,31 @@ def _turn_access(
     return access, False
 
 
+def person_may_write(session_id: str, person_id: int) -> bool:
+    """``_turn_access`` for a turn with no request behind it, run later for
+    someone on People (a long Python job's follow-up): whether ``person_id``
+    may still write in ``session_id`` now. It owns it, may use it as the
+    principal, or its owner shares it with them; an ownerless row is nobody's
+    here. Fails closed."""
+    from openexecutive.memory.session_store import get_session_owner
+    from openexecutive.people.store import is_principal_or_self
+
+    try:
+        exists, owner = get_session_owner(session_id)
+        if not exists or owner is None:
+            return False
+        if person_id == owner:
+            return True
+        if _mail_private(session_id):
+            return False
+        if (_shared_space(session_id) or not _teammates_own(owner)) and is_principal_or_self(person_id, owner):
+            return True
+        return _shared_member(session_id, person_id)
+    except Exception:
+        logger.warning("chat: couldn't tell whether %s may write in %s", person_id, session_id, exc_info=True)
+        return False
+
+
 def _shared_member(session_id: str, caller_person_id: int | None) -> bool:
     """Whether the owner of web chat ``session_id`` shared it with this caller,
     who then reads it and writes in it with them (``session_store.set_shares``).

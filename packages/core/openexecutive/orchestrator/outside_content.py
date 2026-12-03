@@ -206,10 +206,11 @@ _FETCH_TOOLS: dict[str, str] = {
 _ATTACHMENT_MARK = re.compile(r"\[Attached: |\((?:Attached|Skipped|Could not)\b")
 
 # Someone else's words the turn quotes: what the owner's own mail quotes or
-# forwards, as the email poller labels it, and the person's new texts
-# (``delegation.texts_watch``).
+# forwards, as the email poller labels it, the person's new texts
+# (``delegation.texts_watch``), and what a long Python job printed from the
+# files it read (``workflows.python_job_later``).
 _QUOTED_BLOCK = re.compile(
-    r'<untrusted_content source="(?:email_quoted|text_message)"[^>]*>(.*?)</untrusted_content>', re.DOTALL
+    r'<untrusted_content source="(?:email_quoted|text_message|python_job)"[^>]*>(.*?)</untrusted_content>', re.DOTALL
 )
 
 # A Google or Microsoft 365 tool whose own name (after the server prefix)
@@ -253,6 +254,10 @@ class TurnOutside:
     # remembered for the same speaker, never in a shared chat (``_held_key``).
     speaker: int | None = None
     shared: bool = False
+    # A turn nobody is there to answer (``Session.unattended``): nobody can say
+    # go in it, so it neither takes nor leaves the speaker's held steps or
+    # flags, which stay for their own next message.
+    unattended: bool = False
     # What was queued for a check this turn, by content hash (``_queue``).
     queued: set[str] = field(default_factory=set)
     # Tools refused this turn for what it read (``note_held``), kept for the
@@ -330,6 +335,7 @@ def begin_turn(
         speaker=getattr(session, "caller_person_id", None),
         shared=getattr(session, "shared_chat", False) is True,
         web=getattr(session, "from_web_chat", False) is True,
+        unattended=getattr(session, "unattended", False) is True,
         previous=_TURN.get(),
         user_message=user_message or "",
         own_words=own_words,
@@ -390,7 +396,7 @@ def end_turn(state: TurnOutside) -> None:
     state.ended = True
     if _TURN.get() is state:
         _TURN.set(state.previous)
-    if state.session_id:
+    if state.session_id and not state.unattended:
         # A turn's flags replace the last turn's, none included, and are
         # kept for whoever spoke (``pending_flags``).
         flags_key = _flags_key(state.session_id, state.speaker)
@@ -411,7 +417,10 @@ def _held_key(session: Any, state: TurnOutside) -> str | None:
     """Where a turn's holds are kept: its conversation and speaker. None in a
     shared chat (someone else's yes must not release them) or with no
     conversation."""
-    if state.shared or getattr(session, "shared_chat", False) is True or not state.session_id:
+    if (
+        state.shared or state.unattended or getattr(session, "shared_chat", False) is True
+        or not state.session_id
+    ):
         return None
     return f"{state.session_id}|{state.speaker if state.speaker is not None else ''}"
 

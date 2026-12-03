@@ -8133,6 +8133,22 @@ workflows:
     runner has, which a job runs with subprocess (ffmpeg, pandoc and the like). The
     workflows group label says jobs work with or without files: "on files"
     alone made the model refuse jobs on data typed into the chat.
+    Long jobs carry on (workflows/python_job_later.py): on a web chat turn
+    (not unattended) with a runner, the handler waits WAIT_IN_TURN_S (60 s)
+    then answers running: true with the job's label; the job runs on with
+    PYTHON_JOB_BACKGROUND_TIMEOUT_S (900 s; run_job's local_timeout_s keeps a
+    turned-away job here at PYTHON_JOB_TIMEOUT_S) and a python_jobs_running row
+    (GET /python-jobs/running, caller's own chat only, else []). When it
+    ends, an unattended Executive turn under the chat's turn lock, in a
+    fresh Session for the asker (_asker keeps only who asked and privacy;
+    a teammate gets run_for_person_id and set_by_person_id as in
+    scheduler.runner, so their rules and cards apply;
+    the result is a python_job untrusted block that outside_content checks
+    like quoted mail; save_as reads the outside state before the job) posts the
+    reply (fallback _plain text), saves it and publishes turn_ended so open
+    pages reload; on_posted listeners hear it. Cancelling the turn first
+    cancels the job; recover() at startup posts CUT_OFF_REPLY to chats that
+    still exist and clears the table.
     Kept jobs, attachments, metering: run_python_job takes save_as +
     description (kept as saved_tools kind 'python', tools [], code as the
     script; only when the job worked) and tool + inputs to run one again

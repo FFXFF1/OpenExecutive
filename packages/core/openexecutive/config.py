@@ -1035,6 +1035,12 @@ class Settings(BaseSettings):
     python_jobs_enabled: bool = Field(True, alias="PYTHON_JOBS_ENABLED")
     python_sandbox_dir: Path = Field(Path("/opt/pysandbox"), alias="PYTHON_SANDBOX_DIR")
     python_job_timeout_s: float = Field(120.0, alias="PYTHON_JOB_TIMEOUT_S", ge=5, le=900)
+    # How long a job on the job runner may run when the web chat that asked
+    # carries on without it (workflows/python_job_later.py): the turn waits a
+    # minute, then the job keeps going and its result is posted in the chat.
+    python_job_background_timeout_s: float = Field(
+        900.0, alias="PYTHON_JOB_BACKGROUND_TIMEOUT_S", ge=5, le=900
+    )
     # The sandbox process's data limit (RLIMIT_DATA): measured, pandas plus a
     # chart needs about 1.5 GB of it; 1 GB is too little.
     python_job_memory_mb: int = Field(1536, alias="PYTHON_JOB_MEMORY_MB", ge=512, le=16384)

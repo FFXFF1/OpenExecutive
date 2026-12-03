@@ -170,6 +170,10 @@ TOOL_DEFINITION: dict[str, Any] = {
                 "type": "string",
                 "description": "Optional, with code: keep the job as a Custom tool under this snake_case name if it works.",
             },
+            "label": {
+                "type": "string",
+                "description": "A few words naming what the job makes (\"promo video\"), shown while it runs.",
+            },
             "description": {
                 "type": "string",
                 "description": "With save_as: one sentence on what it does and which files and inputs it takes.",
@@ -268,12 +272,15 @@ async def run_job(
     timeout_s: float,
     memory_mb: int = 1536,
     inputs: dict[str, Any] | None = None,
+    local_timeout_s: float | None = None,
 ) -> dict[str, Any]:
     """Run one job in a fresh sandbox process, which exits when the job ends.
     Never raises (cancellation aside, which kills the process). The reply
     carries ``_usage`` ({peak_mb, cpu_ms}, either None when unknown), read
     from the process itself rather than from anything the job printed.
-    With ``PYTHON_JOB_RUNNER_URL`` set the job runs there instead."""
+    With ``PYTHON_JOB_RUNNER_URL`` set the job runs there instead.
+    ``local_timeout_s`` (default ``timeout_s``) bounds a job run here: a long
+    timeout meant for the runner never holds the one local slot that long."""
     from openexecutive.config import get_settings
 
     settings = get_settings()
@@ -305,7 +312,9 @@ async def run_job(
         # volume, gone when the job ends (--no-code-cache keeps it small).
         deno_dir = await asyncio.to_thread(tempfile.mkdtemp, prefix="pyjob-")
         try:
-            return await _run_in(base, job, deno_dir, timeout_s=timeout_s, memory_mb=memory_mb)
+            return await _run_in(
+                base, job, deno_dir, timeout_s=min(timeout_s, local_timeout_s or timeout_s), memory_mb=memory_mb,
+            )
         finally:
             await asyncio.to_thread(shutil.rmtree, deno_dir, True)
 
@@ -836,11 +845,58 @@ async def handle_run_python_job(tool_input: dict[str, Any]) -> str:
         return gathered
     files, attached = gathered
 
+    # Read now, while this turn is still the one asking (a long job's reply
+    # is written after the turn has ended), and again when the job ends, for
+    # a read that ran beside it in the same round (``_run_and_reply``).
+    from openexecutive.orchestrator import outside_content
+    from openexecutive.workflows import python_job_later
+
+    # The asking turn's record, kept: once that turn ends, ``current()`` no
+    # longer finds it, and a long job ends after it.
+    turn_outside = outside_content.current()
+    read_outside = save_as is not None and _read_outside_this_turn(turn_outside)
+    from_mail = _used_mail()
+    if not python_job_later.claim():
+        return await _run_and_reply(
+            code, files, attached, inputs, saved, save_as, tool_input,
+            timeout_s=settings.python_job_timeout_s, read_outside=read_outside, from_mail=from_mail,
+            turn_outside=turn_outside,
+        )
+    # A web chat with a job runner: a long job keeps going on its own after
+    # a minute, and its result is posted in the chat when it ends.
+    timeout_s = max(settings.python_job_timeout_s, settings.python_job_background_timeout_s)
+    return await python_job_later.wait_or_carry_on(
+        _run_and_reply(
+            code, files, attached, inputs, saved, save_as, tool_input,
+            timeout_s=timeout_s, read_outside=read_outside, from_mail=from_mail,
+            turn_outside=turn_outside,
+        ),
+        label=python_job_later.label_of(tool_input.get("label")),
+    )
+
+
+async def _run_and_reply(
+    code: str, files: dict[str, bytes], attached: list[str], inputs: dict[str, Any], saved: Any,
+    save_as: Any, tool_input: dict[str, Any], *, timeout_s: float, read_outside: bool,
+    from_mail: bool, turn_outside: Any = None,
+) -> str:
+    """Run the job and write the tool's reply: its result, kept files and
+    links, and the saved tool. Never raises (cancellation aside)."""
+    from openexecutive.config import get_settings
+    from openexecutive.workflows import saved_tools
+
+    settings = get_settings()
     started = time.monotonic()
     body = await run_job(
-        code, files, timeout_s=settings.python_job_timeout_s,
+        code, files, timeout_s=timeout_s,
         memory_mb=settings.python_job_memory_mb, inputs=inputs,
+        # A long job's time is the runner's: here, the usual limit.
+        local_timeout_s=settings.python_job_timeout_s,
     )
+    # The round's other tools ran beside the job: one may have read mail or
+    # outside text meanwhile. Whichever reading is stricter counts.
+    read_outside = read_outside or (save_as is not None and _read_outside_this_turn(turn_outside))
+    from_mail = from_mail or _used_mail()
     usage = body.pop("_usage", None) or {}
     reported_rss = body.pop("rss_mb", None)
     out_files = body.pop("files", None) or {}
@@ -870,9 +926,9 @@ async def handle_run_python_job(tool_input: dict[str, Any]) -> str:
             # Files sent after the result, with any that came inside it, are
             # kept together under one job.
             kept_bytes += sum([(await asyncio.to_thread(path.stat)).st_size for path in out_paths.values()])
-            reply.update(await _keep(decoded, out_paths))
+            reply.update(await _keep(decoded, out_paths, from_mail=from_mail))
         elif decoded:
-            reply.update(await _keep(decoded))
+            reply.update(await _keep(decoded, from_mail=from_mail))
     finally:
         await _drop(staged)
     # After keeping, so the new files count toward the total.
@@ -890,7 +946,7 @@ async def handle_run_python_job(tool_input: dict[str, Any]) -> str:
             logger.warning("python job: run of %r not recorded", saved.name, exc_info=True)
         reply["saved_tool"] = {"name": saved.name, "version": saved.version}
     elif save_as is not None:
-        if _read_outside_this_turn():
+        if read_outside:
             # A kept tool lasts and its description reaches later turns: not
             # on a turn whose words may be someone else's.
             reply["save_error"] = (
@@ -924,16 +980,31 @@ async def handle_run_python_job(tool_input: dict[str, Any]) -> str:
     return json.dumps(reply, ensure_ascii=False)
 
 
-def _read_outside_this_turn() -> bool:
+def _used_mail() -> bool:
+    """Whether this turn read mail or used a mail file, so what the job makes
+    counts as made from mail. Fails closed."""
+    from openexecutive.orchestrator.file_refs import turn_used_mail_files
+
+    try:
+        return turn_used_mail_files()
+    except Exception:
+        logger.warning("python job: couldn't tell whether the turn used mail", exc_info=True)
+        return True
+
+
+def _read_outside_this_turn(turn_outside: Any = None) -> bool:
     """Whether this turn read the owner's mail or anything from outside the
-    team. Fails closed."""
+    team. ``turn_outside``, the asking turn's record kept when the job
+    started, is read even after that turn has ended. Fails closed."""
     from openexecutive.delegation.settings import turn_delegation
     from openexecutive.orchestrator import outside_content
     from openexecutive.orchestrator.schedule_tools import current_session
 
     try:
         pinned = turn_delegation(current_session.get())
-        return bool(getattr(pinned, "read_mail", False)) or outside_content.read_outside()
+        if bool(getattr(pinned, "read_mail", False)) or outside_content.read_outside():
+            return True
+        return turn_outside is not None and (turn_outside.read or bool(turn_outside.pending))
     except Exception:
         return True
 
@@ -1005,13 +1076,16 @@ def _meter(details: dict[str, Any]) -> None:
 _IMAGE_NAME = re.compile(r"\.(png|jpe?g|gif|webp)$", re.I)
 
 
-async def _keep(files: dict[str, bytes], paths: dict[str, Path] | None = None) -> dict[str, Any]:
+async def _keep(
+    files: dict[str, bytes], paths: dict[str, Path] | None = None, *, from_mail: bool,
+) -> dict[str, Any]:
     """Store a job's result files and return their links for the reply. They
     are kept for the conversation too, so its later file tools find them by
     handle (``conversation_files``), when small enough for it. ``paths``
     are files already on disk (streamed from the runner): moved in, and
     read only for the conversation's copy, at most ``_MAX_OUTPUT_BYTES`` in
-    all."""
+    all. ``from_mail``: whether the asking turn used mail files, read
+    before the job ran (a long job's turn has ended by now)."""
     from openexecutive.orchestrator import conversation_files
     from openexecutive.orchestrator.schedule_tools import current_session
 
@@ -1038,13 +1112,12 @@ async def _keep(files: dict[str, bytes], paths: dict[str, Path] | None = None) -
     session_id = getattr(current_session.get(), "session_id", None)
     # A file too big to read here still replaces an older one of its name.
     await asyncio.to_thread(conversation_files.drop, str(session_id) if session_id else None, unread)
-    from openexecutive.orchestrator.file_refs import turn_used_mail_files
     from openexecutive.workflows.turn_files import safe_name
 
     kept = set(await asyncio.to_thread(
         functools.partial(
             conversation_files.keep, str(session_id) if session_id else None, small,
-            from_mail=turn_used_mail_files(),
+            from_mail=from_mail,
         )
     ))
     def _entry(n: str, size: int) -> dict[str, Any]:

@@ -412,6 +412,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from openexecutive.memory import turns_in_flight
 
     turns_in_flight.recover()
+    # Long Python jobs a restart cut off: said so in their chats.
+    from openexecutive.workflows import python_job_later
+
+    python_job_later.recover()
     _note_stop_signals(turns_in_flight.stopping)
 
     # Solo / team mode and the user's time zone (memory.workspace_settings).

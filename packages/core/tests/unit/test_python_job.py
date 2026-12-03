@@ -551,6 +551,24 @@ def test_a_job_the_runner_turns_away_runs_in_the_local_sandbox(monkeypatch: pyte
     assert body == {"result": "2", "_usage": {"peak_mb": 1, "cpu_ms": 1}}
 
 
+def test_a_long_job_turned_away_runs_here_under_the_usual_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A long job's 15 minutes are the runner's: run here, it gets the local
+    limit, so it never holds the one local slot that long."""
+    import httpx
+
+    _runner(monkeypatch, lambda r: httpx.Response(429, json={"run_locally": True}))
+    monkeypatch.setattr(python_job, "_local_sandbox_ready", lambda: True)
+    limits: list[float] = []
+
+    async def local(base: Any, job: bytes, deno_dir: str, *, timeout_s: float, memory_mb: int) -> dict[str, Any]:
+        limits.append(timeout_s)
+        return {"result": "2"}
+
+    monkeypatch.setattr(python_job, "_run_in", local)
+    asyncio.run(python_job.run_job("1+1", {}, timeout_s=900, local_timeout_s=120))
+    assert limits == [120]
+
+
 def test_a_turned_away_job_with_no_local_sandbox_says_why(monkeypatch: pytest.MonkeyPatch) -> None:
     import httpx
 

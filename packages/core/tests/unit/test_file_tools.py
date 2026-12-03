@@ -554,7 +554,7 @@ def test_files_made_from_mail_hold_a_later_turn_too(
 
 
 def test_a_job_read_after_outside_content_is_not_kept(sandbox: list, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(python_job, "_read_outside_this_turn", lambda: True)
+    monkeypatch.setattr(python_job, "_read_outside_this_turn", lambda turn=None: True)
     out = _job({"code": "1", "save_as": "split_lois", "description": "Split LOIs"})
     assert "not saved" in out["save_error"]
 

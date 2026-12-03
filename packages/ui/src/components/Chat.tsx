@@ -90,6 +90,7 @@ import {
 } from "@/lib/queuedMessages";
 import { newClientTurnId } from "@/lib/turn-id";
 import RepeatOfferCard from "@/components/jobs/RepeatOfferCard";
+import { RunningJobs } from "@/components/RunningJobs";
 import type { RepeatOffer } from "@/lib/api";
 import { turnStatus } from "@/lib/turnStatus";
 import { isNearBottom, lastUserIndex, pinScrollTop, pinSpacerHeight } from "@/lib/chatPin";
@@ -1817,6 +1818,12 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
               )}
             </>
           )}
+          <RunningJobs
+            sessionId={sessionId ?? null}
+            checkKey={messages.length}
+            onFinished={() => void reloadMessages()}
+            className="mb-8 sm:ml-12"
+          />
           {repeatOffer && !isLoading && (!repeatOffer.sessionId || repeatOffer.sessionId === sessionId) && (
             <RepeatOfferCard
               offer={repeatOffer.offer}
