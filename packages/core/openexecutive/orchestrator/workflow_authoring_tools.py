@@ -164,7 +164,7 @@ SAVE_WORKFLOW_TOOL: dict[str, Any] = {
         "workflow that reads or sends email as its creator or uses their "
         "browser that its creator didn't ask for, changes nothing yet: it "
         "leaves a card spelling out the change for them to approve, and it is "
-        "saved, staying on, when they tap Approve."
+        "saved, staying on, when they say yes on the card."
     ),
     "input_schema": {
         "type": "object",
@@ -334,7 +334,7 @@ async def handle_draft_workflow(tool_input: dict[str, Any]) -> str:
         note += (
             " It changes a saved workflow, so saving (overwrite=true) doesn't change it "
             "right away: it leaves a card showing the change for them, and it is saved "
-            "when they tap Approve."
+            "when they say yes on the card."
         )
     elif _needs_review(defn):
         note += (

@@ -96,11 +96,11 @@ def build_channel_context_block(
         seen = (
             "They see the text you send back. A meeting you propose to book, "
             "or a card of actions you leave them, is also sent here as a card "
-            "with Approve and Skip buttons, under your reply.\n"
+            "with its own buttons (the step, like Send or Do it, and Skip), under your reply.\n"
         )
         booking = (
             "- A meeting you propose to book, or a card of actions, is approved "
-            "with its Approve button in this chat (or on the briefing page). A "
+            "with the card's own button in this chat (or on the briefing page). A "
             "typed 'yes' does not approve it: point them to the button.\n"
         )
     else:

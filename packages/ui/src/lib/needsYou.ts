@@ -111,9 +111,9 @@ export function clearNotice(failed: number, total: number): string | null {
   return failed > 0 ? `${failed} of ${total} didn't clear. They're still under Older. Try again.` : null;
 }
 
-// The group card's button: "Approve 3", or "Approve" for one.
+// The group card's button: "Do all 3", or "Do it" for one.
 export function approveLabel(n: number): string {
-  return n > 1 ? `Approve ${n}` : "Approve";
+  return n > 1 ? `Do all ${n}` : "Do it";
 }
 
 // The name on a "<name> asked" chip: the first name, past a title such as

@@ -444,7 +444,7 @@ async def _approve(
 
     alert = _visible_alert(alert_id, request)
     if alert.source == DECISION_ALERT_SOURCE:
-        raise HTTPException(status_code=409, detail="Approve this one from its decision card.")
+        raise HTTPException(status_code=409, detail="This one is answered on its own card.")
     if alert.source == "roster_request":
         raise HTTPException(
             status_code=409,

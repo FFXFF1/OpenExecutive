@@ -104,7 +104,7 @@ function QuestionRow({
               onClick={() => run(() => dismissUnansweredQuestion(question.id))}
               disabled={busy}
             >
-              Dismiss
+              Skip
             </Button>
           </div>
         )}

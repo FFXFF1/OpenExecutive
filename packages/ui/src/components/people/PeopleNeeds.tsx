@@ -161,7 +161,7 @@ export function NeedsALook({
                 change.status === "suggested" ? (
                   <>
                     <Button size="sm" variant="ghost" disabled={busy} onClick={() => decide(change, "dismiss")}>
-                      Not now
+                      Skip
                     </Button>
                     <Button size="sm" variant="primary" disabled={busy} onClick={() => decide(change, "accept")}>
                       Add

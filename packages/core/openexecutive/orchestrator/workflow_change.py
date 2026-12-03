@@ -235,7 +235,7 @@ def stage(defn: Any, existing: Any) -> dict[str, Any]:
         "card": text,
         "note": (
             app_control.waiting_note()
-            + " It is saved when they tap Approve, keeping the workflow on or off as it is."
+            + " It is saved when they say yes on the card, keeping the workflow on or off as it is."
         ),
     }
 

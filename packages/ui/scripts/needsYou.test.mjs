@@ -56,8 +56,8 @@ test("a group is as new as its newest card", () => {
     newestAnchor([{ created_at: daysAgo(5) }, { created_at: daysAgo(2) }, { created_at: "bad" }]),
     daysAgo(2),
   );
-  assert.equal(approveLabel(3), "Approve 3");
-  assert.equal(approveLabel(1), "Approve");
+  assert.equal(approveLabel(3), "Do all 3");
+  assert.equal(approveLabel(1), "Do it");
 });
 
 test("Clear all leaves kept cards in view and only clears the older ones", async () => {

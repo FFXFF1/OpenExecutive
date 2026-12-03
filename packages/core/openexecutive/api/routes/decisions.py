@@ -1240,7 +1240,7 @@ _CHAT_RESULT_CHARS = 1500
 # What the turn reads when Approve came from a page in another app, which
 # never approves a card: the card still waits where it was.
 HOST_APPROVE_NOTE = (
-    "Approve came from a page in another app, which can't approve a card, so nothing was done. "
+    "The yes came from a page in another app, which can't approve a card, so nothing was done. "
     "The card still waits where it was. Say so in a line."
 )
 
@@ -1284,7 +1284,7 @@ async def approve_in_chat(
         # Labelled as data: a failed step's words can carry the outside
         # service's text, as what a step gave back can.
         return _chat_note(
-            "They tapped Approve on a card in this chat, but it didn't go through. "
+            "They said yes on a card in this chat, but it didn't go through. "
             "Say so in a line, then carry on with what you can.\nWhy:\n"
             + wrap_untrusted(detail[:300], source="tool_result"),
             done=False,
@@ -1292,7 +1292,7 @@ async def approve_in_chat(
     except Exception:
         logger.exception("decisions: approving card %d from the chat failed", instance_id)
         return _chat_note(
-            "They tapped Approve on a card in this chat, but something went wrong, so it may not "
+            "They said yes on a card in this chat, but something went wrong, so it may not "
             "have gone through. Say so in a line; don't say it was done.",
             done=False,
         )
@@ -1304,7 +1304,7 @@ async def approve_in_chat(
     # Quoted: a step's summary can quote what it sends, words from outside.
     summary = json.dumps(" ".join(str(payload.get("summary") or "the step").split())[:200])
     note = (
-        f"They tapped Approve on the card {summary} in this chat, and it was done. "
+        f"They said yes on the card {summary} in this chat, and it was done. "
         "Carry on with what they asked in this chat, using what it gave back; "
         "don't ask them to approve it again."
     )

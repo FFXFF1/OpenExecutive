@@ -9,6 +9,7 @@ import { CardDetailValue } from "@/components/CardDetailValue";
 import { useEffect, useState } from "react";
 
 import HeldFieldsEdit from "@/components/HeldFieldsEdit";
+import { YES } from "@/lib/cardWords";
 import {
   approveDecision,
   approveLeadCard,
@@ -99,6 +100,7 @@ export default function HeldActionCard({
           id={decisionId}
           fields={held.fields}
           said={held.said}
+          yes={held.yes}
           busy={busy}
           onCancel={() => setEditing(false)}
           onApprove={(changed) =>
@@ -140,7 +142,7 @@ export default function HeldActionCard({
         turns={proposal.view?.turns ?? []}
         canSay={Boolean(proposal.view?.tell_me) && Boolean(held?.mayChange) && (held?.fields.length ?? 0) > 0}
         options={[{
-          label: "Do it",
+          label: held?.yes ?? YES,
           // What was said on the card goes as the edit.
           run: () =>
             nextTime.withRule(() =>

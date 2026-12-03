@@ -946,8 +946,8 @@ async def handle_save_my_email_attachment(tool_input: dict[str, Any]) -> str:
             )
         elif saved.held:
             out["detail"] = (
-                "Saved. Sharing it with them is on an Approve card, so the link "
-                "opens for them once they tap Approve. Tell them so in one line."
+                "Saved. Sharing it with them is on a card for their OK, so the link "
+                "opens for them once they say yes on it. Tell them so in one line."
             )
         else:
             out["detail"] = (

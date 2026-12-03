@@ -1,4 +1,5 @@
 import { cardDetail, cardDetails, type CardDetail } from "@/lib/cardDetails";
+import { yesWord } from "@/lib/cardWords";
 import type { AlertApproval } from "@/lib/approvals";
 import { deviceTimeZone } from "@/lib/timeZone";
 import type { AnswerSources } from "@/lib/answerSources";
@@ -7936,8 +7937,10 @@ export interface HeldCardTop {
   // and the words it would send, in one line, for that stack's row.
   stack: "" | "text" | "email";
   says: string;
-  // The row shows all of it (a short text), so its Do it may sit on the row.
+  // The row shows all of it (a short text), so its yes may sit on the row.
   quick: boolean;
+  // The yes button's words ("Send"), the same on a row as on the open card.
+  yes: string;
 }
 
 export function heldCardTop(raw: unknown): HeldCardTop | null {
@@ -7951,6 +7954,7 @@ export function heldCardTop(raw: unknown): HeldCardTop | null {
     stack: t.stack === "text" || t.stack === "email" ? t.stack : "",
     says: String(t.says ?? ""),
     quick: t.quick === "yes",
+    yes: yesWord(t.yes),
   };
 }
 
@@ -7979,6 +7983,8 @@ export interface LeadCardPayload {
   // Goes rules that would let this exact step go next time (the card's
   // "Next time" box, take_the_lead.rule_offers); raw, read by parseOffers.
   offers: unknown;
+  // What its yes button says ("Send", "Call", "Do it").
+  yes: string;
 }
 
 function saidInput(payload: { said_input?: unknown }): Record<string, string> {
@@ -8033,6 +8039,7 @@ export async function getLeadCard(id: number, signal?: AbortSignal): Promise<Lea
     said: saidInput(payload),
     mayChange: payload.may_change !== false,
     offers: payload.offers,
+    yes: yesWord(payload.yes),
   };
 }
 
@@ -8056,6 +8063,8 @@ export interface HeldActionPayload {
   mayChange: boolean;
   // Goes rules that would let it go next time (parseOffers).
   offers: unknown;
+  // What its yes button says ("Send", "Call", "Do it").
+  yes: string;
 }
 
 export async function getHeldAction(id: number, signal?: AbortSignal): Promise<HeldActionPayload> {
@@ -8077,6 +8086,7 @@ export async function getHeldAction(id: number, signal?: AbortSignal): Promise<H
     said: saidInput(payload),
     mayChange: payload.may_change !== false,
     offers: payload.offers,
+    yes: yesWord(payload.yes),
   };
 }
 

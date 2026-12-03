@@ -79,7 +79,7 @@ function MonitoringRow({
           <OverflowMenu
             size="sm"
             label="More actions for this signal"
-            items={[{ label: "Dismiss signal", onSelect: () => onDismiss(proposal) }]}
+            items={[{ label: "Skip signal", onSelect: () => onDismiss(proposal) }]}
           />
         )}
       </div>
@@ -133,7 +133,7 @@ export function MonitoringPanelBody({
       )}
       {onBulkDismiss && staleIds.length > 0 && (
         <Button variant="secondary" size="sm" className="mt-3" onClick={() => onBulkDismiss(staleIds)}>
-          Dismiss {staleIds.length} older than {MONITORING_DISMISS_OLDER_THAN_DAYS} days
+          Skip {staleIds.length} older than {MONITORING_DISMISS_OLDER_THAN_DAYS} days
         </Button>
       )}
     </>

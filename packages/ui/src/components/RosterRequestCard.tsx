@@ -159,7 +159,7 @@ export default function RosterRequestCard({
           ]}
         />
         <Button variant="ghost" className="ml-auto" onClick={ignore} disabled={busy}>
-          Dismiss
+          Skip
         </Button>
       </div>
 

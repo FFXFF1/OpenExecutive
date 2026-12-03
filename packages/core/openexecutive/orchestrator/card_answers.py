@@ -14,7 +14,8 @@ button. ``answer_card`` does what the card's own button does:
 - **answer**: a card that asks something (``needs`` answer or choice) is
   closed with the person's answer, and this turn carries on with it.
 - **dismiss**: the card is declined, as the card's Skip button does, when the person
-  says no or drop it. A spoken "skip" keeps the card for later.
+  says no, skip it or drop it: the button's word and the typed word mean
+  the same.
 
 Saying "skip it for now" is none of these: the card stays where it is.
 
@@ -89,7 +90,18 @@ _DROP = re.compile(
 # "No problem", "no worries": a yes, not a no.
 _NO_WORRIES = re.compile(r"\bno (?:problem|worries|prob)\b", re.IGNORECASE)
 # "Skip it for now", "later", "not now", "wait", "hold it": the card stays.
-_KEEP = re.compile(r"\b(?:skip|later|wait|hold|not now|for now|not yet|leave it|park it)\b", re.IGNORECASE)
+_KEEP = re.compile(r"\b(?:later|wait|hold|not now|for now|not yet|leave it|park it)\b", re.IGNORECASE)
+# A typed skip is the card's own Skip button only when it is the whole
+# message: "Skip", "no, skip it", "skip this one". With anything more
+# ("skip it until Monday", "skip this tomorrow", "Skip it. I'll look
+# later.") it can mean later in more ways than a list can hold, so the card
+# stays, as any skip did before.
+_SKIP = re.compile(r"\bskip\b", re.IGNORECASE)
+_SKIP_PLAIN = re.compile(
+    r"[\s,.\-–—]*(?:(?:no|nope|nah|just|please|ok|okay|sure|alright)[\s,.\-–—]+)?skip(?: (?:it|this|that|them|these|those|(?:this|that) one))?"
+    r"(?:[,.]? (?:thanks|thank you|please))?[.! ]*",
+    re.IGNORECASE,
+)
 # Words too common to tie a yes to one card.
 _COMMON = frozenset(
     ["about", "after", "again", "also", "back", "been", "card", "from", "have", "into", "just", "like", "make", "more", "need", "needs", "over", "send", "sent", "some", "that", "their", "them", "then", "there", "they", "this", "today", "tomorrow", "want", "week", "what", "when", "will", "with", "your", "yours"]
@@ -155,17 +167,25 @@ def _about_card(session: Any, alert: Any, user_message: str, full_message: str =
 
 
 def said_no(message: str) -> bool:
-    """Whether ``message`` says to drop something: a no or drop word, and
-    nothing that means keep it for later ("skip it for now", "not now")."""
+    """Whether ``message`` says to drop something: a no or drop word, or a
+    plain skip (the card's own Skip button), and nothing that means keep it
+    for later ("skip it for now", "not now", "skip it until Monday")."""
     text = _NO_WORRIES.sub(" ", unicodedata.normalize("NFKC", message or "").replace("’", "'"))
-    return bool(_DROP.search(text)) and not _KEEP.search(text) and not _YES.search(text)
+    if _KEEP.search(text):
+        return False
+    if _SKIP.search(text):
+        # "Ok, skip it" is the Skip button too, though it opens like a yes.
+        return bool(_SKIP_PLAIN.fullmatch(text.strip()))
+    if _YES.search(text):
+        return False
+    return bool(_DROP.search(text))
 
 
 # "Yes, and next time too", "from now on", "always": the person also lets it
 # do this on its own next time (an In training card's tick).
 _NEXT_TIME = re.compile(
     r"\b(?:(?:and|also) next time|next time too|next time as well|from now on|going forward|"
-    r"(?:do|send|book) (?:it|this|these|them) on (?:its|your) own|without asking)\b",
+    r"(?:do|send|book) (?:it|this|these|them) on (?:its|your) own|on (?:its|your) own next time|without asking)\b",
     re.IGNORECASE,
 )
 # "...but ask me next time", "this once", "run these by me first": still asks.
@@ -176,20 +196,74 @@ _STILL_ASKS = re.compile(
 )
 
 
-def said_next_time(message: str) -> bool:
+def said_next_time(message: str, *, buttons: tuple[str, ...] = ()) -> bool:
     """Whether ``message`` says yes for next time too, plainly: a yes as
     ``said_yes``, words that mean from now on, and nothing that keeps it
     asking ("but ask me next time", "this once")."""
     text = unicodedata.normalize("NFKC", message or "").replace("’", "'")
-    return said_yes(message) and bool(_NEXT_TIME.search(text)) and not _STILL_ASKS.search(text)
+    return said_yes(message, buttons=buttons) and bool(_NEXT_TIME.search(text)) and not _STILL_ASKS.search(text)
 
 
-def said_yes(message: str) -> bool:
+# All that may follow a button's word in a typed yes: "and next time too",
+# and nothing else ("Call, and from now on text her instead" is a new ask).
+_ONLY_NEXT_TIME = re.compile(
+    r"[, ]+(?:and |also )*(?:next time (?:too|as well)|(?:do (?:it|this) )?on (?:its|your) own next time(?: too)?|"
+    r"from now on|going forward)[.! ]*",
+    re.IGNORECASE,
+)
+
+
+_ONE_STEP = {"Send": "Send", "Call": "Call", "Book": "Book it"}
+
+
+def _buttons(alert_id: int | None) -> tuple[str, ...]:
+    """The words that card's own yes button may show: a held step's verb
+    ("Send", "Send all 3": what the web card and the chat apps show) and Do
+    it. Not its line ("Email Leo Park"), which no button shows: typed, that
+    reads as a new ask. Empty when it can't be read."""
+    if alert_id is None:
+        return ()
+    try:
+        from openexecutive.alerts import store as alert_store
+        from openexecutive.orchestrator import card_details
+
+        alert = alert_store.get_alert(alert_id)
+        if alert is None:
+            return ()
+        # Only words the server wrote: a held step's verb. A triage card's
+        # label is the model's, from mail it read, so typing it is not a yes.
+        words = [card_details.YES]
+        from openexecutive.memory.decision_ledger import instance_id_of
+
+        decision = instance_id_of(alert)
+        if decision is not None:
+            verb = (card_details.held_top(int(decision), None) or {}).get("yes", "")
+            # "Send all 3" is also a yes as the word one such step's button
+            # says ("Send", "Book it"); a lone "Do" or "Book" is not.
+            words += [verb, _ONE_STEP.get(verb.split(" all ", 1)[0], "")]
+        return tuple(dict.fromkeys(word for word in words if word))
+    except Exception:
+        return ()
+
+
+def said_yes(message: str, *, buttons: tuple[str, ...] = ()) -> bool:
     """Whether ``message`` says yes to something, plainly: a yes word, no
-    no word, and not a question."""
+    no word, and not a question. The words on the card's own yes button
+    (``buttons``: "Send", "Call"), typed alone, are a yes too; another
+    card's are not, so a bare "Call" never sends an email."""
     text = _NO_WORRIES.sub(" ", unicodedata.normalize("NFKC", message or "").replace("’", "'")).strip()
     if not text or text.endswith("?"):
         return False
+    said = text.rstrip(".! ").casefold()
+    for word in buttons:
+        word = word.strip().casefold()
+        if not word or not said.startswith(word):
+            continue
+        # Alone, or with only "and next time too" after it (the chat apps'
+        # own option: "Send, and do this on its own next time").
+        rest = said[len(word):]
+        if not rest or _ONLY_NEXT_TIME.fullmatch(rest):
+            return True
     return bool(_YES.search(text)) and not _NO.search(text)
 
 
@@ -197,11 +271,11 @@ ANSWER_CARD_TOOL: dict[str, Any] = {
     "name": "answer_card",
     "description": (
         "Do what a Needs you card's own button does, when the person tells you "
-        "their answer in this conversation: 'approve' (Approve, Send, Book: it "
+        "their answer in this conversation: 'approve' (Do it, Send, Book: it "
         "carries the card out, including an action the card held back), "
         "'answer' (for a card that asks a question or offers choices: closes it "
         "with their answer, then carry on with the work yourself in this turn), "
-        "or 'dismiss' (they say no or drop it: declined). Use the alert_id of a line in "
+        "or 'dismiss' (they say no, skip or drop it: declined, as its Skip button does). Use the alert_id of a line in "
         "the open items of the <briefing> block (or a find_alerts match with "
         "can_ack=true). When the person says 'skip it for now', 'later' or "
         "'leave it', call nothing: the card stays for later. Call 'approve' "
@@ -296,14 +370,19 @@ def refusal(session: Any, alert_id: int | None, reply: str, user_message: str | 
             "This turn read something from outside the company, so it can't answer cards. Ask the "
             "person to say their answer again in a new message, or to use the card."
         )
-    if reply == APPROVE and not said_yes(user_message or ""):
+    if reply == APPROVE and not said_yes(user_message or "", buttons=_buttons(alert_id)):
         return (
             "Their message this turn doesn't say yes to it, so it wasn't approved. Ask them plainly "
             "whether to go ahead."
         )
     if reply == DISMISS and not said_no(user_message or ""):
+        if _SKIP.search(user_message or "") and not _KEEP.search(user_message or ""):
+            return (
+                "Their message says skip with more words around it, which may be a new ask, so the card "
+                "was kept. Ask them whether to drop it."
+            )
         return (
-            "Their message this turn doesn't say no or drop it (skip, later or not now keep the card), "
+            "Their message this turn doesn't say no, skip or drop it (later, not now or for now keep the card), "
             "so it wasn't dismissed. Ask them "
             "whether to drop it."
         )
@@ -443,14 +522,14 @@ async def handle_answer_card(tool_input: dict[str, Any]) -> str:
         if reply == ANSWER:
             return _error("This card is approved or skipped, not answered. Ask whether to go ahead.")
         allow = reply == APPROVE and tool_input.get("allow") is True
-        if allow and not said_next_time(message):
+        if allow and not said_next_time(message, buttons=_buttons(alert_id)):
             return _error(
-                "Their message doesn't say to do it on its own next time. Approve it once, or ask "
+                "Their message doesn't say to do it on its own next time. Do it once, or ask "
                 "whether to let it do this on its own from now on."
             )
         if allow and not _signed_here():
             return _error(
-                "Doing it on its own next time needs signed sign-ins on this server. Approve it "
+                "Doing it on its own next time needs signed sign-ins on this server. Do it "
                 "once, and say they can tick the card's box in the app."
             )
         if reply == APPROVE:

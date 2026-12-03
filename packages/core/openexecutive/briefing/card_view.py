@@ -42,6 +42,12 @@ from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel, Field
 
+from openexecutive.orchestrator.card_details import YES
+
+# A meeting the Executive set up for an OK: its card's yes says so.
+BOOKING_TAG = "decision_class:meeting_scheduling"
+BOOK = "Book it"
+
 Action = Literal[
     "edit_approve", "dismiss", "snooze", "rerun", "open", "open_url", "chat", "call",
 ]
@@ -410,7 +416,7 @@ def card_view(
         # A new sender's card whose request was already answered: only
         # Dismiss. What a stranger wrote never seeds a chat through Approve.
         return CardView(kind="new_sender", need="Who is this?", buttons=[
-            CardButton(action="dismiss", label="Dismiss", place="side"),
+            CardButton(action="dismiss", label="Skip", place="side"),
         ])
     # A held step's card (Take the lead, a teammate's held send) carries out
     # one exact step: its panel shows the step, its options and "Or tell
@@ -481,11 +487,16 @@ def card_view(
         button("open", "Open the run", href=f"/jobs/runs/{quote(failed_run, safe='')}") if failed_run else None
     )
     # The card's own option names the step ("Reply to Dana") when the card
-    # has its words (``action_label``), else Approve; None when it has no
-    # step to approve.
+    # has its words (``action_label``), else Do it; None when it has no step
+    # to approve. Only a meeting to book says its verb ("Book it", as its
+    # card does in chat and in the chat apps): a plan in the Executive's own
+    # words starts a turn, so a "Send" there would promise a send the tap
+    # itself does not make. A card another has joined (``one_card._join``
+    # clears its label) says Do it the same way.
     label = (getattr(item, "action_label", "") or "").strip()
+    plain = BOOK if decision and BOOKING_TAG in tags else YES
     approve = (
-        ("Done" if handed_over else label or "Approve")
+        ("Done" if handed_over else label or plain)
         if not no_approve and not artifact and not failed_run
         else None
     )
@@ -496,12 +507,12 @@ def card_view(
         or (bool(item.plan_editable) and not failed_run and not artifact)
     )
     edit_approve = (
-        button("edit_approve", "Edit & approve")
+        button("edit_approve", "Edit first")
         if not handed_over and not no_approve and not monitoring and not artifact
         and not decision and not failed_run and not tell_me
         else None
     )
-    dismiss = button("dismiss", "Got it" if got_it else "Skip" if tell_me or approve is not None else "Dismiss")
+    dismiss = button("dismiss", "Got it" if got_it else "Skip")
     open_doc = (
         button("open", "Open document", href="/artifacts/" + quote(f"alert:{item.alert_id}", safe=""))
         if artifact

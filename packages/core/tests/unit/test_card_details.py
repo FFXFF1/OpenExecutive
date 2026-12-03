@@ -397,8 +397,10 @@ def test_a_held_cards_top_says_who_it_waits_on_who_started_it_and_why_it_waits(m
     assert card_details.top(lead, approver_id=12, viewer_id=1) == {
         "waiting_on": "Alex", "started": "I started this",
         "waits": "It waits because it's about money. It's on Alex's list.", "title": "",
-        "because": "it's about money", "stack": "", "says": "", "quick": "",
+        "because": "it's about money", "stack": "", "says": "", "quick": "", "yes": "Do it",
     }
+    # The yes button's words go with it, so a row says what the open card says.
+    assert card_details.top({**lead, "headline": "Text Dana Ruiz"}, approver_id=12, viewer_id=12)["yes"] == "Send"
     # Alex reads their own card.
     assert card_details.top(lead, approver_id=12, viewer_id=12)["waiting_on"] == ""
     asked = {"kind": "level", "reason": "Approvals is on Careful", "requested_by_person_id": 7}
@@ -623,3 +625,51 @@ def test_the_asker_and_the_approver_read_who_a_step_goes_to(monkeypatch) -> None
     assert card_details.top(several, approver_id=5, viewer_id=3)["title"] == (
         "Message Dana Price and 2 more like it"
     )
+
+
+def test_the_yes_button_says_the_steps_own_verb() -> None:
+    """Yes is the step's verb where it has a plain one, else Do it; a card
+    of several steps says how many. No is always Skip."""
+    assert card_details.yes_word("Email Leo Park") == "Send"
+    assert card_details.yes_word("Text Dana Ruiz (4075550100)") == "Send"
+    assert card_details.yes_word("Send a message to the sales team") == "Send"
+    assert card_details.yes_word("Call Dana Ruiz") == "Call"
+    assert card_details.yes_word("Open the pricing page on acme.example") == "Open it"
+    assert card_details.yes_word("Rename 3 files in Drive") == "Do it"
+    assert card_details.yes_word("Emails are paused") == "Do it"
+    assert card_details.yes_word("") == "Do it"
+    assert card_details.yes_word("Email Leo Park", steps=3) == "Send all 3"
+    assert card_details.yes_word("Rename a file", steps=2) == "Do all 2"
+    assert card_details.yes_word('Book "Q3 sync" for Dec 4, 2:00 PM.') == "Book it"
+    assert card_details.yes_word("Book the Leo call", steps=3) == "Book all 3"
+    assert card_details.yes_word("Open the pricing page", steps=2) == "Do all 2"
+    assert (card_details.YES, card_details.NO) == ("Do it", "Skip")
+    # The served step carries it, from its own title.
+    shown = card_details.served({
+        "held": True, "tool": "message_person", "mcp": False, "headline": "Message Sam Okafor",
+        "summary": "Message Sam Okafor: “Running late”", "input": {"person_id": 1, "text": "Running late"},
+    })
+    assert shown["yes"] == "Send"
+
+
+def test_a_line_that_is_only_a_connected_tools_name_says_do_it():
+    """A connected app's tool nothing names plainly gets its own name as its
+    line; "Post journal entry" is not a send, so its button says Do it."""
+    from openexecutive.orchestrator import take_the_lead
+
+    for tool, tool_input in (
+        ("ledger__post_journal_entry", {}),
+        ("ledger__post_journal_entry", {"body": "Q4 accrual"}),
+        ("broker__open_position", {}),
+        ("ops__forward_deploy", {"message": "go"}),
+    ):
+        line = take_the_lead.summarize(tool, tool_input, mcp=True)
+        assert card_details.yes_word(line, tool=tool) == "Do it", line
+        assert card_details.yes_word(line, steps=3, tool=tool) == "Do all 3", line
+        assert card_details.served({"tool": tool, "input": tool_input, "headline": line})["yes"] == "Do it"
+    # A tool named for a send is one.
+    line = take_the_lead.summarize("mail__send_email", {"to": "a@b.co", "body": "Hi"}, mcp=True)
+    assert card_details.yes_word(line, tool="mail__send_email") == "Send"
+    # A step with a plain line keeps its verb.
+    assert card_details.yes_word("Email Leo Park", tool="send_email") == "Send"
+    assert card_details.yes_word("Call Dana Ruiz", tool="call_person") == "Call"

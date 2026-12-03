@@ -182,7 +182,7 @@ export function OfferCard({
           <p className="text-sm text-fg">{offer.outcome || "This one waits for your OK."}</p>
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy !== null} onClick={() => void approve()} className={buttonClass("primary", "sm")}>
-              {busy === "approve" ? "Approving…" : "Approve"}
+              {busy === "approve" ? "Doing it…" : "Do it"}
             </button>
             <button type="button" disabled={busy !== null} onClick={() => void skip()} className={buttonClass("secondary", "sm")}>
               Skip

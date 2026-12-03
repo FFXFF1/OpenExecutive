@@ -59,7 +59,8 @@ from ._agent_loop_fakes import FinalMsg, ScriptedProvider, TextBlock, ToolUseBlo
 # And again: a typed address goes through whatever name shows on it, and a repeat is sent, not asked about.
 # And again: Format asks for plain Markdown links, with no {target="_blank"} after them.
 # And again: When Something Is Out of Reach says what works instead of "I can't".
-TEAM_PERSONA_SHA256 = "03571ab5666cf297649c551087bb4f1504e4cdf3d697c47f91be1cc002e678f8"
+# And again: a step waits "on a card for an OK" (the card's yes says its own verb, not Approve).
+TEAM_PERSONA_SHA256 = "defc4843a49d8307eb2a31d016f88fc4c0c2b0e375b4a00a5f6e2d908434f984"
 
 SOLO_HEADINGS = (
     "## You Work for One Person",

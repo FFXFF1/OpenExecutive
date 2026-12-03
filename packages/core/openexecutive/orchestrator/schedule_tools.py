@@ -643,7 +643,7 @@ ACK_ALERT_TOOL: dict[str, Any] = {
     "name": "ack_alert",
     "description": (
         "Mark a briefing proposal/alert as acknowledged or dismissed so it clears from "
-        "the user's 'Needs you' list. The briefing page's Approve / Dismiss buttons "
+        "the user's 'Needs you' list. The briefing page's own buttons (Do it, Skip, Got it) "
         "already ack via HTTP before the chat handoff, so you must NOT call this tool "
         "when the user's first message mentions that the alert is already acked. Call "
         "ONLY when the user EXPLICITLY approves (\"ok\", \"approve\", \"go ahead\", "

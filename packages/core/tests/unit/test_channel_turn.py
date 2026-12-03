@@ -141,7 +141,7 @@ def test_cards_are_collected_only_where_the_adapter_shows_them(turn_env: dict) -
 
     result = asyncio.run(channel_turn.run(_turn(offers_cards=True)))
     assert result.cards == [7]
-    assert "Approve" in turn_env["chat"]["channel_context_block"]
+    assert "and Skip)" in turn_env["chat"]["channel_context_block"]
 
     with patch("openexecutive.integrations.channel_cards.shows_cards", lambda s: False):
         result = asyncio.run(channel_turn.run(_turn(offers_cards=True)))

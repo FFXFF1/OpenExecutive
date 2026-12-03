@@ -233,7 +233,7 @@ def test_hold_that_fails_tells_the_model(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(department_gate, "hold", boom)
     out = json.loads(levels.hold("message_person", {}, mcp=False, reason=levels.OUTSIDE,
                                  session=SimpleNamespace(session_id="s")))
-    assert "Approve card" in out["error"]
+    assert "card for their OK" in out["error"]
 
 
 def test_card_or_with_no_turn_keeps_the_checks_own_error() -> None:
@@ -351,11 +351,11 @@ def test_a_card_someone_else_approves_says_whose(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(speaker_mod, "speaker", lambda session=None: None)
     message = json.loads(levels.waiting_result(card, "it's new"))["message"]
-    assert "for Olivia Owner" in message and "waiting on Olivia Owner's OK" in message
+    assert "for Olivia Owner's OK" in message and "waiting on Olivia Owner's OK" in message
 
     monkeypatch.setattr(speaker_mod, "speaker", lambda session=None: SimpleNamespace(id=owner))
     message = json.loads(levels.waiting_result(card, "it's new"))["message"]
-    assert "for them (in this chat" in message and "waiting for their tap" in message
+    assert "for their OK (in this chat" in message and "waiting for their tap" in message
 
 
 def test_balanced_waits_after_outside_text_too_big_to_check() -> None:

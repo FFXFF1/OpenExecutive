@@ -80,7 +80,7 @@ export default function BrowserExtensionCard({
               {storeUrl ? "Don't have it? Add to Chrome" : "Don't have it? Open Settings"}
             </a>
             <Button variant="ghost" className="ml-auto" onClick={onDismiss}>
-              Not now
+              Skip
             </Button>
           </div>
         </>

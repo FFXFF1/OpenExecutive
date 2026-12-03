@@ -55,7 +55,7 @@ export default function RepeatOfferCard({
           Set it up
         </Button>
         <Button variant="secondary" disabled={busy} onClick={notNow}>
-          Not now
+          Skip
         </Button>
       </div>
     </section>

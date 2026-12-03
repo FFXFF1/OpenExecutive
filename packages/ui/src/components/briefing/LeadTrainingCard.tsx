@@ -13,6 +13,7 @@ import { useEffect, useState } from "react";
 
 import GoOnItsOwnOffer from "@/components/briefing/GoOnItsOwnOffer";
 import Button from "@/components/ui/Button";
+import { YES } from "@/lib/cardWords";
 import {
   approveLeadCard,
   getLeadCard,
@@ -80,6 +81,7 @@ export default function LeadTrainingCard({
   }
 
   const allowLabel = card?.allow?.label ?? null;
+  const yes = card?.yes ?? YES;
   const fields = card?.fields ?? [];
   // What it would send or set, shown in full: the card's own fields, or a
   // connected app's email.
@@ -230,7 +232,7 @@ export default function LeadTrainingCard({
                 )
               }
             >
-              {busy ? "Working on it…" : "Do it"}
+              {busy ? "Working on it…" : yes}
             </Button>
           </div>
         </div>
@@ -244,10 +246,10 @@ export default function LeadTrainingCard({
             turns={proposal.view?.turns ?? []}
             canSay={Boolean(proposal.view?.tell_me) && Boolean(card?.mayChange) && fields.length > 0}
             options={[
-              { label: "Do it", run: () => nextTime.withRule(() => approveLeadCard(decisionId, edits(false))) },
+              { label: yes, run: () => nextTime.withRule(() => approveLeadCard(decisionId, edits(false))) },
               ...(allowLabel
                 ? [{
-                    label: "Do it, and do this on its own next time",
+                    label: `${yes}, and do this on its own next time`,
                     detail: `From now on: ${allowLabel}. You can undo this in As me.`,
                     run: () => approveLeadCard(decisionId, edits(true)),
                   }]

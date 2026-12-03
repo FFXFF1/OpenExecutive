@@ -20,6 +20,6 @@ test("the pressed option shows it's working, then done", () => {
 });
 
 test("the edit forms' go buttons say they're working", () => {
-  assert.match(read("../src/components/briefing/LeadTrainingCard.tsx"), /busy \? "Working on it…" : "Do it"/);
-  assert.match(read("../src/components/HeldFieldsEdit.tsx"), /busy \? "Working on it…" : "Approve"/);
+  assert.match(read("../src/components/briefing/LeadTrainingCard.tsx"), /busy \? "Working on it…" : yes\}/);
+  assert.match(read("../src/components/HeldFieldsEdit.tsx"), /busy \? "Working on it…" : yes\}/);
 });

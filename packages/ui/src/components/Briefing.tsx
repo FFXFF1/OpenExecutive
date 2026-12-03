@@ -591,7 +591,7 @@ export default function Briefing({ onContinue, onOpenChat, onAttach, showHeader 
       row: {
         title: top.title || p.headline,
         line: saysLine(top.says),
-        doLabel: quick ? "Do it" : "Review",
+        doLabel: quick ? top.yes : "Review",
         onDo: quick
           ? async () => {
               await approveDecision(id);

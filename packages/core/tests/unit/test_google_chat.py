@@ -1090,7 +1090,7 @@ def test_the_replys_cards_follow_it_only_in_the_apps_own_dm(
         )
 
     assert (seen["cards"] is not None) is one_on_one
-    assert ("Approve and Skip buttons" in seen["channel_context_block"]) is one_on_one
+    assert ("Do it, and Skip)" in seen["channel_context_block"]) is one_on_one
     assert sent == ([("spaces/DM1", "spaces/DM1/threads/T", 12, "Meeting to book", (("Approve", "card:12:a:0000beef"), ("Skip", "card:12:s:0000beef")), None, None)]
                     if one_on_one else [])
 

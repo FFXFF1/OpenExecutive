@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import Button from "@/components/ui/Button";
+import { NO, yesFor } from "@/lib/cardWords";
 import NextTimeTick from "@/components/NextTimeTick";
 import ChatAppActionCard from "@/components/ChatAppActionCard";
 import ChatHeldActionCard from "@/components/ChatHeldActionCard";
@@ -21,7 +22,7 @@ import { formatRelativeTime } from "@/lib/relativeTime";
 // Home: actions the Executive suggested from your email (Act as me) — a
 // meeting, a message to someone, a new contact — shown as cards in "Needs
 // you". Each action is spelled out exactly as it will happen, with a box to
-// leave it out. Approve does the ticked ones; Dismiss drops the card. GET
+// leave it out. Do it does the ticked ones; Skip drops the card. GET
 // /delegation/actions answers only the card's own person, so nothing shows
 // for anyone else, on a backend without it, and when nothing is waiting.
 
@@ -60,7 +61,7 @@ export function useActionCards(watch = "") {
 export const ACTION_CARDS_TIP =
   "Things your email called for that the Executive can't do on its own after reading it: " +
   "a meeting, a message to someone, a new contact, a rename or move in Drive, a save into a shared folder. Each is shown exactly as it will happen, " +
-  "and nothing happens until you tap Approve. Untick anything you don't want. Only you see these.";
+  "and nothing happens until you tap Do it. Untick anything you don't want. Only you see these.";
 
 const KIND_LABEL: Record<string, string> = {
   invite: "Meeting",
@@ -225,10 +226,10 @@ export function ActionCardItem({
             onClick={() => void approve(Boolean(card.can_allow) && nextTime)}
             disabled={busy !== null || lockApprove || ticked.size === 0}
           >
-            {busy ?? (ticked.size === card.actions.length ? "Approve" : `Approve ${ticked.size}`)}
+            {busy ?? yesFor(ticked.size, ticked.size === card.actions.length)}
           </Button>
           <Button variant="ghost" className="ml-auto" onClick={() => void dismiss()} disabled={busy !== null}>
-            Dismiss
+            {NO}
           </Button>
         </div>
         </>

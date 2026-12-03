@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 
 import HeldFieldsEdit, { heldFields } from "@/components/HeldFieldsEdit";
 import Button from "@/components/ui/Button";
+import { NO, yesWord } from "@/lib/cardWords";
 import {
   approveDecision,
   approveLeadCard,
@@ -17,8 +18,8 @@ import {
 
 // The chat: a step the Executive held for your OK (orchestrator/levels.py,
 // or a teammate's step their department held), shown under its reply.
-// Approve carries out exactly the call shown, on the server; Not now drops
-// it. The same card is on Today and in your chat app. Under a reply in the
+// Its yes button (the step's own verb, else Do it) carries out exactly the
+// call shown, on the server; Skip drops it. The same card is on Today and in your chat app. Under a reply in the
 // chat (``onApprove``), Approve goes through the chat itself: the server
 // approves it as this button does and the Executive carries on with what
 // you asked (decisions.approve_in_chat).
@@ -34,6 +35,7 @@ interface HeldPayload {
   details: CardDetail[];
   fields: LeadCardField[];
   offers: unknown;
+  yes: string;
 }
 
 function readPayload(instance: DecisionInstance): HeldPayload | null {
@@ -47,6 +49,7 @@ function readPayload(instance: DecisionInstance): HeldPayload | null {
       details: cardDetails(details),
       fields: heldFields(raw.fields),
       offers: raw.offers,
+      yes: yesWord(raw.yes),
     };
   } catch {
     return null;
@@ -148,6 +151,7 @@ export default function ChatHeldActionCard({
         <HeldFieldsEdit
           id={instance.id}
           fields={payload.fields}
+          yes={payload.yes}
           busy={busy !== null || lockApprove || (onApprove !== undefined && approveDisabled)}
           onCancel={() => setEditing(false)}
           onApprove={(changed) => {
@@ -189,7 +193,7 @@ export default function ChatHeldActionCard({
             }}
             disabled={busy !== null || lockApprove || (onApprove !== undefined && approveDisabled)}
           >
-            {busy ?? "Approve"}
+            {busy ?? payload.yes}
           </Button>
           {payload.fields.length > 0 && (
             <Button variant="secondary" onClick={() => setEditing(true)} disabled={busy !== null || lockApprove}>
@@ -199,10 +203,10 @@ export default function ChatHeldActionCard({
           <Button
             variant="ghost"
             className="ml-auto"
-            onClick={() => void act("Declining…", () => rejectDecision(instance.id), false)}
+            onClick={() => void act("Skipping…", () => rejectDecision(instance.id), false)}
             disabled={busy !== null}
           >
-            Not now
+            {NO}
           </Button>
         </div>
       )}

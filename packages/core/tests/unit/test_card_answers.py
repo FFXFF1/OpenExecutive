@@ -79,8 +79,86 @@ def test_a_plain_yes_is_a_yes(text: str) -> None:
     assert said_yes(text)
 
 
+@pytest.mark.parametrize(("text", "button"), [
+    ("Send", "Send"), ("send.", "Send"), ("Open it", "Open it"), ("Send all 3", "Send all 3"),
+    ("Send, and do this on its own next time", "Send"),
+    ("Call, and next time too", "Call"),
+])
+def test_the_cards_own_button_words_typed_alone_are_a_yes(text: str, button: str) -> None:
+    assert said_yes(text, buttons=(button,))
+
+
+@pytest.mark.parametrize(("text", "button"), [
+    ("Call", "Send"), ("Open", "Send"), ("Send", ""), ("send me the report", "Send"), ("Send?", "Send"),
+    ("Call, and from now on text her instead", "Call"),
+])
+def test_another_buttons_words_are_not_a_yes(text: str, button: str) -> None:
+    assert not said_yes(text, buttons=(button,) if button else ())
+
+
+def test_the_buttons_word_with_next_time_is_a_yes_for_next_time_too() -> None:
+    assert said_next_time("Send, and do this on its own next time", buttons=("Send",))
+    assert not said_next_time("Send, but ask me next time", buttons=("Send",))
+    assert not said_next_time("Call, and next time too", buttons=("Send",))
+
+
+def test_a_held_cards_typed_yes_is_the_verb_its_button_shows(db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A held step's alert keeps its line as its label ("Email Leo Park"),
+    while the card's button shows the verb ("Send"): typing the verb is a yes,
+    typing the line is not. A real held card: the alert carries its decision as a tag."""
+    from openexecutive.memory import decision_ledger as ledger
+    from openexecutive.memory import episodic
+    from openexecutive.orchestrator import card_answers
+
+    monkeypatch.setattr(episodic, "DB_PATH", db)
+    episodic.initialize_db(db)
+    decision_id = ledger.create_decision_instance(
+        decision_class="take_the_lead_action", department="executive", originating_session_id=None,
+        proposed_payload={"tool": "google_workspace__send_gmail_message", "input": {}, "headline": "Email Leo Park"},
+        idempotency_key=None, gate_mode="propose", approver_person_id=None, confidence=None,
+    )
+    alert_id = _alert(
+        source=ledger.DECISION_ALERT_SOURCE, external_id=ledger.decision_alert_external_id(decision_id),
+        topic_tags=[ledger.decision_instance_tag(decision_id)], action_label="Email Leo Park",
+    )
+    buttons = card_answers._buttons(alert_id)
+    assert set(buttons) == {"Do it", "Send"}
+    assert said_yes("Send", buttons=buttons)
+    # Its line is no button's words: typed, it is a new ask ("write Leo a new email").
+    assert not said_yes("Email Leo Park", buttons=buttons)
+    assert said_next_time("Send, and do this on its own next time", buttons=buttons)
+    assert not said_yes("Call", buttons=buttons)
+    # A card of several steps: its whole button text or its bare verb.
+    monkeypatch.setattr(
+        "openexecutive.orchestrator.card_details.held_top", lambda decision_id, viewer_id: {"yes": "Send all 3"},
+    )
+    several = card_answers._buttons(alert_id)
+    assert said_yes("Send all 3", buttons=several) and said_yes("send", buttons=several)
+    # A lone "Do" or "Book" is not a yes.
+    for yes, fragment, whole in (("Do all 3", "Do", "Do it"), ("Book all 2", "Book", "Book it")):
+        monkeypatch.setattr(
+            "openexecutive.orchestrator.card_details.held_top", lambda decision_id, viewer_id, yes=yes: {"yes": yes},
+        )
+        several = card_answers._buttons(alert_id)
+        assert not said_yes(fragment, buttons=several)
+        assert said_yes(yes, buttons=several) and said_yes(whole, buttons=several)
+
+
+def test_a_label_the_model_wrote_is_not_a_typed_yes(people: SimpleNamespace) -> None:
+    """A triage card's label comes from mail the model read: typing it back
+    is an ordinary reply, not that card's yes."""
+    alert_id = _alert(action_label="Sounds great thanks")
+    with _turn(people.principal, "Sounds great thanks"):
+        assert "error" in _call(alert_id=alert_id, reply="approve")
+    with _turn(people.principal, "Call"):
+        assert "error" in _call(alert_id=alert_id, reply="approve")
+    with _turn(people.principal, "Do it"):
+        assert "error" not in _call(alert_id=alert_id, reply="approve")
+
+
 @pytest.mark.parametrize("text", [
     "", "no", "not yet", "skip it for now", "yes but wait", "ok so what did they want?", "Tuesday",
+    "send me the report", "call Dana about the lease", "open the Dogwood file",
 ])
 def test_anything_else_is_not_a_yes(text: str) -> None:
     assert not said_yes(text)
@@ -314,7 +392,14 @@ def test_a_dismiss_needs_their_message_to_say_no(people: SimpleNamespace) -> Non
     assert alert_store.get_alert(alert_id).status == "unread"
 
 
-@pytest.mark.parametrize("text", ["skip it for now", "not now, what's the weather", "no, later", "hold it"])
+@pytest.mark.parametrize("text", [
+    "skip it for now", "not now, what's the weather", "no, later", "hold it",
+    "skip it until Monday", "skip this one, I will look tomorrow", "skip till next week",
+    "Skip it. I'll look tomorrow.", "Skip it, remind me tomorrow", "skip for today",
+    "Skip it, I'll get back to it", "skip it, ask me again tomorrow", "skip it, come back to it Monday",
+    "skip it for a sec", "skip the call until Monday", "skip this tomorrow", "skip this one tomorrow",
+    "skip that for a while", "skip this for a few days", "skip this - remind me Monday",
+])
 def test_later_keeps_the_card(people: SimpleNamespace, text: str) -> None:
     alert_id = _alert()
     with _turn(people.principal, text):
@@ -332,11 +417,22 @@ def test_a_no_to_another_card_doesnt_dismiss_this_one(people: SimpleNamespace) -
     assert alert_store.get_alert(other).status == "unread"
 
 
-def test_skip_keeps_the_card_even_with_a_no(people: SimpleNamespace) -> None:
+@pytest.mark.parametrize("text", [
+    "No, don't book the Friday call", "cancel the Monday sync", "No, the meeting was Tuesday",
+    "drop it, after the merger it is moot", "Skip that one.", "no, skip it",
+])
+def test_a_no_that_names_a_day_is_still_a_no(text: str) -> None:
+    from openexecutive.orchestrator.card_answers import said_no
+
+    assert said_no(text)
+
+
+@pytest.mark.parametrize("text", ["skip", "Skip it", "no, skip it"])
+def test_a_typed_skip_does_what_the_skip_button_does(people: SimpleNamespace, text: str) -> None:
     alert_id = _alert()
-    with _turn(people.principal, "no, skip it"):
-        assert "error" in _call(alert_id=alert_id, reply="dismiss")
-    assert alert_store.get_alert(alert_id).status == "unread"
+    with _turn(people.principal, text):
+        assert "error" not in _call(alert_id=alert_id, reply="dismiss")
+    assert alert_store.get_alert(alert_id).status != "unread"
 
 
 def test_the_only_card_needs_a_short_reply(people: SimpleNamespace) -> None:
@@ -417,3 +513,41 @@ def test_a_plain_yes_never_allows_for_next_time(people: SimpleNamespace, monkeyp
         out = _call(alert_id=alert_id, reply="approve", allow=True)
     assert "error" in out
     assert seen == []
+
+
+def test_every_next_time_ending_a_typed_button_yes_takes_is_a_next_time():
+    """A yes taken because of its "next time" words is a next time too."""
+    for tail in (
+        ", on its own next time",
+        ", and on its own next time too",
+        ", do it on your own next time",
+        " and next time too",
+        ", next time as well",
+        ", from now on",
+        " going forward.",
+    ):
+        message = "Send" + tail
+        assert card_answers.said_yes(message, buttons=("Send",)), message
+        assert card_answers.said_next_time(message, buttons=("Send",)), message
+
+
+def test_a_plain_skip_with_thanks_or_a_dash_is_a_no_and_a_longer_one_says_why_it_kept_the_card():
+    for message in ("Skip it, thanks", "No — skip it", "No worries, skip it", "skip please", "No - skip this one. Thanks!"):
+        assert card_answers.said_no(message), message
+    for message in ("Skip the Dana email", "Skip it and email Leo instead", "Skip it for now"):
+        assert not card_answers.said_no(message), message
+    session = SimpleNamespace(trusted_alert_ids={7})
+    said = card_answers.refusal(session, 7, card_answers.DISMISS, "Skip the Dana email")
+    assert said and "more words" in said and "doesn't say no" not in said
+    for message in ("What is this card?", "Skip it for now"):
+        said = card_answers.refusal(session, 7, card_answers.DISMISS, message)
+        assert said and "doesn't say no" in said, message
+
+
+def test_a_plain_skip_that_opens_with_ok_is_a_no_and_never_a_yes():
+    for message in ("ok skip it", "Okay, skip this one", "Sure - skip it, thanks"):
+        assert card_answers.said_no(message), message
+        assert not card_answers.said_yes(message), message
+    # A yes with a skip inside it is still neither.
+    for message in ("Yes, send it and skip the other one", "ok skip the intro and send it"):
+        assert not card_answers.said_no(message), message

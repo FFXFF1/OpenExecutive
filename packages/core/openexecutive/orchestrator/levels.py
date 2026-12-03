@@ -1023,7 +1023,7 @@ def hold_many(
     except Exception:
         logger.exception("levels: couldn't put %s on a card", tool)
         return json.dumps({
-            "error": f"{tool} was not done and couldn't be put on an Approve card. Tell them what you would have done.",
+            "error": f"{tool} was not done and couldn't be put on a card for their OK. Tell them what you would have done.",
         })
     together = (
         f" It is one card for all {len(steps)} of these {tool} calls: one tap does them all."
@@ -1042,16 +1042,18 @@ def waiting_result(decision_id: int, why: str, *, together: str = "") -> str:
     unattended run's step waits on a teammate who isn't in this chat)."""
     whose = _card_approver_name(decision_id)
     if whose is None:
-        where = "it's on an Approve card for them (in this chat, on Today and in their chat app)"
+        where = "it's on a card for their OK (in this chat, on Today and in their chat app)"
         tell = "Tell them in one line it's waiting for their tap."
     else:
-        where = f"it's on an Approve card for {whose} (on their Today and in their chat app)"
+        where = f"it's on a card for {whose}'s OK (on their Today and in their chat app)"
         tell = f"Tell them in one line it's waiting on {whose}'s OK: they have no card to tap themselves."
     return json.dumps({
         "status": "waiting_for_approval",
         "decision_instance_id": decision_id,
         "message": (
-            f"Not done yet: {where}, because {why}. Tapping Approve does exactly this.{together} {tell} "
+            f"Not done yet: {where}, because {why}. "
+            "A yes on the card does exactly this: its button says the step (Send, Call) or Do it, never Approve."
+            f"{together} {tell} "
             "Say what it does only as what happens once it's approved "
             "(\"it will go from my account\"), never as sent or done. Do not retry or work around it."
         ),

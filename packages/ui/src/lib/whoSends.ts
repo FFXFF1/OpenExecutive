@@ -136,14 +136,14 @@ export const SCENES: Scene[] = [
   },
   {
     key: "lead:careful", tab: "lead", option: "Careful",
-    answers: { writes: "The Executive", name: "The Executive's", sends: "You, with Approve on Home" },
+    answers: { writes: "The Executive", name: "The Executive's", sends: "You, with Send on Home" },
     line: "It writes in its own name, and each message waits for you to approve it.",
-    steps: [notices, writesToSam, { who: "you", name: "You", does: "Tap Approve on Home" }, { who: "them", name: "Sam", does: "Gets it from the Executive" }],
+    steps: [notices, writesToSam, { who: "you", name: "You", does: "Tap Send on Home" }, { who: "them", name: "Sam", does: "Gets it from the Executive" }],
   },
   {
     key: "lead:balanced", tab: "lead", option: "Balanced",
     answers: { writes: "The Executive", name: "The Executive's", sends: "The Executive, or you for the kinds that wait" },
-    line: "A plain message to your team or a contact goes on its own. Money, contracts, people decisions, someone new, deleting or sharing, and big sends wait for your Approve.",
+    line: "A plain message to your team or a contact goes on its own. Money, contracts, people decisions, someone new, deleting or sharing, and big sends wait for your OK.",
     steps: [notices, writesToSam, { who: "them", name: "Sam", does: "Gets it from the Executive" }],
   },
   {

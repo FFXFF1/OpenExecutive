@@ -4488,9 +4488,21 @@ departments:
     action approve|answer, label, plan), tell_me and turns (CardLine: who,
     text; only the reader's own lines); plan_title is "What I'll do" or
     "What I'll do · Changed by <name>"; the panel has no "ask" any more and
-    "approve" is not a button action (Approve is the first option); Dismiss
-    reads Skip on a card with options or Or tell me, and Edit & approve
-    stays only on a card without Or tell me. The web ProposalCard
+    "approve" is not a button action (the yes is the first option); the
+    dismiss button reads Skip (Got it on a card only to know), and Edit
+    first stays only on a card without Or tell me. Button words are the
+    same on every card - yes is the step's own verb where it has a plain
+    one (card_details.yes_word reads the step's line - Email, Text,
+    Message, Reply, Send give Send; Call gives Call; Open gives Open it;
+    several steps say how many), else Do it; card_details.served puts it
+    on a held step's payload as yes, and the web cards (lib/cardWords.ts),
+    the chat-app cards (channel_cards.card_options) use it; a Home card
+    with a plan in the Executive's own words and no action_label says Do
+    it (the yes starts a turn, not one exact step), as does one another
+    card joined; a meeting's card says Book it everywhere. No is
+    always Skip; Got it is only on a to-know card; Snooze is the only one
+    that comes back. No card says Approve, Not now or Dismiss, and
+    levels.waiting_result tells the model so. The web ProposalCard
     (briefing/CardTalk.tsx) draws it, with each other option's plan in full
     under its label (the first option's plan is under What I'll do) and
     "On it…" while a line is sending; a watch row's Correct it uses the
