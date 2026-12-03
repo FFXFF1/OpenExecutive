@@ -781,7 +781,7 @@ def _held(owner: Any) -> int:
 def test_approving_does_the_exact_action_once(client: TestClient, owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     done: list[dict[str, Any]] = []
 
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         done.append(payload)
         assert by_principal is True
         return json.dumps({"status": "sent"})
@@ -803,7 +803,7 @@ def test_a_step_the_app_turns_down_says_why_in_plain_words(
 ) -> None:
     """The card names the app and says nothing changed; the app's own error
     text (its argument names) never reaches the person."""
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         return "Error: 'start_index' is required unless 'heading' is provided."
 
     monkeypatch.setattr(ttl, "carry_out", carry_out)
@@ -915,7 +915,7 @@ def test_a_teammates_own_held_card_reaches_carry_out_as_theirs(
     people_registry.invalidate()
     seen: list[tuple[dict[str, Any], bool, bool]] = []
 
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         seen.append((payload, by_principal, own_card))
         return json.dumps({"status": "assigned"})
 
@@ -1365,7 +1365,7 @@ def _training_card(owner: Any) -> tuple[int, int]:
 
 
 def _carry_out_into(done: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         done.append(payload)
         return json.dumps({"status": "sent"})
 
@@ -1386,7 +1386,7 @@ def test_approve_and_allow(client: TestClient, owner: Any, monkeypatch: pytest.M
 def test_the_tick_is_kept_when_the_step_fails(client: TestClient, owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """An app turning the step down doesn't make them teach it again: the
     tick is about the kind of step, not this one call."""
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         return json.dumps({"error": "Artifact 'alert:7' not found"})
 
     monkeypatch.setattr(ttl, "carry_out", carry_out)
@@ -1399,7 +1399,7 @@ def test_the_tick_is_kept_when_the_step_fails(client: TestClient, owner: Any, mo
 
 def test_the_tick_is_kept_when_the_step_raises(client: TestClient, owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """However the one call ended, a crash included, the tick stays."""
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         raise RuntimeError("the connection dropped")
 
     monkeypatch.setattr(ttl, "carry_out", carry_out)
@@ -2532,7 +2532,7 @@ def test_an_approved_email_reads_as_what_went_out_and_when(owner: Any) -> None:
 def test_approving_an_edited_email_logs_what_went_and_when(
     client: TestClient, owner: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         return "Email sent! Message ID: ab"
 
     monkeypatch.setattr(ttl, "carry_out", carry_out)
@@ -3156,3 +3156,32 @@ def test_a_held_follow_up_says_what_and_when(monkeypatch: pytest.MonkeyPatch) ->
     # The plain line on shared lists keeps the words out.
     assert ttl.summarize("schedule_followup", step, quote=False) == "Set a follow-up"
 
+
+
+def test_a_teammates_tap_on_their_own_card_runs_it_as_approved(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rufus (2026-12-03): a teammate's step that reaches outside the team
+    waits on their own card, so their tap is the OK for it, contacts
+    included, as the owner's is. Someone else's tap is not."""
+    from openexecutive.orchestrator import executive, levels
+    from openexecutive.orchestrator.people_tools import contacts_reachable_now
+
+    sam = people_store.upsert_person(full_name="Sam Sales", email="sam@co.example")
+    seen: list[tuple[bool, bool]] = []
+
+    async def email(tool_input: dict[str, Any]) -> str:
+        seen.append((levels.is_approved(), contacts_reachable_now()))
+        return "{}"
+
+    monkeypatch.setitem(executive._ALL_SKILL_HANDLERS, "email_person", email)
+    payload = {"held": True, "tool": "email_person", "input": {"to": "dana@else.example"},
+               "requested_by_person_id": sam, "own_ask": True}
+    asyncio.run(ttl.carry_out({**payload, "tapped_by": sam}, by_principal=False, own_card=True, own_ask=True))
+    asyncio.run(ttl.carry_out({**payload, "tapped_by": sam}, by_principal=False, own_card=False))
+    # A send from another path that marks only own_card (an Act-as-me
+    # draft) keeps the gateway's checks.
+    asyncio.run(ttl.carry_out({**payload, "tapped_by": sam}, by_principal=False, own_card=True))
+    # A card held on a turn not sure they asked carries no own_ask.
+    asyncio.run(ttl.carry_out({**payload, "own_ask": False, "tapped_by": sam}, by_principal=False,
+                              own_card=True, own_ask=True))
+    assert seen[0] == (True, True)
+    assert seen[1][0] is False and seen[2][0] is False and seen[3][0] is False

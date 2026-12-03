@@ -53,7 +53,7 @@ def sends(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     out: list[dict[str, Any]] = []
 
-    async def fake(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def fake(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         out.append({**payload, "by_principal": by_principal, "own_card": own_card})
         return json.dumps({"status": "sent"})
 
@@ -137,7 +137,7 @@ def test_a_failed_send_leaves_the_card_waiting(
 ) -> None:
     from openexecutive.orchestrator import take_the_lead
 
-    async def refused(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def refused(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         return "Error: HttpError 429 rateLimitExceeded"
 
     monkeypatch.setattr(take_the_lead, "carry_out", refused)

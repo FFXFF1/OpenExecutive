@@ -702,9 +702,10 @@ def _names_of(addresses: list[str]) -> list[str]:
 
 
 def _team_only(tool: str, tool_input: dict[str, Any]) -> bool:
-    """Whether everyone the action reaches is on the team. Anyone else (a
-    contact, someone unknown) is the principal's to approve: only their
-    approval opens contact egress, and contacts are private to them."""
+    """Whether everyone the action reaches is on the team. ``card_of`` reads
+    it to pick between a People approval-range holder and the owner for a
+    gate hit; it never moves a teammate's own ask off their card
+    (``levels._approver``)."""
     addresses, _ = _targets(tool, tool_input)
     return _all_team([*_EMAIL_RE.findall("\n".join(_strings(tool_input))), *addresses])
 
@@ -3932,13 +3933,17 @@ def private_turn_for() -> dict[str, Any]:
         return {"private_turn": True}
 
 
-async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+async def carry_out(
+    payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False,
+) -> str:
     """Do a held action someone approved: the exact call, outside the gate,
     as an unattended run. Returns the tool's result. ``own_card``: the
     person who asked approved a step held on their own card, for a tool
     whose step only ever runs on their own device (an extension's ``card``
     tool, ``extensions.card_handler``): their tap is the OK for that call,
-    as the owner's is."""
+    as the owner's is. ``own_ask``: the Approvals card the person who asked
+    tapped is their own (``api.routes.decisions``): their tap is the OK for
+    any step on it, as the owner's is."""
     from contextlib import nullcontext
 
     from openexecutive.orchestrator.people_tools import grant_contact_egress
@@ -3958,6 +3963,15 @@ async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bo
         tool in _OWN_DEVICE_TOOLS and not payload.get("mcp") and asker is not None
         and asker == payload.get("tapped_by")
     )
+    # Anything else held on the asker's own Approvals card and tapped by
+    # them (``own_ask``: they asked, the card is theirs, they approved it).
+    own_step = (
+        own_ask and payload.get("held") is True and tool not in _OWN_DEVICE_TOOLS
+        # Held on a turn that was sure they asked (``levels._their_own_ask``).
+        and payload.get("own_ask") is True
+        # A skill that runs others keeps every check for them.
+        and tool not in levels.NOT_RELAXED_SKILLS
+    )
     # The step reads the documents of the person whose own card it is (the
     # viewer on the turn that held it, ``documents_for``), and only when that
     # person is the one who tapped (``tapped_by``, set by the approve route,
@@ -3976,14 +3990,17 @@ async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bo
     ))
     try:
         with (
-            grant_contact_egress() if by_principal else nullcontext(),
+            # The person who asked, tapping their own card, is the OK for
+            # their own step as the owner's tap is (their level is theirs):
+            # whoever it reaches, a contact included.
+            grant_contact_egress() if by_principal or own_step else nullcontext(),
             # The tap approves this one call: a skill that runs others
             # (a workflow, research) keeps every check for them.
             # A text from someone's phone goes only on their own tap. Anyone
             # else's Approve runs as nobody: no phone sends, and the result
             # says so.
             levels.approved(asker)
-            if (own_ok if tool in _OWN_DEVICE_TOOLS else (by_principal or own_ok))
+            if (own_ok if tool in _OWN_DEVICE_TOOLS else (by_principal or own_ok or own_step))
             and payload.get("held") is True and tool not in levels.NOT_RELAXED_SKILLS
             else nullcontext(),
         ):

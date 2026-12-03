@@ -1022,13 +1022,16 @@ def _requester(session: Any) -> Any:
     return owner if owner is not None else Person(id=None, full_name="You")
 
 
-def _approver(requester: Any, reason: str, tool: str, tool_input: dict[str, Any]) -> int | None:
+def _approver(
+    requester: Any, reason: str, tool: str, tool_input: dict[str, Any], *, session: Any = None,
+    steps: list[dict[str, Any]] | None = None,
+) -> int | None:
     """Who taps Approve: for a step on someone's own device, them; the
-    teammate who asked, on their own turn, for a
-    step that stays inside the team (their level is theirs, like the
-    owner's); the owner for anything someone not in People asked, a tool
-    only the owner may use, or a step that reaches outside the team. Never
-    raises: an error is the owner."""
+    teammate who asked, on their own turn (their level is theirs, like the
+    owner's), whoever the step reaches when it is sure they asked
+    (``_their_own_ask``); the owner for anything someone not in People
+    asked or a tool only the owner may use. Never raises: an error is the
+    owner."""
     from openexecutive.orchestrator import take_the_lead
 
     # A step on someone's own device (a text from their phone) is theirs
@@ -1044,12 +1047,36 @@ def _approver(requester: Any, reason: str, tool: str, tool_input: dict[str, Any]
             and getattr(requester, "is_principal", False) is not True
             and getattr(requester, "kind", "") == "team"
             and getattr(requester, "archived", False) is not True
-            and take_the_lead._team_only(tool, tool_input)
+            # Every call on the card: one tap carries them all out.
+            and (
+                all(take_the_lead._team_only(tool, step) for step in (steps or [tool_input]))
+                or _their_own_ask(session, requester)
+            )
         ):
             return int(requester.id)
     except Exception:
         logger.debug("levels: couldn't tell who approves — the owner", exc_info=True)
     return take_the_lead._principal_id()
+
+
+def _their_own_ask(session: Any, requester: Any) -> bool:
+    """Whether the turn is sure the teammate asked: a surface that proved
+    them (``asking``). A run nobody is watching never is. A From header naming them proves nothing, so a
+    step from such a turn that reaches outside the team is the owner's
+    card, as their tap would send it with the checks relaxed. Never
+    raises."""
+    try:
+        rid = getattr(requester, "id", None)
+        if rid is None or session is None:
+            return False
+        if getattr(session, "unattended", False) is True:
+            # Nobody is there to prove it on a run, and what queued it isn't
+            # recorded as proven: its outside steps stay the owner's, as before.
+            return False
+        who = asking(session)
+        return who.proven and who.person is not None and who.person.id == rid
+    except Exception:
+        return False
 
 
 def hold(
@@ -1110,7 +1137,7 @@ def hold_many(
     requester = _requester(session)
     verdict = department_gate.Verdict(
         run=False,
-        approver_person_id=_approver(requester, reason, tool, steps[0]),
+        approver_person_id=_approver(requester, reason, tool, steps[0], session=session, steps=steps),
         reason=why,
     )
     try:
@@ -1124,6 +1151,12 @@ def hold_many(
             held=True,
             more=steps[1:],
             offers=_rule_offers(tool, steps[0], reason, mcp=mcp) if len(steps) == 1 else None,
+            # Only a teammate's own card: the owner's tap is the OK anyway.
+            own_ask=(
+                verdict.approver_person_id == getattr(requester, "id", None)
+                and getattr(requester, "is_principal", False) is not True
+                and _their_own_ask(session, requester)
+            ),
         )
     except Exception:
         logger.exception("levels: couldn't put %s on a card", tool)

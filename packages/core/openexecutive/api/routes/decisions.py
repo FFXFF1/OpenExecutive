@@ -748,9 +748,8 @@ async def _carry_out_lead(
 def _own_card(instance: DecisionInstance, resolver: int | None, *, by_principal: bool) -> bool:
     """Whether the person who asked is approving a step held on their own
     card. Checked the same way for both card kinds; ``take_the_lead.carry_out``
-    decides which tools it covers (an extension's ``card`` tool, which only
-    ever runs on their own device), and for any other tool it changes
-    nothing."""
+    decides which tools it covers (``own_card`` for an extension's ``card``
+    tool, ``own_ask`` for any step on this card), as the owner's tap is."""
     payload = _parse_payload(instance)
     return (
         not by_principal
@@ -775,7 +774,7 @@ async def _run_lead(
     try:
         result = await take_the_lead.carry_out(
             {**payload, "tapped_by": resolver}, by_principal=by_principal,
-            own_card=_own_card(instance, resolver, by_principal=by_principal),
+            own_card=(own := _own_card(instance, resolver, by_principal=by_principal)), own_ask=own,
         )
     except Exception as exc:
         logger.exception("decisions/approve: As me action %d failed", instance.id)
@@ -1050,7 +1049,7 @@ async def _run_department_action(
     try:
         result = await take_the_lead.carry_out(
             {**payload, "tapped_by": resolver}, by_principal=by_principal,
-            own_card=_own_card(instance, resolver, by_principal=by_principal),
+            own_card=(own := _own_card(instance, resolver, by_principal=by_principal)), own_ask=own,
         )
     except Exception as exc:
         logger.exception("decisions/approve: department action %d failed", instance.id)

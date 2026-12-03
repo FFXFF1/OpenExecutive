@@ -397,7 +397,7 @@ def exec_sends(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     out: list[dict[str, Any]] = []
 
-    async def fake(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def fake(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         out.append({**payload, "own_card": own_card})
         return '{"status": "sent"}'
 

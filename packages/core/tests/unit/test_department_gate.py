@@ -201,13 +201,15 @@ def test_what_only_the_owner_may_allow_goes_to_the_owner(team: dict[str, Person]
     assert instance is not None and instance.approver_person_id == team["owner"].id
 
 
-def test_a_step_reaching_outside_the_team_goes_to_the_owner(team: dict[str, Person]) -> None:
+def test_a_step_reaching_outside_the_team_is_still_their_own_card(team: dict[str, Person]) -> None:
+    """Rufus (2026-12-03): a waiting step goes to the person who asked,
+    whoever it reaches, never to the owner because a teammate asked."""
     held = levels.hold(
         "google_workspace__send_gmail_message", {"to": "dana@else.example", "subject": "Hi", "body": "Hi"},
         mcp=True, reason=levels.OWN_MAIL, session=_ask_as(team["sam"]),
     )
     instance = ledger.get_decision_instance(json.loads(held)["decision_instance_id"])
-    assert instance is not None and instance.approver_person_id == team["owner"].id
+    assert instance is not None and instance.approver_person_id == team["sam"].id
 
 
 # ── approving it ──────────────────────────────────────────────────────────────
@@ -230,7 +232,7 @@ def test_approving_does_the_exact_call_once(
 ) -> None:
     done: list[dict[str, Any]] = []
 
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         done.append({**payload, "own_card": own_card})
         return json.dumps({"status": "sent"})
 
@@ -272,7 +274,7 @@ def test_an_email_card_can_be_changed_before_approving(
 ) -> None:
     done: list[dict[str, Any]] = []
 
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         done.append(payload)
         return json.dumps({"status": "sent"})
 
@@ -506,7 +508,7 @@ def _mail_card(team: dict[str, Person]) -> int:
 def _carry_out(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     done: list[dict[str, Any]] = []
 
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         done.append(payload)
         return json.dumps({"status": "sent"})
 
@@ -679,7 +681,7 @@ def test_a_go_said_on_a_held_steps_chat_card_carries_it_out(
 def test_a_go_that_fails_once_tried_says_so_and_closes_the_card(
     client: TestClient, team: dict[str, Person], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         raise TimeoutError
 
     monkeypatch.setattr(ttl, "carry_out", carry_out)
@@ -1009,3 +1011,107 @@ def test_a_teammates_card_keeps_who_its_result_is_private_to(
     instance = ledger.get_decision_instance(held["decision_instance_id"])
     assert instance is not None and instance.decision_class == gate.DECISION_CLASS
     assert json.loads(instance.proposed_payload_json)["private_to"] == team["sam"].id
+
+
+def test_a_teammate_approves_their_own_email_to_a_contact(
+    client: TestClient, team: dict[str, Person], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real ``carry_out``: Sam's tap on Sam's own card is the OK for the
+    send, so it reaches the gateway approved (``levels.relaxed``), whoever
+    it goes to."""
+    from openexecutive.orchestrator import mcp_gateway
+
+    sent: list[tuple[dict[str, Any], bool]] = []
+
+    class Gateway:
+        async def call_tool(self, call: dict[str, Any]) -> str:
+            sent.append((call["arguments"], levels.relaxed()))
+            return json.dumps({"status": "sent"})
+
+    monkeypatch.setattr(mcp_gateway, "get_active_gateway", lambda: Gateway())
+    mail = {"to": "dana@else.example", "subject": "Hi", "body": "Hi"}
+    held = levels.hold("google_workspace__send_gmail_message", mail, mcp=True, reason=levels.OWN_MAIL,
+                       session=_ask_as(team["sam"]))
+    decision_id = json.loads(held)["decision_instance_id"]
+    response = client.post(f"/decisions/{decision_id}/approve", json={}, headers={"x-caller-email": SAM})
+    assert response.status_code == 200, response.text
+    assert sent == [(mail, True)]
+
+
+@pytest.mark.parametrize(("make", "theirs"), [
+    # A From header naming Sam proves nothing: anyone can write it.
+    (lambda sam: Session(session_id="e", origin_channel="email", caller_person_id=sam), False),
+    (lambda sam: Session(session_id="e", origin_channel="email", caller_person_id=sam,
+                         email_sender_authenticated=True), True),
+    # No run is sure: what queued it isn't recorded as proven.
+    (lambda sam: Session(session_id="u", unattended=True, caller_person_id=sam, run_for_person_id=sam,
+                         set_by_person_id=sam), False),
+    (lambda sam: Session(session_id="u", unattended=True, caller_person_id=sam, run_for_person_id=sam,
+                         sender_off_team=True), False),
+    (lambda sam: Session(session_id="u", unattended=True, caller_person_id=sam, run_for_person_id=sam,
+                         answers_a_text=True), False),
+])
+def test_an_outside_step_is_their_card_only_when_sure_they_asked(
+    team: dict[str, Person], make: Any, theirs: bool,
+) -> None:
+    mail = {"to": "dana@else.example", "subject": "Hi", "body": "Hi"}
+    held = levels.hold("google_workspace__send_gmail_message", mail, mcp=True, reason=levels.OWN_MAIL,
+                       session=make(team["sam"].id))
+    instance = ledger.get_decision_instance(json.loads(held)["decision_instance_id"])
+    assert instance is not None
+    assert instance.approver_person_id == (team["sam"].id if theirs else team["owner"].id)
+
+
+def test_every_call_on_one_card_counts_for_whose_card_it_is(team: dict[str, Person]) -> None:
+    """A card holding several calls: one reaching outside the team, on a
+    turn not sure Sam asked, is the owner's card, even when the first call
+    stays inside."""
+    steps = [
+        {"to": "ria@co.example", "subject": "Hi", "body": "Hi"},
+        {"to": "dana@else.example", "subject": "Hi", "body": "Hi"},
+    ]
+    unproven = Session(session_id="e", origin_channel="email", caller_person_id=team["sam"].id)
+    held = levels.hold_many("google_workspace__send_gmail_message", steps, mcp=True, reason=levels.OWN_MAIL,
+                            session=unproven)
+    instance = ledger.get_decision_instance(json.loads(held)["decision_instance_id"])
+    assert instance is not None and instance.approver_person_id == team["owner"].id
+
+
+def test_a_tap_on_a_card_from_an_unproven_turn_keeps_every_check(
+    client: TestClient, team: dict[str, Person], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A From header naming Sam: a step inside the team is still Sam's card,
+    but his tap runs it with every check, since the turn wasn't sure he
+    asked."""
+    from openexecutive.orchestrator import mcp_gateway
+
+    sent: list[bool] = []
+
+    class Gateway:
+        async def call_tool(self, call: dict[str, Any]) -> str:
+            sent.append(levels.relaxed())
+            return json.dumps({"status": "sent"})
+
+    monkeypatch.setattr(mcp_gateway, "get_active_gateway", lambda: Gateway())
+    mail = {"to": "ria@co.example", "subject": "Hi", "body": "Hi"}
+    unproven = Session(session_id="e", origin_channel="email", caller_person_id=team["sam"].id)
+    held = levels.hold("google_workspace__send_gmail_message", mail, mcp=True, reason=levels.OWN_MAIL,
+                       session=unproven)
+    decision_id = json.loads(held)["decision_instance_id"]
+    instance = ledger.get_decision_instance(decision_id)
+    assert instance is not None and instance.approver_person_id == team["sam"].id
+    response = client.post(f"/decisions/{decision_id}/approve", json={}, headers={"x-caller-email": SAM})
+    assert response.status_code == 200, response.text
+    assert sent == [False]
+
+
+def test_a_proven_ask_is_not_merged_into_an_unproven_card(team: dict[str, Person]) -> None:
+    mail = {"to": "dana@else.example", "subject": "Hi", "body": "Hi"}
+    unproven = Session(session_id="e", origin_channel="email", caller_person_id=team["sam"].id)
+    first = json.loads(levels.hold("google_workspace__send_gmail_message", dict(mail), mcp=True,
+                                   reason=levels.OWN_MAIL, session=unproven))["decision_instance_id"]
+    second = json.loads(levels.hold("google_workspace__send_gmail_message", dict(mail), mcp=True,
+                                    reason=levels.OWN_MAIL, session=_ask_as(team["sam"])))["decision_instance_id"]
+    assert first != second
+    instance = ledger.get_decision_instance(second)
+    assert instance is not None and instance.approver_person_id == team["sam"].id
