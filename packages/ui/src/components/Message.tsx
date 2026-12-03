@@ -17,12 +17,43 @@ import { loadsInline } from "@/lib/markdownImages";
 import { isMailboxLink } from "@/lib/replyCards";
 import { hostOf } from "@/lib/url";
 import { initials } from "@/lib/initials";
+import { longMessage, showAllLabel } from "@/lib/longMessage";
 import FeatureName from "@/components/FeatureName";
 import { ChatActionCards } from "@/components/ActionCards";
 import ChatDraftCard from "@/components/ChatDraftCard";
 import StepsChip from "@/components/StepsTimeline";
 import type { TurnTimeline } from "@/lib/turnTimeline";
 import { useExecutiveName } from "@/components/executive/ExecutiveStatusContext";
+
+// A message someone sent. A long one (a pasted contract, a log) shows its
+// first lines faded, with "Show all" to open it in place; display only, the
+// whole text is what was sent (lib/longMessage).
+function SentText({ content }: { content: string }) {
+  const long = useMemo(() => longMessage(content), [content]);
+  const [open, setOpen] = useState(false);
+  if (!long.folds) return <p className="whitespace-pre-wrap">{content}</p>;
+  return (
+    <>
+      <p
+        className={
+          open
+            ? "whitespace-pre-wrap"
+            : "whitespace-pre-wrap max-h-[9.75em] overflow-hidden [mask-image:linear-gradient(to_bottom,black_55%,transparent)]"
+        }
+      >
+        {content}
+      </p>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="mt-1.5 text-[13px] font-medium text-fg-muted underline underline-offset-[3px] hover:text-fg"
+      >
+        {open ? "Show less" : showAllLabel(long)}
+      </button>
+    </>
+  );
+}
 
 interface MessageProps {
   // A message of the person's own that the chat could move on into a new
@@ -328,7 +359,7 @@ export default function Message({
         <div className="min-w-0">
           <div className="mb-1 text-xs font-medium text-fg-muted">{author.name}</div>
           <div className="max-w-xl px-4 py-3 rounded-2xl rounded-tl-sm bg-surface-elevated border border-line text-fg text-sm leading-relaxed">
-            <p className="whitespace-pre-wrap">{content}</p>
+            <SentText content={content} />
           </div>
         </div>
       </div>
@@ -339,7 +370,7 @@ export default function Message({
     return (
       <div className="flex flex-col items-end mb-6">
         <div className="max-w-xl px-4 py-3 rounded-2xl rounded-tr-sm bg-surface-overlay text-fg text-sm leading-relaxed">
-          <p className="whitespace-pre-wrap">{content}</p>
+          <SentText content={content} />
         </div>
         {(onEdit || onMove) && (
           <div className="mt-1 flex items-center gap-1">
