@@ -111,3 +111,55 @@ def test_a_big_photo_points_to_a_screenshot_not_the_same_file() -> None:
     assert "The same file" in small
     assert "The same file" not in big
     assert "A screenshot of it, or a smaller copy" in big
+
+
+def test_persona_keeps_to_everyday_words_not_the_systems() -> None:
+    from openexecutive.prompts.executive_persona import (
+        EXECUTIVE_PERSONA_PROMPT,
+        EXECUTIVE_PERSONA_SOLO_PROMPT,
+    )
+
+    for persona in (EXECUTIVE_PERSONA_PROMPT, EXECUTIVE_PERSONA_SOLO_PROMPT):
+        assert "Everyday words, never the system's" in persona
+        assert "sandbox" in persona and "API" in persona
+
+
+def test_a_job_with_too_much_says_the_limits_in_words_for_the_person() -> None:
+    from openexecutive.workflows import python_job
+
+    assert "at most 10 files and 25 MB" in python_job.TOOL_DEFINITION["description"]
+    assert "at most 10 files and 25 MB in all" in python_job._TOO_MUCH
+    assert "more than can be opened here at once" in python_job._TOO_MUCH
+    assert "sandbox" not in python_job.TOOL_DEFINITION["description"].lower()
+
+
+async def test_a_job_given_too_much_says_the_limits_end_to_end() -> None:
+    from openexecutive.workflows import python_job
+
+    too_many = await python_job._gather_files({"text_files": {f"f{i}.txt": "x" for i in range(11)}})
+    assert isinstance(too_many, str)
+    assert "at most 10 files and 25 MB in all" in too_many
+
+    too_big = await python_job._gather_files({"text_files": {"big.txt": "x" * (25 * 2**20 + 1)}})
+    assert isinstance(too_big, str)
+    assert "at most 10 files and 25 MB in all" in too_big
+
+
+async def test_a_drive_file_left_off_for_the_caps_says_the_limits(monkeypatch) -> None:
+    from openexecutive.orchestrator import file_refs
+    from openexecutive.workflows import python_job
+
+    async def one_too_big(raw, **_kw):
+        return file_refs.Files(items=[], skipped=1)
+
+    monkeypatch.setattr(file_refs, "resolve", one_too_big)
+    too_big = await python_job._gather_files({"files": ["drive:x"]})
+    assert isinstance(too_big, str) and "at most 10 files and 25 MB in all" in too_big
+
+    async def sixteen(raw, **_kw):
+        items = [file_refs.FileItem(f"f{i}.txt", "text/plain", b"x", f"file:f{i}.txt") for i in range(10)]
+        return file_refs.Files(items=items, skipped=6)
+
+    monkeypatch.setattr(file_refs, "resolve", sixteen)
+    too_many = await python_job._gather_files({"files": [f"file:f{i}.txt" for i in range(16)]})
+    assert isinstance(too_many, str) and "at most 10 files and 25 MB in all" in too_many

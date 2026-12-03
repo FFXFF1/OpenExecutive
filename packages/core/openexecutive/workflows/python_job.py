@@ -77,6 +77,14 @@ _WORKER = Path(__file__).with_name("python_job_worker.mjs")
 MAX_CODE_CHARS = 20_000
 _MAX_INPUT_FILES = 10
 _MAX_INPUT_BYTES = 25 * 2**20
+# What a job given too many or too big files says: both limits, worded for
+# either one, since a job can be over one or both.
+_LIMITS = f"at most {_MAX_INPUT_FILES} files and {_MAX_INPUT_BYTES // 2**20} MB in all"
+_TOO_MUCH = (
+    f"too many or too large files for one job ({_LIMITS}). To the person: that is more than "
+    f"can be opened here at once ({_LIMITS}): a single file over {_MAX_INPUT_BYTES // 2**20} MB "
+    "is too big to open here; otherwise they can go a few at a time"
+)
 _MAX_OUTPUT_FILES = 20
 # Free space a streamed reply must leave on the company volume.
 _DISK_RESERVE_BYTES = 256 * 2**20
@@ -142,8 +150,10 @@ TOOL_DEFINITION: dict[str, Any] = {
         "files are under /in, named "
         "as given; write result files to /out and the person gets a download link "
         "for each. The value of the last expression and anything printed come back "
-        "to you. The sandbox has no network and no other files; only the libraries "
-        "listed are installed. Pass any file by its handle in files (the file "
+        "to you. A job has no internet and no other files; only the libraries "
+        "listed are installed. "
+        f"It takes at most {_MAX_INPUT_FILES} files and {_MAX_INPUT_BYTES // 2**20} MB of them in all. "
+        "Pass any file by its handle in files (the file "
         "itself, never retype its text): mail:<message_id>#<n> for an attachment of "
         "an email in their mailbox, drive:<file_id> for a Google Drive file, "
         "file:<name> for a file sent in this chat (now or earlier) or made by an "
@@ -844,7 +854,7 @@ async def _gather_files(
         except file_refs.RefError as exc:
             return _err(str(exc))
         if handled.skipped:
-            return _err("too many or too large input files")
+            return _err(_TOO_MUCH)
         from openexecutive.orchestrator.mail_file_save import _free_name
 
         for item in handled.items:
@@ -865,7 +875,7 @@ async def _gather_files(
             return _err(f"bad text file {str(name)[:80]!r}")
         files[str(name)] = text.encode()
     if len(files) > _MAX_INPUT_FILES or sum(map(len, files.values())) > _MAX_INPUT_BYTES:
-        return _err("too many or too large input files")
+        return _err(_TOO_MUCH)
     return files, attached
 
 

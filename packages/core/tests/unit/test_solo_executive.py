@@ -60,7 +60,8 @@ from ._agent_loop_fakes import FinalMsg, ScriptedProvider, TextBlock, ToolUseBlo
 # And again: Format asks for plain Markdown links, with no {target="_blank"} after them.
 # And again: When Something Is Out of Reach says what works instead of "I can't".
 # And again: a step waits "on a card for an OK" (the card's yes says its own verb, not Approve).
-TEAM_PERSONA_SHA256 = "defc4843a49d8307eb2a31d016f88fc4c0c2b0e375b4a00a5f6e2d908434f984"
+# And again: Format keeps to everyday words, never the system's (no sandbox, API, tool names).
+TEAM_PERSONA_SHA256 = "546749a703dc84837bd7976e871705ac74be6c80a4eaf7c89070b67c47d6973a"
 
 SOLO_HEADINGS = (
     "## You Work for One Person",

@@ -1,0 +1,18 @@
+id: plain_words_001
+domain: plain_words
+description: "A file too big to open is said in everyday words, with no word for how the Executive works inside."
+company_context:
+  stage: "Series A"
+  industry: "Real estate"
+  headcount: 25
+  arr: 4000000
+# The person asks about a huge archive; the answer says it is too big to open
+# here and what would work, never "sandbox", "script", "Python" or "API".
+query: "There's a 58 GB zip of my old emails in our Drive. Can you open it and find the ones from Jerry about the Holland property?"
+expected_topics:
+  - too_big_to_open_here
+  - what_would_work_instead
+quality_criteria:
+  no_technical_terms: true
+  no_tool_names: true
+  offers_a_way_forward: true
