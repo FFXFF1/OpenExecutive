@@ -372,6 +372,43 @@ def _loggable_tool(label: str) -> str:
     return label if _LOGGABLE_TOOL_RE.fullmatch(label) else "call_tool:<unlisted>"
 
 
+def _step_of(tu: dict[str, Any]) -> tuple[str, dict[str, Any] | None, bool]:
+    """The step a tool call is, as a card holds it: a connected app's call
+    (``call_tool``) is that app's tool and its arguments; any other call is
+    itself. The input is None when it can't be held as asked (arguments that
+    aren't an object)."""
+    name, tool_input = tu["name"], tu["input"]
+    if name == "call_tool" and isinstance(tool_input, dict):
+        named = tool_input.get("name")
+        arguments = tool_input.get("arguments")
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except (ValueError, RecursionError):
+                arguments = None
+        if isinstance(named, str) and named and isinstance(arguments, dict | None):
+            return named, dict(arguments or {}), True
+        return name, None, False
+    return name, tool_input if isinstance(tool_input, dict) else None, False
+
+
+def _plain_app_call(tu: dict[str, Any], tool: str, tool_input: dict[str, Any], *, booking_offered: bool) -> bool:
+    """Whether a connected app's call reaches its tool as asked, with none of
+    the wrappers around the gateway's ``call_tool`` (``teammate_mail.
+    guard_call_tool``, ``calendar_tools.typed_booking_only``,
+    ``setter_message.call_tool_for``) refusing, changing or keeping it: only
+    such a call may wait on a card before the round runs, since Approve
+    carries out the call as the card holds it."""
+    from openexecutive.orchestrator.calendar_tools import raw_booking_refusal
+    from openexecutive.orchestrator.teammate_mail import is_mail_call
+
+    if is_mail_call(tool, tool_input):
+        return False
+    if booking_offered and raw_booking_refusal(tu["input"]) is not None:
+        return False
+    return setter_message.setter_of(current_session.get()) is None
+
+
 def _log_value(tool_name: str, value: Any) -> str:
     """A tool's input or result for the process log, which is not private to
     anyone: withheld for the tools that read the speaker's own mailbox or
@@ -3366,7 +3403,28 @@ class Executive:
                 # kept for the runner's one send (setter_message).
                 and not setter_message.keeps(current_session.get(), tu["name"], tu["input"])
             ]
-            held_ids = {tu["id"] for tu, _ in held_uses}
+            # Then Your rules, Careful and In training for a step someone
+            # asked for (take_the_lead.asked_wait), asked here before the
+            # round runs, so the round's steps held for one reason go on one
+            # card, shown under this reply like any held step.
+            lead_held: list[tuple[dict[str, Any], take_the_lead.Hit, str, dict[str, Any], bool]] = []
+            if asked_checks:
+                noticed_ids = {tu["id"] for tu, _ in held_uses}
+                for tu in [*skill_tool_uses, *mcp_tool_uses]:
+                    if tu["id"] in noticed_ids:
+                        continue
+                    step_tool, step_input, step_mcp = _step_of(tu)
+                    if step_input is None or (not step_mcp and step_tool in MCP_TOOL_NAMES):
+                        continue
+                    if step_mcp and not _plain_app_call(tu, step_tool, step_input, booking_offered=booking_offered):
+                        # The gateway's own wrappers decide these first (a
+                        # mailbox call, a raw booking, a follow-up's message
+                        # to its setter): asked at the call, as before.
+                        continue
+                    hit = take_the_lead.asked_wait(step_tool, step_input, mcp=step_mcp)
+                    if hit is not None:
+                        lead_held.append((tu, hit, step_tool, step_input, step_mcp))
+            held_ids = {tu["id"] for tu, _ in held_uses} | {tu["id"] for tu, *_ in lead_held}
             if held_ids:
                 skill_tool_uses = [tu for tu in skill_tool_uses if tu["id"] not in held_ids]
                 mcp_tool_uses = [tu for tu in mcp_tool_uses if tu["id"] not in held_ids]
@@ -3488,18 +3546,11 @@ class Executive:
                 # the owner, or the model is told why it didn't run.
                 kind = "mcp" if tu["name"] in MCP_TOOL_NAMES else "skill"
                 label = tu["name"]
-                held_tool, held_input, held_mcp = tu["name"], tu["input"], False
                 if label == "call_tool" and isinstance(tu["input"], dict):
                     named = tu["input"].get("name")
                     label = named[:200] if isinstance(named, str) and named else label
-                    arguments = tu["input"].get("arguments")
-                    if isinstance(arguments, str):
-                        try:
-                            arguments = json.loads(arguments)
-                        except (ValueError, RecursionError):
-                            arguments = None
-                    if isinstance(named, str) and named and isinstance(arguments, dict | None):
-                        held_tool, held_input, held_mcp = named, dict(arguments or {}), True
+                held_tool, step_input, held_mcp = _step_of(tu)
+                held_input: Any = tu["input"] if step_input is None else step_input
                 if held_tool == python_job.TOOL_NAME and isinstance(held_input, dict):
                     # The chat it was asked in, where its result is posted
                     # once approved: this turn's, never the model's. Only a
@@ -3561,6 +3612,65 @@ class Executive:
                 # The card shows under this reply (the web chat) and goes to
                 # the chat app the turn came from (Executive.chat's cards).
                 held_chip = levels.waiting_chip(held_result, label=group[0][1], iteration=iteration)
+                if held_chip is not None:
+                    yield held_chip
+            # Steps Your rules, Careful or In training held: one card for each
+            # tool and reason, its steps in the order asked.
+            lead_cards: dict[tuple[Any, ...], list[tuple[dict[str, Any], dict[str, Any]]]] = {}
+            lead_hits: dict[tuple[Any, ...], take_the_lead.Hit] = {}
+            for tu, hit, step_tool, step_input, step_mcp in lead_held:
+                # Joined only where one tap is right for each: steps whose
+                # card would be the same person's, and never texts from
+                # someone's phone, whose card names one conversation. In
+                # training: steps of one kind only (``run_workflow`` is a kind
+                # per workflow), so its "on its own next time" covers each.
+                grant = (
+                    take_the_lead.allowance(step_tool, step_input, mcp=step_mcp)
+                    if hit.kind == take_the_lead.TRAINING else None
+                )
+                key = (
+                    step_tool, step_mcp, hit.kind, hit.rule_id, hit.reason,
+                    take_the_lead.card_of(step_tool, step_input, hit, source="chat"),
+                    tu["id"] if not step_mcp and step_tool in take_the_lead.OWN_DEVICE_TOOLS else "",
+                    grant[0] if grant else "",
+                )
+                lead_cards.setdefault(key, []).append((tu, step_input))
+                lead_hits[key] = hit
+            for key, lead_group in lead_cards.items():
+                step_tool, step_mcp = key[0], key[1]
+                hit = lead_hits[key]
+                audit_log(
+                    "tool_invocation",
+                    f"{'mcp' if step_mcp else 'skill'}:{_loggable_tool(step_tool)} waiting for approval: {hit.kind}",
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    actor="executive",
+                    details={
+                        "tool": step_tool, "iteration": iteration, "ok": False,
+                        "held": hit.kind, "card": True, "steps": len(lead_group),
+                    },
+                    private=private_turn,
+                )
+                try:
+                    decision_id = await asyncio.to_thread(
+                        take_the_lead.hold, step_tool, lead_group[0][1], hit,
+                        source="chat", mcp=step_mcp, more=[step for _, step in lead_group[1:]],
+                    )
+                    lead_result = levels.waiting_result(
+                        decision_id, hit.reason,
+                        together=(
+                            f" It is one card for all {len(lead_group)} of these {step_tool} calls: one tap does them all."
+                            if len(lead_group) > 1 else ""
+                        ),
+                    )
+                except Exception:
+                    logger.exception("take_the_lead: couldn't hold %s", step_tool)
+                    lead_result = json.dumps({
+                        "error": f"{step_tool} was not done and couldn't be put on a card for their OK. Do not retry.",
+                    })
+                for tu, _ in lead_group:
+                    results_by_id[tu["id"]] = lead_result
+                held_chip = levels.waiting_chip(lead_result, label=step_tool, iteration=iteration)
                 if held_chip is not None:
                     yield held_chip
             for tu in withheld_uses:

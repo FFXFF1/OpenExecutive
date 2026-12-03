@@ -250,7 +250,7 @@ export function ChatActionCards({
 }: {
   ids: number[];
   // A held step's Approve, sent through the chat so it carries on.
-  onApprove?: (id: number, input?: Record<string, string>) => Promise<void> | void;
+  onApprove?: (id: number, input?: Record<string, string>, allow?: boolean) => Promise<void> | void;
   approveDisabled?: boolean;
   // The turn that held these is still running (ChatHeldActionCard).
   lockApprove?: boolean;

@@ -50,6 +50,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from openexecutive.memory.decision_ledger import HELD_STEP_CLASSES
+
 logger = logging.getLogger(__name__)
 
 # A button's data (Telegram callback_data, a Slack button value, a Discord
@@ -100,7 +102,7 @@ _DONE_TEXT = {"delegation_reply": "Sent.", "delegation_invite": "Accepted."}
 # what it never showed. This fits every chat app's message (Discord's 2000
 # is the smallest).
 CARD_MAX = 1800
-_WHOLE_CLASSES = frozenset({"delegation_reply", "take_the_lead_action", "department_action"})
+_WHOLE_CLASSES = frozenset({"delegation_reply", *HELD_STEP_CLASSES})
 
 
 def telegram_proves_taps() -> bool:
@@ -308,7 +310,7 @@ def card_text(decision_id: int, instance: Any = None) -> str | None:
             lines.append(f"From {sender}")
         if payload.get("clashes"):
             lines.append("It clashes with something on your calendar.")
-    elif instance.decision_class in ("take_the_lead_action", "department_action"):
+    elif instance.decision_class in HELD_STEP_CLASSES:
         # Everything the call says, as the web card shows it before Approve
         # (``card_details.served``: the file by name, rows as lines), with
         # what was said on it put in: what a tap here carries out.
@@ -395,7 +397,7 @@ def card_options(decision_id: int, shown: str) -> tuple[tuple[str, str], ...]:
     instance = get_decision_instance(decision_id)
     kind = instance.decision_class if instance is not None else ""
     label = _APPROVE_LABEL.get(kind, card_details.YES)
-    if instance is not None and kind in ("take_the_lead_action", "department_action"):
+    if instance is not None and kind in HELD_STEP_CLASSES:
         # The step's own verb, as on the app's card ("Send", "Call").
         try:
             payload = json.loads(instance.proposed_payload_json or "{}")
@@ -591,7 +593,7 @@ def _look(tapped: Choice, person: Any) -> tuple[Tapped | None, bool, bool | None
 
 # Under a card that takes words, where a chat app shows it: how to say them.
 TELL_ME = "Or tell me what to change: reply to this card."
-_TALKS = frozenset({"delegation_reply", "take_the_lead_action", "department_action"})
+_TALKS = frozenset({"delegation_reply", *HELD_STEP_CLASSES})
 
 
 def takes_words(decision_id: int) -> bool:

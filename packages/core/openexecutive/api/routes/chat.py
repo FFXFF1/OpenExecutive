@@ -221,6 +221,7 @@ async def _approve_card_in_turn(
     stop_event: asyncio.Event | None,
     deadline: float,
     keepalive_s: float,
+    allow: bool = False,
 ) -> AsyncIterator[str | _ApprovedNote]:
     """Approve a card from inside a chat turn's stream.
 
@@ -241,7 +242,7 @@ async def _approve_card_in_turn(
         return
     activity = {"type": "activity", "label": APPROVING_LABEL, "tool": "approve_card"}
     yield f"data: {json.dumps(activity)}\n\n"
-    approving = asyncio.ensure_future(approve_in_chat(card_id, request, card_input))
+    approving = asyncio.ensure_future(approve_in_chat(card_id, request, card_input, allow=allow))
     stop_waiter = asyncio.ensure_future(stop_event.wait()) if stop_event is not None else None
     try:
         while not approving.done():
@@ -1259,6 +1260,7 @@ async def _run_chat_turn(
     background: bool = False,
     approve_card: int | None = None,
     approve_input: dict[str, Any] | None = None,
+    approve_allow: bool = False,
     title: str | None = None,
     notes_text: str | None = None,
     notes_context: str = "",
@@ -1274,7 +1276,8 @@ async def _run_chat_turn(
     `Executive.stream_chat`). `turn_files` are the uploads as sent, which a
     Python job may take by name for this turn (workflows/turn_files.py).
     `approve_card` is a card under a reply in this chat that the person
-    tapped Approve on (`approve_input`: its changed fields): it is approved
+    tapped Approve on (`approve_input`: its changed fields; `approve_allow`:
+    on its own next time, an In training card's tick): it is approved
     as its own button does (`decisions.approve_in_chat`), and this turn reads
     what happened, so the Executive carries on with the ask. `title` is
     what a new chat is called until its first answer names it, in place of
@@ -1880,7 +1883,7 @@ async def _run_chat_turn(
                 if approving_evt is not None:
                     yield f"data: {json.dumps({**approving_evt, 'session_id': session.session_id})}\n\n"
                 async for evt in _approve_card_in_turn(
-                    approve_card, approve_input, request, session,
+                    approve_card, approve_input, request, session, allow=approve_allow,
                     stop_event=stop_event,
                     deadline=exec_t0 + timeout_s,
                     keepalive_s=settings.chat_stream_keepalive_s,
@@ -2482,6 +2485,7 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
         memory_text=body.memory_text,
         approve_card=body.approve_card,
         approve_input=body.approve_input,
+        approve_allow=body.approve_allow,
         notes_text=_app_seeded(body.memory_text),
         focus_area_id=body.focus_area_id,
     )

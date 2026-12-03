@@ -81,6 +81,9 @@ class ChatRequest(BaseModel):
     # changed fields, as its Edit sends them.
     approve_card: int | None = Field(None, ge=1)
     approve_input: dict[str, Any] | None = None
+    # With `approve_card`: also do this kind of step on its own from now on
+    # (an In training card's "on its own next time"), as Today's tick does.
+    approve_allow: bool = False
     # A new chat started inside one of the caller's focus areas (New chat
     # on the area's page): it is filed there, so it reads the area's notes
     # from its first turn. Ignored on a chat that already has a message, and

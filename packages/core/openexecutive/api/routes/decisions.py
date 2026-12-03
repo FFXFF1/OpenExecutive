@@ -33,6 +33,7 @@ from pydantic import BaseModel
 from openexecutive.api import caller as api_caller
 from openexecutive.memory.decision_ledger import (
     DECISION_ALERT_SOURCE,
+    HELD_STEP_CLASSES,
     STATUS_APPROVED_UNCHANGED,
     STATUS_APPROVED_WITH_EDIT,
     STATUS_FAILED,
@@ -112,7 +113,7 @@ def _parse_payload(instance: DecisionInstance) -> dict[str, Any]:
         return {}
 
 
-_HELD_CLASSES = frozenset({"department_action", "take_the_lead_action"})
+_HELD_CLASSES = HELD_STEP_CLASSES
 
 
 def _reader(request: Request) -> int | None:
@@ -507,7 +508,15 @@ def get_decision(instance_id: int, request: Request) -> DecisionInstance:
     top = card_details.top(
         proposed, approver_id=instance.approver_person_id, viewer_id=_resolve_caller_person_id(request),
     )
-    shown = {**proposed, "may_change": may, "top": top}
+    # ``may_allow``: whether this reader's "on its own next time" would be
+    # taken (Approve's ``allow``), so a page offers it only to them.
+    try:
+        may_allow = _approver_is_principal(request) and _provably_principal(request)
+    except Exception:
+        may_allow = False
+    # ``held_step``: the card for one held step, whichever check held it
+    # (``HELD_STEP_CLASSES``). The chat shows it by this, not by its kind.
+    shown = {**proposed, "may_change": may, "may_allow": may_allow, "top": top, "held_step": True}
     return served.model_copy(update={"proposed_payload_json": json.dumps(shown, ensure_ascii=False)})
 
 
@@ -1261,7 +1270,7 @@ def _chat_note(text: str, *, done: bool) -> ChatApprovalNote:
 
 
 async def approve_in_chat(
-    instance_id: int, request: Request, input_edits: dict[str, Any] | None = None
+    instance_id: int, request: Request, input_edits: dict[str, Any] | None = None, *, allow: bool = False,
 ) -> ChatApprovalNote:
     """Approve tapped on a card shown under a reply in the person's own chat
     (web or phone), then what that chat's next turn reads, so the Executive
@@ -1269,12 +1278,17 @@ async def approve_in_chat(
 
     The tap is the card's own Approve (``approve_decision``, with every check
     it makes on Today); ``input_edits`` are the card's changed fields, as its
-    Edit sends them. Never raises: a refusal or a failure is said in the
-    note, and the turn tells them."""
+    Edit sends them; ``allow`` is an In training card's "on its own next
+    time", as Today's tick sends it. Never raises: a refusal or a failure
+    is said in the note, and the turn tells them."""
     from openexecutive.orchestrator.content_trust import wrap_untrusted
 
     try:
-        body = ApproveBody(edits={"input": input_edits} if input_edits else None)
+        edits: dict[str, Any] = {
+            **({"input": input_edits} if input_edits else {}),
+            **({"allow": True} if allow else {}),
+        }
+        body = ApproveBody(edits=edits or None)
         instance = await approve_decision(instance_id, body, request)
     except HTTPException as exc:
         detail = exc.detail

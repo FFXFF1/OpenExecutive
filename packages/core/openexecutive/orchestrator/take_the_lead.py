@@ -190,6 +190,8 @@ ACTING_TOOLS: frozenset[str] = frozenset({
 # from their own phone. Approved on their own card, the tap is their OK for
 # that call (``carry_out``), as for an extension's ``card`` tool.
 _OWN_DEVICE_TOOLS = frozenset({"send_text"})
+# Public, for the Executive: steps it never joins on one card.
+OWN_DEVICE_TOOLS = _OWN_DEVICE_TOOLS
 
 
 def on_own_device(tool: str) -> bool:
@@ -3099,11 +3101,22 @@ def card_details(tool: str, tool_input: dict[str, Any], *, mcp: bool = False) ->
 
 def hold(
     tool: str, tool_input: dict[str, Any], hit: Hit, *, source: str, mcp: bool, db_path: Path | None = None,
+    more: list[dict[str, Any]] | None = None,
 ) -> int:
-    """Make a held action a decision for its approver, with a card on Today."""
+    """Make a held action a decision for its approver, with a card on Today
+    and, held on its approver's own turn, in that chat (``_shown_in``).
+    ``more``: further calls of the same tool held with it for the same
+    reason (six renames in one round): one card lists them all, and one tap
+    carries out each in order (``carry_out``)."""
     from openexecutive.alerts.models import PRIVATE_ALERT_TAG
+    from openexecutive.orchestrator import card_details as card_lines
 
     tool_input = as_held(tool, tool_input)
+    more = [as_held(tool, step) for step in more] if more else []
+    if more and tool in _OWN_DEVICE_TOOLS:
+        # A text from someone's phone names who it reaches from its own
+        # conversation (``own_device_for``): each has its own card.
+        raise ValueError(f"{tool} steps are held one to a card")
     from openexecutive.alerts.store import insert_alert
     from openexecutive.memory.decision_ledger import (
         DECISION_ALERT_SOURCE,
@@ -3121,7 +3134,8 @@ def hold(
     device = own_device_for(tool, tool_input)
     base = "take_the_lead:" + hashlib.sha256(
         json.dumps(
-            [tool, tool_input, mcp, *([device.get("acting_for")] if device else [])], sort_keys=True, default=str,
+            [tool, tool_input, mcp, *([device.get("acting_for")] if device else []), *([more] if more else [])],
+            sort_keys=True, default=str,
         ).encode()
     ).hexdigest()[:32]
     idem: str | None = None
@@ -3133,10 +3147,16 @@ def hold(
         if not _idem_used(key, db_path=db_path):
             idem = key
             break
+    steps = [tool_input, *more]
     summary = summarize(tool, tool_input, mcp=mcp)
     training = hit.kind == TRAINING
     grant = allowance(tool, tool_input, mcp=mcp) if training else None
     approver = card_of(tool, tool_input, hit, source=source)
+    if more and any(card_of(tool, step, hit, source=source) != approver for step in more):
+        # One tap carries out every step on the card: steps that would go
+        # to different people's lists go on the owner's, never on whoever
+        # the first step's would be.
+        approver = _principal_id()
     # A teammate's own ask: the card says they asked (web and phone show
     # "<name> asked"), not that the Executive wants to.
     asker = _teammate_asking() if source == "chat" else None
@@ -3147,6 +3167,18 @@ def hold(
     # on the team's Today only the plain line shows; the approver reads the
     # rest through the decision, which only they and the principal can open.
     shown = summary if private else summarize(tool, tool_input, mcp=mcp, quote=False)
+    headline = title(tool, tool_input, mcp=mcp, private=private)
+    listed = ""
+    if more:
+        summary = f"{summary} and {len(more)} more like it"
+        listed = "\n".join(
+            f"- {line}" for line in (
+                summarize(tool, step, mcp=mcp) if private else summarize(tool, step, mcp=mcp, quote=False)
+                for step in steps
+            )
+        )
+        shown = f"{shown} and {len(more)} more like it"
+        headline = f"{headline} and {len(more)} more like it"
     payload = {
         # A step a gate held: the tap that approves it is the OK for this
         # one call (``carry_out``), as on any held card.
@@ -3155,18 +3187,21 @@ def hold(
         "reason": hit.reason, "summary": summary, "source": source,
         # The card's title says who and what in a few words; the full
         # message or details show under it, and where it would go.
-        "headline": title(tool, tool_input, mcp=mcp, private=private),
+        "headline": headline,
         "where": where(tool, tool_input),
         # A step that runs on the person's own device (a text from their
         # phone): whose it is, and who it reaches in words, since its input
         # names them by an id only the system reads (``card_details.served``).
         **own_device_for(tool, tool_input, card_of=approver),
-        "details": card_details(tool, tool_input, mcp=mcp),
-        "fields": editable_fields(tool, tool_input, mcp=mcp),
+        # Every call on a card for several, numbered; one card for several
+        # can't be edited field by field.
+        "details": card_lines.plain_steps(tool, steps) if more else card_details(tool, tool_input, mcp=mcp),
+        "fields": [] if more else editable_fields(tool, tool_input, mcp=mcp),
+        **({"steps": steps} if more else {}),
         **({"allow": {"key": grant[0], "label": grant[1]}} if grant is not None else {}),
         # Goes rules that would let this exact step go next time
         # (``rule_offers``), for the card's "Next time" box.
-        **({"offers": offers} if (offers := rule_offers(tool, tool_input, hit.kind, mcp=mcp)) else {}),
+        **({"offers": offers} if not more and (offers := rule_offers(tool, tool_input, hit.kind, mcp=mcp)) else {}),
         **({"requested_by_person_id": asker.id, "requested_by": asker.full_name} if asker is not None else {}),
         # Whose documents the step reads when it runs (``carry_out``): the
         # same person's as on the turn that held it, so an email approved
@@ -3200,7 +3235,7 @@ def hold(
     try:
         # One card per topic (alerts.one_card): what this turn already
         # raised joins it, and it replaces an older reply on the same thread.
-        thread, step = one_card.held_topic(tool, [tool_input], mcp=mcp)
+        thread, step = one_card.held_topic(tool, steps, mcp=mcp)
         with one_card.about(thread=thread, step=step):
             insert_alert(
                 source=DECISION_ALERT_SOURCE,
@@ -3213,12 +3248,12 @@ def hold(
                     f"{asker.full_name} asked: {payload['headline']}" if asker is not None and not own
                     else payload["headline"] or shown
                 )[:160],
-                body=f"{shown}\n\nIt waited because {hit.reason}."
+                body=f"{listed or shown}\n\nIt waited because {hit.reason}."
                 + (f" Tick Do this on its own next time to let it do this from now on: {grant[1]}." if grant is not None else ""),
                 suggested_action=shown,
                 # The button names the step ("Email Leo Park"); a long one
                 # keeps Approve.
-                action_label=payload["headline"],
+                action_label="" if more else payload["headline"],
                 topic_tags=[
                     decision_instance_tag(decision_id),
                     f"decision_class:{DECISION_CLASS}",
@@ -3236,7 +3271,8 @@ def hold(
     from openexecutive.orchestrator.session import note_step_held
 
     note_step_held()
-    record(scope=SCOPE_EXECUTIVE, source=source, tool=tool, summary=summarize(tool, tool_input, mcp=mcp, quote=False),
+    record(scope=SCOPE_EXECUTIVE, source=source, tool=tool,
+           summary=summarize(tool, tool_input, mcp=mcp, quote=False) + (f" and {len(more)} more like it" if more else ""),
            status="waiting",
            why=f"It waited because {hit.reason}.", decision_id=decision_id, db_path=db_path,
            mail=mail_sent(tool, tool_input) if mcp else None, to_person_id=_message_target(tool, tool_input))
@@ -3770,6 +3806,24 @@ def _went_on_its_own(name: str, tool_input: dict[str, Any], result: Any, *, mcp:
         _tie_later(name, text, log_id)
     except Exception:
         logger.warning("take_the_lead: couldn't log a step that went on its own", exc_info=True)
+
+
+def asked_wait(name: str, tool_input: dict[str, Any], *, mcp: bool) -> Hit | None:
+    """Why a step someone asked for waits on a card (a Waits rule, Careful,
+    In training), or None when it runs: the one answer for a turn someone
+    is in. The Executive asks it before a round runs, so the round's steps
+    held for one reason go on one card shown in the chat
+    (``Executive._stream_agent_loop``); a step that reaches its tool another
+    way (a script's calls) asks it through ``_asked``."""
+    if mcp and (not str(name or "").strip() or not mcp_tool_acts(name)):
+        return None
+    if not mcp and (name not in ACTING_TOOLS or missing_args(name, tool_input)):
+        # A call missing who or what goes to its tool's own check, which
+        # sends it back to be fixed.
+        return None
+    if (not mcp and _only_to_principal(name, tool_input)) or (mcp and _mail_only_to_principal(name, tool_input)):
+        return None
+    return _asked_hit(name, tool_input, mcp=mcp)
 
 
 async def _asked(name: str, inner: _Handler, tool_input: dict[str, Any], *, mcp: bool) -> Any:

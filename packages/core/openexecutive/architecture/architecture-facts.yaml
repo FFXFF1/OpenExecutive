@@ -1049,6 +1049,20 @@ routing:
     message also says so (said_next_time: a yes plus "and next time", "from now on" or "going
     forward", and nothing that keeps it asking, such as "ask me", "this once" or "first").
     WHY: a typed "yes, and next time too" did only the once.
+  held_steps_in_chat: |
+    Every card for one held step is one list, decision_ledger.HELD_STEP_CLASSES: department_action
+    (levels.hold -> department_gate.hold) and take_the_lead_action (Your rules, Careful, In training
+    on a step someone asked for). GET /decisions/{id} marks them held_step and the web chat's
+    ChatHeldActionCard shows a card by that, never by its kind. On a turn someone is in, the
+    Executive asks take_the_lead.asked_wait before a round runs, next to the levels check, and
+    puts the round's calls of one tool held for one reason on one card (take_the_lead.hold with
+    more; carry_out runs each in order); _asked still checks a call that reaches its tool another
+    way (a script's), and so does a connected app's call the gateway's own wrappers decide first
+    (a mailbox call, a raw booking with people, a follow-up's message to its setter:
+    executive._plain_app_call), since Approve carries out the call past them. The chat's approve carries In training's "and on its own next time"
+    (POST /chat approve_allow -> approve_in_chat -> edits.allow). WHY: the chat drew only
+    department_action, so six renames held In training made six Today cards and nothing under
+    the reply, while the model was told the card was in the chat.
   app_control_checks: |
     Chat changes the three checks through do_in_app, with the routes the Delegate buttons call:
     set_approvals_level (PUT /executive/outside-content), add_waits_rule / add_goes_rule /

@@ -725,7 +725,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     text?: string,
     memoryText?: string,
     queuedFollowup = false,
-    approveCard?: { id: number; input?: Record<string, string> },
+    approveCard?: { id: number; input?: Record<string, string>; allow?: boolean },
   ) {
     // Carrying on in the chat ends the find, so the reply scrolls into view.
     closeFind();
@@ -1677,7 +1677,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                   // Sent on its own (`queuedFollowup`): no files from the composer,
                   // which would take the upload route that approves nothing.
                   onApproveCard={
-                    member ? undefined : (id, input) => handleSend(APPROVED_MESSAGE, undefined, true, { id, input })
+                    member ? undefined : (id, input, allow) => handleSend(APPROVED_MESSAGE, undefined, true, { id, input, allow })
                   }
                   approveDisabled={isLoading}
                   onRetry={canRedo && i === turn.replyIndex ? () => void handleRetry() : undefined}

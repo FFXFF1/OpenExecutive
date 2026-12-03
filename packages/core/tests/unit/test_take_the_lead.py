@@ -3185,3 +3185,119 @@ def test_a_teammates_tap_on_their_own_card_runs_it_as_approved(owner: Any, monke
                               own_card=True, own_ask=True))
     assert seen[0] == (True, True)
     assert seen[1][0] is False and seen[2][0] is False and seen[3][0] is False
+
+
+def test_every_held_steps_card_says_so_for_the_chat(client: TestClient, owner: Any) -> None:
+    """The chat shows a held step's card by the server's ``held_step``,
+    whichever check held it: In training's card as much as Approvals'."""
+    from openexecutive.memory.decision_ledger import HELD_STEP_CLASSES
+    from openexecutive.orchestrator import department_gate
+
+    assert {ttl.DECISION_CLASS, department_gate.DECISION_CLASS} == HELD_STEP_CLASSES
+    decision_id, _ = _training_card(owner)
+    shown = json.loads(client.get(f"/decisions/{decision_id}").json()["proposed_payload_json"])
+    assert shown["held_step"] is True and shown["allow"]["label"]
+    # "On its own next time" is offered only where the server would take it.
+    assert shown["may_allow"] is True
+
+
+def test_on_its_own_next_time_is_offered_only_to_whom_it_is_taken_from(
+    client: TestClient, owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openexecutive.api.routes import decisions
+
+    decision_id, _ = _training_card(owner)
+    monkeypatch.setattr(decisions, "_approver_is_principal", lambda request: False)
+    shown = json.loads(client.get(f"/decisions/{decision_id}").json()["proposed_payload_json"])
+    assert shown["may_allow"] is False
+
+
+def test_one_card_holds_several_calls_of_one_tool(
+    client: TestClient, owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Six renames held in one round are one card: it lists them all, and
+    one tap carries out each."""
+    from openexecutive.orchestrator import card_details
+
+    done: list[dict[str, Any]] = []
+    _carry_out_into(done, monkeypatch)
+    _training()
+    rename = "google_workspace__update_drive_file"
+    steps = [{"file_id": f"f{n}", "name": f"Notice {n}.pdf"} for n in range(3)]
+    decision_id = ttl.hold(rename, steps[0], ttl.Hit(ttl.TRAINING, "it's in training"),
+                           source="chat", mcp=True, more=steps[1:])
+    card = ledger.get_decision_instance(decision_id)
+    assert card is not None and card.decision_class == ttl.DECISION_CLASS
+    payload = json.loads(card.proposed_payload_json)
+    assert card_details.held_steps(payload) == steps and payload["fields"] == []
+    assert payload["summary"].endswith("and 2 more like it") and payload["allow"]["label"]
+    # The same calls held again are that card, not a new one.
+    assert ttl.hold(rename, steps[0], ttl.Hit(ttl.TRAINING, "it's in training"),
+                    source="chat", mcp=True, more=steps[1:]) == decision_id
+    response = client.post(f"/decisions/{decision_id}/approve", json={})
+    assert response.status_code == 200, response.text
+    assert [card_details.held_steps(p) for p in done] == [steps]
+
+
+def test_yes_in_the_chat_can_also_allow_it_next_time(
+    client: TestClient, owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An In training card under a reply has Today's "on its own next time":
+    the chat's yes carries it (``approve_in_chat``)."""
+    from starlette.requests import Request
+
+    done: list[dict[str, Any]] = []
+    _carry_out_into(done, monkeypatch)
+    decision_id, _ = _training_card(owner)
+    seen: list[Any] = []
+    real = decisions_route.approve_decision
+
+    async def approve(instance_id: int, body: Any, request: Any) -> Any:
+        seen.append(body.edits)
+        return await real(instance_id, body, request)
+
+    monkeypatch.setattr(decisions_route, "approve_decision", approve)
+    monkeypatch.setattr(decisions_route, "_approver_is_principal", lambda request: True)
+    monkeypatch.setattr(decisions_route, "_provably_principal", lambda request: True)
+    monkeypatch.setattr(decisions_route, "_resolver", lambda instance, request: owner.id)
+    request = Request({"type": "http", "headers": [], "method": "POST", "path": "/chat"})
+    note = asyncio.run(decisions_route.approve_in_chat(decision_id, request, allow=True))
+    assert note.done is True, note
+    assert seen == [{"allow": True}] and len(done) == 1
+    assert [a.label for a in ttl.list_allowed()] == ["Send messages and emails"]
+
+
+def test_asked_wait_is_the_check_a_turn_asks_before_a_round_runs(
+    owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``asked_wait``: In training holds an acting step; a read, a step that
+    acts on nothing, and mail only to the owner run."""
+    send = "google_workspace__send_gmail_message"
+    monkeypatch.setattr(ttl, "_careful_turn", lambda: None)
+    _training()
+    hit = ttl.asked_wait(send, {"to": "x@far.example", "body": "Hi"}, mcp=True)
+    assert hit is not None and hit.kind == ttl.TRAINING
+    assert ttl.asked_wait(send, {"to": OWNER, "body": "Hi"}, mcp=True) is None
+    assert ttl.asked_wait("google_workspace__search_gmail_messages", {"q": "x"}, mcp=True) is None
+    assert ttl.asked_wait("lookup_person", {"name": "Dana"}, mcp=False) is None
+    assert ttl.asked_wait("", {}, mcp=True) is None
+
+
+def test_a_card_for_several_steps_is_the_owners_unless_each_would_be_the_same_persons(
+    owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One tap carries out every step on a card: steps whose cards would be
+    different people's go on the owner's, never on the first step's
+    approver's. A text from someone's phone is never joined."""
+    sam = _teammate()
+    monkeypatch.setattr(ttl, "card_of", lambda tool, step, hit, *, source: sam if step["text"] == "team" else owner.id)
+    hit = ttl.Hit("rule", "a rule of yours says to wait")
+    same = ttl.hold("message_person", {"person_id": 1, "text": "team"}, hit, source="chat", mcp=False,
+                    more=[{"person_id": 2, "text": "team"}])
+    assert ledger.get_decision_instance(same).approver_person_id == sam  # type: ignore[union-attr]
+    mixed = ttl.hold("message_person", {"person_id": 1, "text": "team"}, hit, source="chat", mcp=False,
+                     more=[{"person_id": 3, "text": "outside"}])
+    assert ledger.get_decision_instance(mixed).approver_person_id == owner.id  # type: ignore[union-attr]
+    with pytest.raises(ValueError):
+        ttl.hold("send_text", {"conversation_id": "a", "text": "Hi"}, hit, source="chat", mcp=False,
+                 more=[{"conversation_id": "b", "text": "Hi"}])

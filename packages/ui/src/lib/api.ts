@@ -331,8 +331,9 @@ export interface StreamChatOptions {
   memoryText?: string;
   // A card under a reply in this chat that was tapped Approve: the server
   // approves it as its own button does, and this turn carries on from there
-  // (`input`: the card's changed fields). JSON route only.
-  approveCard?: { id: number; input?: Record<string, string> };
+  // (`input`: the card's changed fields; `allow`: an In training card's
+  // "on its own next time"). JSON route only.
+  approveCard?: { id: number; input?: Record<string, string>; allow?: boolean };
   // A new chat started inside one of the caller's focus areas: the server
   // files it there, so its first turn already reads the area.
   focusAreaId?: number;
@@ -377,6 +378,7 @@ export async function* streamChat(
         memory_text: opts?.memoryText ?? undefined,
         approve_card: opts?.approveCard?.id ?? undefined,
         approve_input: opts?.approveCard?.input ?? undefined,
+        approve_allow: opts?.approveCard?.allow ? true : undefined,
         focus_area_id: opts?.focusAreaId ?? undefined,
       }),
       signal: opts?.signal,

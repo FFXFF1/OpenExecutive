@@ -30,6 +30,12 @@ import { parseOffers, useNextTimeRule } from "@/components/briefing/NextTimeRule
 export const APPROVED_MESSAGE = "Approved";
 
 interface HeldPayload {
+  // The server's word that this is the card for one held step, whichever
+  // check held it (Approvals, Your rules, Careful, In training):
+  // decisions.get_decision's ``held_step``. Never told from its kind here.
+  heldStep: boolean;
+  // In training: what "on its own next time" lets it do from now on.
+  allowLabel: string | null;
   summary: string;
   reason: string;
   details: CardDetail[];
@@ -44,6 +50,11 @@ function readPayload(instance: DecisionInstance): HeldPayload | null {
     if (typeof raw.summary !== "string") return null;
     const details = Array.isArray(raw.details) ? raw.details : [];
     return {
+      heldStep: raw.held_step === true,
+      // Only for a reader whose "on its own next time" the server takes
+      // (decisions.get_decision's ``may_allow``).
+      allowLabel:
+        raw.may_allow === true && typeof raw.allow?.label === "string" && raw.allow.label ? raw.allow.label : null,
       summary: raw.summary,
       reason: typeof raw.reason === "string" ? raw.reason : "",
       details: cardDetails(details),
@@ -66,7 +77,7 @@ export default function ChatHeldActionCard({
 }: {
   id: number;
   // Resolves once the chat's turn has ended (or nothing was sent).
-  onApprove?: (id: number, input?: Record<string, string>) => Promise<void> | void;
+  onApprove?: (id: number, input?: Record<string, string>, allow?: boolean) => Promise<void> | void;
   approveDisabled?: boolean;
   // The turn that held this step is still running: no Approve yet, with or
   // without a chat handler (``approveDisabled`` only stops one through the chat).
@@ -90,14 +101,14 @@ export default function ChatHeldActionCard({
     return () => controller.abort();
   }, [id]);
 
-  if (!instance || instance.decision_class !== "department_action") return null;
+  if (!instance) return null;
   const payload = readPayload(instance);
-  if (!payload) return null;
+  if (!payload || !payload.heldStep) return null;
   const done = DONE.has(instance.status) || handed;
   // Approve through the chat: "Approved" while its turn runs, then the
   // card as the server has it now (done, or still waiting when it was
   // refused or nothing was sent), so it never stays "Approved" on a guess.
-  const viaChat = async (input?: Record<string, string>) => {
+  const viaChat = async (input?: Record<string, string>, allow = false) => {
     if (!onApprove || approveDisabled || lockApprove) return;
     setHanded(true);
     setEditing(false);
@@ -106,7 +117,7 @@ export default function ChatHeldActionCard({
       await nextTime.withRule(
         async () => {
           try {
-            await onApprove(instance.id, input);
+            await onApprove(instance.id, input, allow);
           } finally {
             try {
               now = await getDecision(instance.id);
@@ -195,6 +206,22 @@ export default function ChatHeldActionCard({
           >
             {busy ?? payload.yes}
           </Button>
+          {payload.allowLabel && (
+            <Button
+              variant="secondary"
+              title={`From now on: ${payload.allowLabel}.`}
+              onClick={() => {
+                if (onApprove) {
+                  void viaChat(undefined, true);
+                  return;
+                }
+                void act("Doing it…", () => approveLeadCard(instance.id, { allow: true }));
+              }}
+              disabled={busy !== null || lockApprove || (onApprove !== undefined && approveDisabled)}
+            >
+              {`${payload.yes}, and on its own next time`}
+            </Button>
+          )}
           {payload.fields.length > 0 && (
             <Button variant="secondary" onClick={() => setEditing(true)} disabled={busy !== null || lockApprove}>
               Edit

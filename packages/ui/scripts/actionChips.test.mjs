@@ -97,11 +97,12 @@ test("a card shown while the turn still runs can't be approved until it ends", a
   const src = (name) => readFile(new URL(`../src/components/${name}`, import.meta.url), "utf8");
   // lockApprove turns Approve off with or without a chat handler (the live
   // slot and a streaming reply pass none); approveDisabled alone still only
-  // stops an Approve that goes through the chat.
+  // stops an Approve that goes through the chat. Every yes on the card:
+  // Edit's, the button's, and In training's "and on its own next time".
   const card = await src("ChatHeldActionCard.tsx");
   assert.equal(
     card.split("busy !== null || lockApprove || (onApprove !== undefined && approveDisabled)").length - 1,
-    2,
+    3,
   );
   // Every kind of card under a running turn is locked alike, and a card
   // held after the first is loaded when its id arrives.
@@ -135,4 +136,15 @@ test("an id that came after the last load isn't taken for another kind of card",
   assert.deepEqual(otherCardIds([7, 9, 3], [7], "7,9,3"), [9, 3]);
   assert.deepEqual(otherCardIds([12], [], "1,2"), []);
   assert.deepEqual(otherCardIds([], [], ""), []);
+});
+
+test("the chat shows every held step's card by the server's word, never by its kind", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const card = await readFile(new URL("../src/components/ChatHeldActionCard.tsx", import.meta.url), "utf8");
+  // decisions.get_decision says held_step for each check's card (Approvals,
+  // Your rules, Careful, In training): the chat must not pick by kind.
+  assert.match(card, /raw\.held_step === true/);
+  assert.doesNotMatch(card, /decision_class/);
+  // In training's "on its own next time" goes through the chat's approve too.
+  assert.match(card, /viaChat\(undefined, true\)/);
 });

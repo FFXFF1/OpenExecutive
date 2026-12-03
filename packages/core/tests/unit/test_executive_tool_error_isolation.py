@@ -290,10 +290,14 @@ class _HangingGateway(_ExplodingGateway):
 
 
 def test_a_turn_cut_off_mid_mcp_call_records_the_call_as_cancelled(
-    _no_audit_writes: list[dict[str, Any]],
+    _no_audit_writes: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A deadline (the email turn's) can cancel a send already on its way to
     the server; the call still gets its tool_invocation row."""
+    # About the call cut off, not whether it waits: the turn's own check
+    # before the round (take_the_lead.asked_wait) lets it go, and touches no
+    # store this test hasn't set up.
+    monkeypatch.setattr("openexecutive.orchestrator.take_the_lead.asked_wait", lambda *_a, **_k: None)
     provider = _ScriptedProvider(
         [
             _FinalMsg(
