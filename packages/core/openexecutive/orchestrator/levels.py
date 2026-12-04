@@ -968,6 +968,8 @@ TURN_OWN: frozenset[str] = frozenset({
     "do_in_app",
     "forget_fact",
     "keep_figure",
+    "keep_skill",
+    "open_skill",
     "leave_out_of_brief",
     "mark_draft_sent",
     "move_followup",

@@ -152,6 +152,10 @@ from openexecutive.orchestrator.history_tools import (
     HISTORY_TOOLS,
     recall_person,
 )
+from openexecutive.orchestrator.learned_skill_tools import (
+    LEARNED_SKILL_TOOL_HANDLERS,
+    LEARNED_SKILL_TOOLS,
+)
 from openexecutive.orchestrator.links_tools import (
     LINKS_TOOL_HANDLERS,
     LINKS_TOOL_NAMES,
@@ -726,6 +730,7 @@ _ALL_SKILL_TOOLS = [
     *DECISION_TOOLS,
     *FACT_TOOLS,
     *WORKED_OUT_TOOLS,
+    *LEARNED_SKILL_TOOLS,
     *DOCUMENT_TOOLS,
     *BROADCAST_TOOLS,
     *WATCHLIST_TOOLS,
@@ -762,6 +767,7 @@ _ALL_SKILL_HANDLERS = {
     **DECISION_TOOL_HANDLERS,
     **FACT_TOOL_HANDLERS,
     **WORKED_OUT_TOOL_HANDLERS,
+    **LEARNED_SKILL_TOOL_HANDLERS,
     **DOCUMENT_TOOL_HANDLERS,
     **BROADCAST_TOOL_HANDLERS,
     **WATCHLIST_TOOL_HANDLERS,
@@ -807,6 +813,8 @@ def _private_tool_row(tool_name: str, tool_input: Any = None, result: Any = None
         tool_name in DELEGATION_TOOL_NAMES
         or tool_name in FACT_TOOL_HANDLERS
         or tool_name in WORKED_OUT_TOOL_HANDLERS
+        # A learned skill (keep_skill / open_skill) is the speaker's own.
+        or tool_name in LEARNED_SKILL_TOOL_HANDLERS
         or tool_name in _OWN_RECALL_TOOL_NAMES
         # An installed extension's tool that quotes the speaker's own data
         # (orchestrator/extensions.py, private_row).
@@ -865,6 +873,24 @@ def _log_pushback(
         actor="executive",
         details={"reason": pushback.reason, "model": pushback.model},
     )
+
+
+def _note_outside_chat(session: Session, outside_turn: Any) -> None:
+    """Mark the chat when its turn read outside text, so a skill kept later in
+    it is marked too (``memory.learned_skills.note_outside_chat``). Called as
+    the turn's outside record closes, before its history is saved, so a turn
+    that is cut off still marks it. The SQLite write runs on a worker thread,
+    handed off without awaiting, so it never blocks the event loop and a
+    cancelled turn still makes it. Never raises."""
+    from openexecutive.memory.learned_skills import note_outside_chat, read_outside
+
+    if not read_outside(outside_turn):
+        return
+    session_id = getattr(session, "session_id", None)
+    try:
+        asyncio.get_running_loop().run_in_executor(None, note_outside_chat, session_id)
+    except RuntimeError:  # no running loop (a sync caller): write it here
+        note_outside_chat(session_id)
 
 
 def _speaker_text(memory_text: str | None, user_message: str) -> str:
@@ -1325,6 +1351,7 @@ class Executive:
         standing_facts: str = "",
         lessons: str = "",
         worked_out: str = "",
+        skills: str = "",
         first_look: str = "",
         focus_area: str | None = None,
     ) -> list[dict[str, Any]]:
@@ -1386,6 +1413,10 @@ class Executive:
             user_content_parts.append(
                 {"type": "text", "text": f"<worked_out>\n{worked_out}\n</worked_out>"}
             )
+        # How it did jobs like this for this person before
+        # (memory.learned_skills): name and one line each, their own.
+        if skills:
+            user_content_parts.append({"type": "text", "text": f"<skills>\n{skills}\n</skills>"})
         # What First look learned from this person's own mail when they
         # connected it (briefing.first_look): their own conversation only,
         # in the user turn.
@@ -1694,6 +1725,11 @@ class Executive:
             worked_out = await asyncio.to_thread(
                 build_worked_out_block, person_id, _lookup_text(memory_text, user_message), session=session
             )
+            from openexecutive.memory.learned_skills import build_skills_block
+
+            skills = await asyncio.to_thread(
+                build_skills_block, person_id, _lookup_text(memory_text, user_message), session=session
+            )
             if standing_facts is None:
                 # A SQLite read: off the event loop, like the other context.
                 standing_facts = await asyncio.to_thread(
@@ -1718,6 +1754,7 @@ class Executive:
                 standing_facts=standing_facts,
                 lessons=lessons,
                 worked_out=worked_out,
+                skills=skills,
                 first_look=await asyncio.to_thread(_first_look_block, session),
                 focus_area=focus_area,
             )
@@ -1773,6 +1810,9 @@ class Executive:
             finally:
                 levels.end_round(delegation_pin)
                 outside_content.end_turn(outside_turn)
+                # Before the history that holds what it read is saved, and
+                # even when the turn is cut off (learned skills, from_outside).
+                _note_outside_chat(session, outside_turn)
 
         if debug_collector:
             evt = debug_collector.emit("synthesis_done", {
@@ -1940,6 +1980,17 @@ class Executive:
             if own_text.strip() and any(name == KEEP_TOOL for name, _ in turn_calls):
                 await asyncio.to_thread(keep_turn_figures, full_response, turn_calls, session=session,
                                         person_id=person_id, private=touched_mail)
+
+            # How it did the job (memory.learned_skills): the skills the
+            # Executive chose to keep this turn (keep_skill), for this person
+            # alone (private when the turn touched their mailbox).
+            from openexecutive.memory.learned_skills import KEEP_TOOL as KEEP_SKILL_TOOL
+            from openexecutive.memory.learned_skills import keep_turn_skills, read_outside
+
+            if own_text.strip() and any(name == KEEP_SKILL_TOOL for name, _ in turn_calls):
+                await asyncio.to_thread(keep_turn_skills, turn_calls, session=session,
+                                        person_id=person_id, private=touched_mail,
+                                        outside=read_outside(outside_turn))
 
             # Mirror the completed exchange into Honcho so its server-side
             # extraction can update the peer card. Fire-and-forget; the
@@ -2126,6 +2177,11 @@ class Executive:
         worked_out = await asyncio.to_thread(
             build_worked_out_block, person_id, _lookup_text(memory_text, user_message), session=session
         )
+        from openexecutive.memory.learned_skills import build_skills_block
+
+        skills = await asyncio.to_thread(
+            build_skills_block, person_id, _lookup_text(memory_text, user_message), session=session
+        )
         if standing_facts is None:
             standing_facts = await asyncio.to_thread(
                 render_facts_for_prompt, query=_lookup_text(memory_text, user_message),
@@ -2147,6 +2203,7 @@ class Executive:
             standing_facts=standing_facts,
             lessons=lessons,
             worked_out=worked_out,
+            skills=skills,
             first_look=await asyncio.to_thread(_first_look_block, session),
             focus_area=focus_area,
         )
@@ -2227,6 +2284,7 @@ class Executive:
                 _REFUSED.reset(refusing)
             levels.end_round(delegation_pin)
             outside_content.end_turn(outside_turn)
+            _note_outside_chat(session, outside_turn)
 
         draft_ms = round((time.monotonic() - t0) * 1000)
         logger.info(
@@ -2527,6 +2585,15 @@ class Executive:
             if own_text.strip() and any(name == KEEP_TOOL for name, _ in turn_calls):
                 await asyncio.to_thread(keep_turn_figures, final_response, turn_calls, session=session,
                                         person_id=person_id, private=touched_mail)
+
+            # Learned skills — see stream_chat.
+            from openexecutive.memory.learned_skills import KEEP_TOOL as KEEP_SKILL_TOOL
+            from openexecutive.memory.learned_skills import keep_turn_skills, read_outside
+
+            if own_text.strip() and any(name == KEEP_SKILL_TOOL for name, _ in turn_calls):
+                await asyncio.to_thread(keep_turn_skills, turn_calls, session=session,
+                                        person_id=person_id, private=touched_mail,
+                                        outside=read_outside(outside_turn))
 
         # Mirror the completed exchange into Honcho (see stream_chat for
         # rationale, and for why a turn private to the principal — or one

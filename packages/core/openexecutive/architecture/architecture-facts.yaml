@@ -6103,6 +6103,41 @@ chat:
     kept as "heard on a call". Nothing kept from a turn the person wrote nothing in
     (memory_text=""), and lookups rank on the speaker's own words
     (_lookup_text), not notes put before the question.
+  learned_skills: |
+    Learned skills (memory/learned_skills.py, orchestrator/learned_skill_tools.py,
+    api/routes/learned_skills.py). Know-how per person: for one kind of job,
+    when it applies, the steps that worked, traps (watch_out) and how to check
+    it worked; shown under Memory as "How I do things". Why: lessons keep
+    preferences and worked_out keeps numbers, but every job started from zero,
+    so the Executive repeated the same dead ends (wrong page, wrong tool, a
+    sign-in it forgot) and spent more turns, time and tokens than it needed.
+    Rufus asked for this on 2026-12-04. Written by the Executive in the turn
+    with keep_skill (notes only); keep_turn_skills keeps it after the reply
+    when the turn ran at least MIN_STEPS (2) other tools or opened the skill it
+    updates, for a verified speaker in a private conversation
+    (worked_out._their_own_turn), private when the turn touched mail. Same
+    name (stem key) updates and records the replaced version in
+    learned_skill_changes (20 kept per skill) for undo. Content checks reuse
+    worked_out._denied (lesson deny patterns, non-Latin) plus a secret check
+    (password/passcode/PIN given, six or more digits in a row). Read back by
+    build_skills_block as a <skills> user-turn block, at most three by shared
+    words, name and one line only; open_skill reads the whole skill and
+    counts a use. A skill allows nothing: steps taken while following one go
+    through levels and take_the_lead.gate like any other, and no new hold,
+    cap or card exists for saving or using one. Both tools are withheld from
+    unattended and private-to-principal turns, listed in TURN_OWN, and their
+    dispatch rows are private. to_skill_md writes the open Agent Skills
+    format (SKILL.md front matter name and description). 100 per person,
+    least recently used pruned; LEARNED_SKILLS_ENABLED. Next: the
+    conversation review writes and fixes skills from graded turns.
+    Outside text: a skill written on a turn that read anything from outside
+    (mail, a web page, a file, quoted words; read_outside of the turn's
+    outside_content record, or touched mail) is marked from_outside, and
+    open_skill then queues its text through the content check as QUOTED
+    (outside_content.mark_pending), so the steps that follow run or wait by
+    the Approvals level as if the turn had read that text again. Without it,
+    an email's words could come back on a later clean turn as the person's
+    own know-how. The skill itself never decides (no new gate).
   chat_review: |
     Conversation review (memory/chat_review.py). The post-turn block keeps a
     verified speaker's turn (principal on a people_tools-verified surface, or

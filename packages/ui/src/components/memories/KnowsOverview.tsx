@@ -11,8 +11,10 @@ import {
   getHistory,
   getReflection,
   listStandingFacts,
+  listLearnedSkills,
   listWorkedOut,
   retireStandingFact,
+  type LearnedSkill,
   type ReflectionLesson,
   type ReflectionState,
   type StandingFact,
@@ -20,6 +22,7 @@ import {
 } from "@/lib/api";
 import type { HistoryNote } from "@/lib/history";
 import { lessonUseLine, totalUses, weekUseLine } from "@/lib/lessonUse";
+import { skillBadge, skillUseLine } from "@/lib/skillLines";
 import type { PulseData } from "./PulseHeader";
 import FirstLookMemory from "./FirstLookMemory";
 import { NewSinceCard } from "./MemoryChanges";
@@ -35,6 +38,7 @@ import { Skeleton, formatDate } from "./shared";
 const PREVIEW_NOTES = 3;
 const PREVIEW_COMPANY = 6;
 const PREVIEW_LESSONS = 5;
+const PREVIEW_SKILLS = 3;
 const COULD_NOT_LOAD = "Couldn't load this list. Try again in a moment.";
 
 type Source = "told" | "worked" | "project";
@@ -169,6 +173,7 @@ export default function KnowsOverview({ pulse, lastVisit }: { pulse: PulseData; 
   // undefined while loading; null when this viewer keeps none.
   const [figures, setFigures] = useState<WorkedOutFigure[] | null | undefined>(undefined);
   const [reflection, setReflection] = useState<ReflectionState | null | undefined>(undefined);
+  const [skills, setSkills] = useState<LearnedSkill[] | null | undefined>(undefined);
   // A list that couldn't be read says so, rather than looking empty.
   const [failed, setFailed] = useState<{ facts?: boolean; figures?: boolean }>({});
   const [filter, setFilter] = useState<Source | "all">("all");
@@ -197,6 +202,13 @@ export default function KnowsOverview({ pulse, lastVisit }: { pulse: PulseData; 
         if (cancelled) return;
         setFailed((f) => ({ ...f, figures: true }));
         setFigures([]);
+      });
+    listLearnedSkills()
+      .then((rows) => {
+        if (!cancelled) setSkills(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setSkills(null);
       });
     getReflection()
       .then((state) => {
@@ -424,6 +436,38 @@ export default function KnowsOverview({ pulse, lastVisit }: { pulse: PulseData; 
             )}
             <MoreLink href="/memories?tab=reflection">How it&apos;s going</MoreLink>
           </div>
+        </Card>
+      )}
+
+      {skills !== null && (
+        <Card
+          id="how-i-do-things"
+          title="How I do things"
+          description="When I finish a job that takes a few steps, I keep how I did it, so the next time goes quicker. You can change any of it."
+        >
+          {skills === undefined ? (
+            <Loading />
+          ) : skills.length === 0 ? (
+            <p className="text-[15px] text-fg-muted">Nothing yet. How I do your jobs shows up here.</p>
+          ) : (
+            <ul>
+              {skills.slice(0, PREVIEW_SKILLS).map((s) => {
+                const badge = skillBadge(s);
+                return (
+                  <li key={s.id} className="py-3 border-t border-line first:border-t-0 min-w-0">
+                    <div className="text-[15px] font-semibold text-fg break-words">
+                      {s.name}
+                      {badge && <span className="ml-2 text-xs font-medium text-fg-muted">{badge}</span>}
+                    </div>
+                    <div className="text-sm text-fg-muted mt-0.5 break-words">{skillUseLine(s)}</div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {skills !== undefined && skills.length > 0 && (
+            <MoreLink href="/memories?tab=skills">{skills.length > PREVIEW_SKILLS ? `All ${skills.length}` : "Open"}</MoreLink>
+          )}
         </Card>
       )}
 

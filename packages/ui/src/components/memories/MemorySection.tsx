@@ -16,6 +16,7 @@ import OverflowMenu from "@/components/ui/OverflowMenu";
 import CorrectionsTab from "./CorrectionsTab";
 import HistoryTab from "./HistoryTab";
 import ReflectionTab from "./ReflectionTab";
+import SkillsTab from "./SkillsTab";
 import WorkedOutTab from "./WorkedOutTab";
 import type { MemoryView } from "@/lib/pulseView";
 import { DOMAINS, STATUSES, EmptyState, formatDate } from "./shared";
@@ -42,6 +43,7 @@ export default function MemoryList({ view }: { view: MemoryView }) {
   return (
     <div className="rounded-2xl border border-line bg-surface-elevated px-4 sm:px-5 py-1">
       {view === "worked_out" && <WorkedOutTab />}
+      {view === "skills" && <SkillsTab />}
       {view === "initiatives" && <InitiativesTab onCount={ignoreCount} />}
       {view === "advice" && <AdviceTab onCount={ignoreCount} />}
       {view === "corrections" && <CorrectionsTab onCount={ignoreCount} />}

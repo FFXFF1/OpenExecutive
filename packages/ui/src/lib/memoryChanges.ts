@@ -11,6 +11,7 @@ const NOUN: Record<Kind, [string, string]> = {
   worked_out: ["figure", "figures"],
   lesson: ["lesson", "lessons"],
   note: ["note", "notes"],
+  skill: ["way of doing a job", "ways of doing jobs"],
 };
 
 const LABEL: Record<Kind, string> = {
@@ -19,6 +20,7 @@ const LABEL: Record<Kind, string> = {
   worked_out: "What it worked out",
   lesson: "Lesson",
   note: "Note",
+  skill: "How I do things",
 };
 
 const TAB: Record<Kind, string> = {
@@ -27,11 +29,12 @@ const TAB: Record<Kind, string> = {
   worked_out: "worked_out",
   lesson: "reflection",
   note: "history",
+  skill: "skills",
 };
 
 /** "1 lesson", "2 facts · 1 figure": the counts on the chat chip. */
 export function changeCounts(changes: MemoryChange[]): string {
-  const order: Kind[] = ["fact", "decision", "worked_out", "lesson", "note"];
+  const order: Kind[] = ["fact", "decision", "worked_out", "lesson", "note", "skill"];
   return order
     .map((kind) => {
       const n = changes.filter((c) => c.kind === kind).length;
@@ -62,6 +65,7 @@ export function dayLabel(iso: string, now: Date = new Date()): string {
 export function changeDetail(change: MemoryChange, now: Date = new Date()): string {
   const parts = [LABEL[change.kind]];
   if (change.kind === "worked_out" && change.source) parts.push(`from ${change.source}`);
+  if (change.kind === "skill" && change.source) parts.push(change.source.charAt(0).toLowerCase() + change.source.slice(1));
   if (change.status === "proposed") parts.push("waiting for your OK");
   const day = dayLabel(change.created_at, now);
   if (day) parts.push(day);

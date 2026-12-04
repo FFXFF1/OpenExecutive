@@ -37,3 +37,12 @@ test("changeHref opens the list each kind lives in", () => {
   assert.equal(changeHref(change("lesson")), "/memories?tab=reflection");
   assert.equal(changeHref(change("note")), "/memories?tab=history");
 });
+
+test("a learned skill reads as how it does things", () => {
+  assert.equal(changeCounts([change("skill")]), "1 way of doing a job");
+  assert.equal(
+    changeDetail(change("skill", { source: "Saved how I did this" }), NOW),
+    "How I do things · saved how I did this · today",
+  );
+  assert.equal(changeHref(change("skill")), "/memories?tab=skills");
+});

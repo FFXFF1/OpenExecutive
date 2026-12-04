@@ -23,10 +23,12 @@ test("pulseViewFor keeps the old tab links working", () => {
   assert.equal(pulseViewFor("corrections"), "corrections");
   assert.equal(pulseViewFor("history"), "history");
   assert.equal(pulseViewFor("reflection"), "reflection");
+  assert.equal(pulseViewFor("skills"), "skills");
 });
 
 test("isMemoryView picks out the memory lists", () => {
   assert.equal(isMemoryView("worked_out"), true);
+  assert.equal(isMemoryView("skills"), true);
   assert.equal(isMemoryView("does"), false);
   assert.equal(isMemoryView("history"), true);
   assert.equal(isMemoryView("reflection"), true);

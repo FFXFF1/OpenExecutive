@@ -8348,20 +8348,110 @@ export async function forgetWorkedOut(id: number): Promise<void> {
   if (!res.ok && res.status !== 404) throw new Error("Couldn't remove it.");
 }
 
+// ---------------------------------------------------------------------------
+// How I do things: the signed-in person's own learned skills
+// (/memories/skills, memory.learned_skills). Each person sees only theirs.
+// ---------------------------------------------------------------------------
+
+export interface LearnedSkillChange {
+  id: number;
+  at: string;
+  /** "executive" when it learned or updated it, "person" for their own edit. */
+  by: "executive" | "person";
+  note: string;
+  /** The change that made it: undoing it removes the skill. */
+  made: boolean;
+}
+
+export interface LearnedSkill {
+  id: number;
+  name: string;
+  when_to_use: string;
+  steps: string[];
+  watch_out: string[];
+  check: string;
+  private: boolean;
+  created_at: string;
+  updated_at: string;
+  uses: number;
+  last_used_at: string | null;
+  changes: LearnedSkillChange[];
+}
+
+export type LearnedSkillEdit = Partial<Pick<LearnedSkill, "name" | "when_to_use" | "steps" | "watch_out" | "check">>;
+
+async function learnedSkillError(res: Response, fallback: string): Promise<Error> {
+  const body = (await res.json().catch(() => null)) as { detail?: { message?: string } | string } | null;
+  const detail = body?.detail;
+  return new Error(typeof detail === "object" && detail?.message ? detail.message : fallback);
+}
+
+/** The caller's skills, most recently used first; null for someone with none
+ *  to keep (not signed in, or not on the People list). */
+export async function listLearnedSkills(): Promise<LearnedSkill[] | null> {
+  const res = await fetch(`${API_BASE}/memories/skills`);
+  if (res.status === 403 || res.status === 404) return null;
+  if (!res.ok) throw new Error("Couldn't load how I do things.");
+  return ((await res.json()) as { skills: LearnedSkill[] }).skills;
+}
+
+/** One skill with what changed in it, newest first. */
+export async function getLearnedSkill(id: number): Promise<LearnedSkill> {
+  const res = await fetch(`${API_BASE}/memories/skills/${id}`);
+  if (!res.ok) throw await learnedSkillError(res, "Couldn't load it.");
+  return res.json();
+}
+
+/** Save the person's edit. `expected`: the newest change the editor showed,
+ *  refused (409) when a newer one came in. */
+export async function editLearnedSkill(id: number, patch: LearnedSkillEdit, expected?: number): Promise<LearnedSkill> {
+  const query = expected === undefined ? "" : `?expected=${expected}`;
+  const res = await fetch(`${API_BASE}/memories/skills/${id}${query}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw await learnedSkillError(res, "Couldn't save that change.");
+  return res.json();
+}
+
+/** Put back what its latest change replaced; `removed` when that change made
+ *  it. With `changeId` (a chat's "Memory updated" chip), take back what that
+ *  chat did from that change on, refused when it has changed since. */
+export async function undoLearnedSkill(
+  id: number,
+  which: { changeId?: number; expected?: number } = {},
+): Promise<{ removed: boolean; skill: LearnedSkill | null }> {
+  // expected: the change shown as latest, so a newer one is never undone unseen.
+  const query =
+    which.changeId !== undefined ? `?change_id=${which.changeId}` : which.expected !== undefined ? `?expected=${which.expected}` : "";
+  const res = await fetch(`${API_BASE}/memories/skills/${id}/undo${query}`, { method: "POST" });
+  if (!res.ok) throw await learnedSkillError(res, "Couldn't undo it.");
+  return res.json();
+}
+
+export async function forgetLearnedSkill(id: number): Promise<void> {
+  const res = await fetch(`${API_BASE}/memories/skills/${id}`, { method: "DELETE" });
+  if (!res.ok && res.status !== 404) throw new Error("Couldn't remove it.");
+}
+
 // --- What it remembered lately (memory.changes) ----------------------------
 // The chat's "Memory updated" chip and the Memory page's "New since your last
 // visit". Only the caller's own; null for someone with none to see.
 
 export interface MemoryChange {
-  kind: "fact" | "decision" | "worked_out" | "lesson" | "note";
+  kind: "fact" | "decision" | "worked_out" | "lesson" | "note" | "skill";
   id: number;
   title: string;
-  // Where a worked-out figure came from; "" for the other kinds.
+  // Where a worked-out figure came from; for a skill, "Saved how I did this"
+  // or "Updated how I do this"; "" for the other kinds.
   source: string;
   // "proposed" is a fact waiting for the owner's OK.
   status: "active" | "proposed";
   created_at: string;
   can_undo: boolean;
+  // For a skill: the change its Undo stands for.
+  change_id?: number | null;
 }
 
 export async function listMemoryChanges(since: string, sessionId?: string): Promise<MemoryChange[] | null> {
@@ -8386,6 +8476,9 @@ export async function undoMemoryChange(change: MemoryChange): Promise<void> {
       return forgetReflectionLesson(change.id);
     case "note":
       return forgetHistoryNote(change.id);
+    case "skill":
+      await undoLearnedSkill(change.id, { changeId: change.change_id ?? undefined });
+      return;
   }
 }
 
