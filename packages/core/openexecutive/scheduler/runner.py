@@ -2898,8 +2898,11 @@ async def _run_dynamic_workflow(action: ScheduledAction, now: datetime) -> None:
     owner = owns_runs(name)
     deliver_to = owner if owner is not None else action.assigned_to_person_id
     run_id = str(uuid.uuid4())
-    # Every audit row it writes, its report's included, is theirs too.
-    with private_run(name):
+    from openexecutive.alerts import one_card
+
+    # Every audit row it writes, its report's included, is theirs too. Its
+    # cards are this run's, so only a later run restates them (alerts.one_card).
+    with private_run(name), one_card.in_run(run_id):
         try:
             workflow = get_workflow(name)
             wf_inputs = workflow.input_model()()  # cadence runs supply no inputs
@@ -2979,7 +2982,8 @@ async def _run_dynamic_workflow(action: ScheduledAction, now: datetime) -> None:
                         artifact=artifact, person_id=deliver_to,
                     )
                     if message:
-                        await handle_message_person({"person_id": deliver_to, "text": message})
+                        with one_card.delivering_for(name):
+                            await handle_message_person({"person_id": deliver_to, "text": message})
                 except Exception:
                     logger.exception(
                         "scheduler: dynamic_workflow %r artifact delivery failed "

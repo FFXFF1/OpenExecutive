@@ -196,6 +196,25 @@ def test_run_workflow_happy_path(monkeypatch: pytest.MonkeyPatch, run_db: Path) 
     assert run["status"] == "done"
 
 
+def test_run_workflow_binds_its_run_for_its_messages(monkeypatch: pytest.MonkeyPatch, run_db: Path) -> None:
+    """A run started from chat is its own run for one card per topic, as a
+    scheduled run is: a later run restates its card instead of piling on."""
+    from openexecutive import workflows as wf_pkg
+    from openexecutive.alerts import one_card
+
+    seen: list[str] = []
+
+    class _Watching(_StubWorkflow):
+        async def run(self, inputs: BaseModel, store: Any) -> AsyncIterator[WorkflowEvent]:
+            seen.append(one_card._run.get())
+            async for event in super().run(inputs, store):
+                yield event
+
+    monkeypatch.setattr(wf_pkg, "get_workflow", lambda name: _Watching())
+    out = _call(handle_run_workflow, {"workflow": "stub", "inputs": {"topic": "x"}})
+    assert out["ok"] is True and seen == [out["run_id"]]
+
+
 def test_run_workflow_shows_each_step_in_the_chat_that_started_it(
     monkeypatch: pytest.MonkeyPatch, run_db: Path
 ) -> None:

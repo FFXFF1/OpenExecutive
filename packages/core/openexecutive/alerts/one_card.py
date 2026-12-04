@@ -139,6 +139,8 @@ class _Card:
     person: str
     turn: str
     created_at: str
+    # The workflow run that passed it on (:func:`in_run`), "" otherwise.
+    run: str = ""
 
     @property
     def approve(self) -> bool:
@@ -294,6 +296,172 @@ def _turn_thread(session: Any) -> str:
 # The conversation keys of passed-on messages (:func:`chat_conversation`).
 _MESSAGE = "message:"
 _OWN_MESSAGE = "message:own:"
+_WORKFLOW = "workflow:"
+
+
+# The workflow whose run's own message is being delivered after the run
+# (``scheduler.runner``, ``workflows.resumer``), outside its steps.
+_delivering_for: ContextVar[str] = ContextVar("one_card_delivering_for", default="")
+
+
+@contextlib.contextmanager
+def delivering_for(workflow: str) -> Iterator[None]:
+    """Messages passed on in the block are ``workflow``'s, as its steps' are:
+    the message a run sends when it ends joins the card its last run left."""
+    token = _delivering_for.set(workflow)
+    try:
+        yield
+    finally:
+        _delivering_for.reset(token)
+
+
+# The workflow run whose cards are being written (``scheduler.runner``,
+# ``workflows.resumer``): only a later run restates a card.
+_run: ContextVar[str] = ContextVar("one_card_workflow_run", default="")
+
+
+@contextlib.contextmanager
+def in_run(run_id: str) -> Iterator[None]:
+    """Cards written in the block come from workflow run ``run_id``. A run
+    another run started (``run_workflow`` from a step) stays part of the
+    outer run, as its messages share the outer workflow's conversation
+    (:func:`chat_conversation`): two messages of one run never restate."""
+    token = _run.set(_run.get() or str(run_id or ""))
+    try:
+        yield
+    finally:
+        _run.reset(token)
+
+
+def _running_workflow() -> str:
+    """The outermost workflow this task is a step of, or whose run's message
+    is being delivered; "" off a workflow."""
+    if _delivering_for.get():
+        return _delivering_for.get()
+    try:
+        from openexecutive.workflows.chat_tools import running
+
+        chain, _creator = running()
+    except Exception:  # noqa: BLE001
+        return ""
+    return chain[0] if chain else ""
+
+
+def _from_a_workflow(card: _Card) -> bool:
+    return card.thread.startswith((_MESSAGE + _WORKFLOW, _OWN_MESSAGE + _WORKFLOW))
+
+
+_WORD = re.compile(r"[a-z0-9]+")
+# A later run is on the same matter only when its headline says nearly
+# the same thing: of the words left once the workflow's own name, a lead-in
+# both headlines share before a colon ("Kissimmee house Vrbo check:") and
+# filler are set aside, most must be shared, at least two. A wrong match
+# would write over or quietly add to another matter, so a looser one ("Your
+# Vrbo inbox check for the Kissimmee house couldn't run") stays its own card.
+_SAME_SUBJECT = 0.6
+_SAME_SUBJECT_WORDS = 2
+_FILLER = frozenset({
+    "about", "after", "again", "also", "been", "before", "from", "have", "here", "hour", "into", "just",
+    "more", "once", "only", "over", "some", "still", "than", "that", "their", "then", "there", "they",
+    "this", "today", "tonight", "were", "what", "when", "which", "will", "with", "would", "your",
+})
+# A date tells two matters apart ("Dec 23-26" / "Jan 2-5", "2026-12-23");
+# other numbers change from run to run on one matter ("at 3 PM", "blocked 4
+# times", "4/5 attempts"), so "12/23" is not read as a date either.
+_DATE = re.compile(
+    r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?"
+    r"|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?\s+\d{1,2}(?:\s*[-\u2013]\s*\d{1,2})?"
+    r"|\b\d{4}-\d{2}-\d{2}\b"
+)
+_NUMBER = re.compile(r"\d+")
+
+
+# Short as they are, these turn a headline around ("not completed"), so
+# they always count; "n't" is read as "not".
+_NEGATIONS = frozenset({"no", "not", "never", "none", "nor", "off", "cannot", "without"})
+_NT = re.compile(r"n[\'\u2019]t\b")
+
+
+# A number names a thing ("Room 12", "order 88", "Unit 4B", "Invoice 1042"),
+# except where it is a time, a count or a share, which change run to run
+# ("at 3 PM", "10:30", "blocked 4 times", "4/5 attempts", "3rd try", "80%");
+# a date is weighed on its own (:func:`_dates`).
+_NOT_A_NAME = re.compile(
+    r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b\d{1,2}:\d{2}\b|\b\d+\s*/\s*\d+\b|\b\d+\s*%"
+    r"|\b\d+(?:st|nd|rd|th)\b"
+    r"|\b\d+\s+(?:x|times?|attempts?|tries|try|retries|errors?|failures?|seconds?|secs?|minutes?|mins?"
+    r"|hours?|hrs?|days?|weeks?|months?|years?|runs?|checks?)\b"
+)
+
+
+def _subject_words(text: str, workflow: set[str]) -> set[str]:
+    text = _NOT_A_NAME.sub(" ", _DATE.sub(" ", _NT.sub(" not", text.lower())))
+    return {
+        w for w in _WORD.findall(text)
+        if w in _NEGATIONS or any(c.isdigit() for c in w) or (len(w) > 3 and w not in _FILLER and w not in workflow)
+    }
+
+
+_CAPITALISED = re.compile(r"[A-Z][a-z]+")
+
+
+def _marks(text: str, words: set[str]) -> set[str]:
+    """The words of ``words`` that name one matter: those with a digit
+    ("Invoice 1042") and, unless the headline capitalises most of its words
+    anyway, those capitalised in it ("Acme", "Kissimmee")."""
+    capitalised = {w.lower() for w in _CAPITALISED.findall(text)} & words
+    if 2 * len(capitalised) > len(words):
+        capitalised = set()
+    return capitalised | {w for w in words if any(c.isdigit() for c in w)}
+
+
+def _dates(text: str) -> set[str]:
+    """Each date as its month and days ("dec 23-26" -> "dec 23 26"), so
+    Dec 23 and Jan 23 differ."""
+    dates = set()
+    for date in _DATE.findall(text.lower()):
+        month = re.match(r"[a-z]{3}", date)
+        dates.add(" ".join(([month.group()] if month else []) + _NUMBER.findall(date)))
+    return dates
+
+
+def _same_subject(card: _Card, other: _Card) -> bool:
+    # One person's own words are theirs alone: another teammate's run of a
+    # shared workflow never joins or writes over them, however alike.
+    if card.thread.startswith(_OWN_MESSAGE) and card.person != other.person:
+        return False
+    return _same_headline(card.headline, other.headline, thread=card.thread)
+
+
+def _same_headline(headline: str, other_headline: str, *, thread: str = "") -> bool:
+    if _WORD.findall(headline.lower()) == _WORD.findall(other_headline.lower()):
+        return bool(headline.strip())
+    workflow = set(_WORD.findall(thread.partition(_WORKFLOW)[2].lower()))
+    mine, theirs = _subject_words(headline, workflow), _subject_words(other_headline, workflow)
+    lead, colon, rest = headline.partition(":")
+    other_lead, other_colon, other_rest = other_headline.partition(":")
+    if colon and other_colon and _WORD.findall(lead.lower()) == _WORD.findall(other_lead.lower()):
+        after, other_after = _subject_words(rest, workflow), _subject_words(other_rest, workflow)
+        # Unless that leaves too little to tell anything by.
+        if min(len(after), len(other_after)) >= _SAME_SUBJECT_WORDS:
+            mine, theirs = after, other_after
+    if min(len(mine), len(theirs)) < _SAME_SUBJECT_WORDS:
+        # A short headline ("Vrbo check: blocked") matches only its like.
+        same = bool(mine) and mine == theirs
+    else:
+        shared = len(mine & theirs)
+        same = shared >= _SAME_SUBJECT_WORDS and shared / max(len(mine), len(theirs)) >= _SAME_SUBJECT
+    if not same:
+        return False
+    # Each naming something the other doesn't ("Invoice 1042" / "Invoice
+    # 1043", "Acme tenant" / "Beta tenant") is two matters, however much
+    # else they share. One only adding a name may be the same matter told
+    # more fully, so the ratio above decides that.
+    mine, theirs = _subject_words(headline, workflow), _subject_words(other_headline, workflow)
+    if _marks(headline, mine) - theirs and _marks(other_headline, theirs) - mine:
+        return False
+    my_dates, their_dates = _dates(headline), _dates(other_headline)
+    return not (my_dates and their_dates and my_dates != their_dates)
 
 
 def chat_conversation(session: Any = None, *, own_words: bool = False) -> str:
@@ -307,14 +475,22 @@ def chat_conversation(session: Any = None, *, own_words: bool = False) -> str:
     that wins, and approving it still carries out only its held step.) A
     teammate's own messages
     (``own_words``) have a key apart from the Executive's, so the two never
-    mix even in a chat both wrote in. Empty off a turn."""
+    mix even in a chat both wrote in. A workflow's messages are one
+    conversation across its runs. Empty off a turn."""
+    prefix = _OWN_MESSAGE if own_words else _MESSAGE
+    workflow = _running_workflow()
+    if workflow:
+        # Every run of a workflow is a new session, so its runs are one
+        # conversation by the workflow: an hourly check's message joins the
+        # card its last run left open, instead of a new card each hour.
+        return f"{prefix}{_WORKFLOW}{workflow}"
     session = session if session is not None else _session()
     if session is None:
         return ""
     session_id = str(getattr(session, "session_id", "") or "").strip()
     if not session_id:
         return ""
-    return f"{_OWN_MESSAGE if own_words else _MESSAGE}{session_id}"
+    return f"{prefix}{session_id}"
 
 
 def _turn_id() -> str:
@@ -387,6 +563,13 @@ def _conn(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.executescript(_CREATE)
+    # Added later: the workflow run a card came from (:func:`in_run`), and
+    # whether a later run's card said nothing the card didn't (:func:`quiet`).
+    columns = {str(r["name"]) for r in conn.execute("PRAGMA table_info(card_topics)").fetchall()}
+    for column, kind in (("run", "TEXT NOT NULL DEFAULT ''"), ("nothing_new", "INTEGER NOT NULL DEFAULT 0")):
+        if column not in columns:
+            with contextlib.suppress(sqlite3.OperationalError):  # another connection added it first
+                conn.execute(f"ALTER TABLE card_topics ADD COLUMN {column} {kind}")
     return conn
 
 
@@ -400,13 +583,13 @@ def _card(row: sqlite3.Row) -> _Card:
         headline=str(row["headline"] or ""), body=str(row["body"] or ""), needs=str(row["needs"] or ""),
         reader=str(row["reader"]), decision_id=row["decision_id"], step=str(row["step"] or ""),
         thread=str(row["thread"] or ""), person=str(row["person"] or ""), turn=str(row["turn"] or ""),
-        created_at=str(row["created_at"]),
+        created_at=str(row["created_at"]), run=str(row["run"] or ""),
     )
 
 
 _SELECT = (
     "SELECT a.id, a.source, a.status, a.headline, a.body, a.needs, t.reader, t.decision_id, t.step, "
-    "t.thread, t.person, t.turn, t.created_at FROM alerts a JOIN card_topics t ON t.alert_id = a.id "
+    "t.thread, t.person, t.turn, t.run, t.created_at FROM alerts a JOIN card_topics t ON t.alert_id = a.id "
 )
 
 
@@ -437,6 +620,25 @@ def _join(conn: sqlite3.Connection, card: _Card, into: _Card) -> None:
     closes pointing at it."""
     from openexecutive.alerts.models import SEVERITY_RANK
 
+    asks = ("answer", "choice")
+    if (
+        not into.approve and _from_a_workflow(card) and card.thread == into.thread
+        and not (card.turn and card.turn == into.turn)
+        # A later run: both runs known and different. A run's steps have no
+        # turn, so this is what keeps two messages of one run apart.
+        and bool(card.run) and bool(into.run) and card.run != into.run
+        and _same_subject(card, into)
+        and not (into.needs in asks and card.needs not in asks)
+        # Only what its reader has seen is written over, and never what
+        # they have answered, changed or approved there: that stays theirs.
+        and into.status == "read"
+        and not _acted_on(conn, into.id)
+    ):
+        # Only a later run on the same matter restates, whatever matched the
+        # two cards: two messages from one turn are two things to say, and a question still waiting is never written over
+        # by a later FYI. Both join as "Then: ..." below.
+        _restate(conn, card, into)
+        return
     survivor = conn.execute("SELECT body, needs, severity FROM alerts WHERE id = ?", (into.id,)).fetchone()
     joining = conn.execute("SELECT severity FROM alerts WHERE id = ?", (card.id,)).fetchone()
     body = _with_then(str(survivor["body"] or ""), _said(card, str(survivor["body"] or "")))
@@ -444,6 +646,11 @@ def _join(conn: sqlite3.Connection, card: _Card, into: _Card) -> None:
     severity = max(
         (str(survivor["severity"]), str(joining["severity"])), key=lambda sev: SEVERITY_RANK.get(sev, 0),
     )
+    # An unopened card was told about when it came or was last restated,
+    # by this run or an earlier one (a run's step message, then its
+    # end-of-run message); saying it again need not tell them again.
+    if into.status == "unread" and card.run and into.run:
+        _note_nothing_new(conn, card, into)
     # Text the reader hasn't seen makes an opened card new again. Holding
     # more than its own step, its button no longer names just one.
     conn.execute(
@@ -479,6 +686,129 @@ def _join(conn: sqlite3.Connection, card: _Card, into: _Card) -> None:
              into.id),
         )
     _close(conn, card.id, into.id)
+
+
+def _acted_on(conn: sqlite3.Connection, alert_id: int) -> bool:
+    """Whether the reader did something on the card: replied to it, changed
+    its plan (``alerts.replan``) or approved it. A later run then joins as
+    "Then:" rather than writing over what they worked from."""
+    for table in ("alert_card_turns", "alert_plan_changes", "alert_approvals"):
+        try:
+            if conn.execute(f"SELECT 1 FROM {table} WHERE alert_id = ? LIMIT 1", (alert_id,)).fetchone():
+                return True
+        except sqlite3.OperationalError:  # no card has any yet
+            continue
+    return False
+
+
+def _restate(conn: sqlite3.Connection, card: _Card, into: _Card) -> None:
+    """A workflow's newer run on the same matter, on a card its reader has
+    already opened, says how things stand now: its words take the place of
+    the card's, everything on it included, rather than adding a "Then:" for
+    every run (an hourly check blocked all night stays one short card).
+    Only what they have seen is written over; on a card they haven't opened
+    the run joins as "Then:" (``_join``). The graver severity stays. The
+    card shows as new again on Home without telling them again
+    (``alerts.pipeline``, :func:`quiet`)."""
+    from openexecutive.alerts.models import SEVERITY_RANK
+
+    _note_nothing_new(conn, card, into)
+    newer = conn.execute(
+        "SELECT headline, body, severity, needs, question, choices, suggested_action, action_label "
+        "FROM alerts WHERE id = ?",
+        (card.id,),
+    ).fetchone()
+    older = conn.execute("SELECT severity FROM alerts WHERE id = ?", (into.id,)).fetchone()
+    body = str(newer["body"] or "")
+    # The graver of the two stays, as when any card joins another.
+    severity = max(
+        (str(older["severity"]), str(newer["severity"])), key=lambda sev: SEVERITY_RANK.get(sev, 0),
+    )
+    conn.execute(
+        "UPDATE alerts SET headline = ?, body = ?, severity = ?, needs = ?, question = ?, choices = ?, "
+        "suggested_action = ?, "
+        "action_label = ?, occurrence_count = COALESCE(occurrence_count, 1) + 1, last_seen_at = ?, "
+        "status = CASE WHEN status = 'read' THEN 'unread' ELSE status END WHERE id = ?",
+        (newer["headline"], body, severity, newer["needs"], newer["question"],
+         newer["choices"], newer["suggested_action"] or "",
+         # Its own step's button words, as it holds only that step.
+         (newer["action_label"] or "") if newer["suggested_action"] else "", _now(), into.id),
+    )
+    # The line and answers written for the older run's words no longer fit:
+    # they are written again for the newer ones (``alerts.card_talk``).
+    with contextlib.suppress(sqlite3.OperationalError):  # no card has any yet
+        conn.execute("DELETE FROM alert_card_options WHERE alert_id = ?", (into.id,))
+    # The card now holds this run's words: only a run after it writes over
+    # them, not this one after a pause (``wait_for_human``).
+    conn.execute("UPDATE card_topics SET run = ? WHERE alert_id = ?", (card.run, into.id))
+    _close(conn, card.id, into.id)
+
+
+def _note_nothing_new(conn: sqlite3.Connection, card: _Card, into: _Card) -> None:
+    """Notes on ``card`` that it says nothing ``into`` didn't: every word
+    of its headline (filler and short counts aside) is already in the card's,
+    and it is no graver.
+    "Still blocked by a bot page" after "Blocked by a bot page" is nothing
+    new; "Backup failed" after "Backup completed" is (:func:`quiet`)."""
+    from openexecutive.alerts.models import SEVERITY_RANK
+
+    rows = {
+        int(r["id"]): str(r["severity"] or "")
+        for r in conn.execute("SELECT id, severity FROM alerts WHERE id IN (?, ?)", (card.id, into.id)).fetchall()
+    }
+    # Graver than the card was is news, whatever the words.
+    if SEVERITY_RANK.get(rows.get(card.id, ""), 0) > SEVERITY_RANK.get(rows.get(into.id, ""), 0):
+        return
+    workflow = set(_WORD.findall(into.thread.partition(_WORKFLOW)[2].lower()))
+    # A number of four digits or more ("Invoice 1043") is a word like any
+    # other; shorter counts ("blocked 4 times") are never subject words.
+    said = _subject_words(card.headline, workflow)
+    had = _subject_words(into.headline, workflow)
+    # A headline with no words to go by ("All OK") may be the news itself,
+    # and one that drops a "not" ("confirmed" after "not confirmed") is.
+    if said and said <= had and not (had & _NEGATIONS) - said:
+        conn.execute("UPDATE card_topics SET nothing_new = 1 WHERE alert_id = ?", (card.id,))
+
+
+def quiet(joined: Any, survivor: Any, *, db_path: Path | None = None) -> bool:
+    """Whether ``joined``, a workflow's later run on the same matter, shows
+    on the card an earlier run made (``survivor``) without telling the
+    person again: it restated the card they had seen (:func:`_restate`), or
+    joined as "Then:" a card they haven't opened since they were told about
+    it, and either way said nothing the card hadn't (:func:`_note_nothing_new`).
+    A run that asks something, says something new, or adds to a card they
+    had opened, is told. Never raises."""
+    from openexecutive.alerts import store
+
+    if str(getattr(joined, "needs", "") or "") in ("answer", "choice"):
+        return False
+    try:
+        with contextlib.closing(_conn(store._resolve_db_path(db_path))) as conn:
+            rows = {
+                int(r["alert_id"]): r for r in conn.execute(
+                    "SELECT alert_id, thread, run, nothing_new FROM card_topics WHERE alert_id IN (?, ?)",
+                    (joined.id, survivor.id),
+                ).fetchall()
+            }
+    except Exception:  # noqa: BLE001
+        return False
+    mine, theirs = rows.get(int(joined.id)), rows.get(int(survivor.id))
+    if mine is None or theirs is None:
+        return False
+    thread, run, earlier = str(mine["thread"]), str(mine["run"] or ""), str(theirs["run"] or "")
+    if not (
+        thread.startswith((_MESSAGE + _WORKFLOW, _OWN_MESSAGE + _WORKFLOW))
+        and thread == str(theirs["thread"]) and bool(run)
+    ):
+        return False
+    if not mine["nothing_new"]:
+        # New words ("failed" after "completed") are news: they are told.
+        return False
+    # Either it restated a card they had seen, or it was added as "Then:" to
+    # one they haven't opened since they were told about it (by an earlier
+    # run, or by this run's own earlier message): saying it again (overnight,
+    # hourly) waits there without telling them again.
+    return bool(earlier)
 
 
 def _close(conn: sqlite3.Connection, card_id: int, into_id: int) -> None:
@@ -536,6 +866,14 @@ def _same_topic(card: _Card, other: _Card, joins: int | None) -> bool:
     if joins == 0:
         # The model said this is another matter: the thread doesn't join it.
         return False
+    if _from_a_workflow(card) and card.thread == other.thread:
+        # A workflow's conversation spans all its runs, whoever started them:
+        # what the card is about says it is the same matter. Another matter
+        # from the same workflow (the lease came back, the site was blocked)
+        # keeps a card of its own, even for the same person.
+        if card.thread.startswith(_OWN_MESSAGE) and card.person != other.person:
+            return False
+        return _same_subject(card, other) or (joins is not None and joins == other.id)
     if card.thread and card.thread == other.thread and card.person and card.person == other.person:
         return True
     return joins is not None and joins == other.id
@@ -580,14 +918,15 @@ def _place(alert_id: int, db_path: Path | None) -> int:
     with contextlib.closing(_conn(path)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
-            "INSERT OR REPLACE INTO card_topics (alert_id, reader, person, turn, thread, step, decision_id, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO card_topics "
+            "(alert_id, reader, person, turn, thread, step, decision_id, created_at, run) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 alert_id, _card_reader(row, tags), str(given.get("person") or "") or person_key(session),
                 "" if given.get("own_words") else _turn_id(),
                 _conversation(conn, str(given.get("thread") or "") or _turn_thread(session)),
                 str(given.get("step") or ""),
-                _decision_of(tags), _now(),
+                _decision_of(tags), _now(), _run.get(),
             ),
         )
         mine = conn.execute(_SELECT + "WHERE a.id = ?", (alert_id,)).fetchone()

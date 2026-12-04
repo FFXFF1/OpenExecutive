@@ -879,6 +879,41 @@ def test_http_run_keeps_a_private_artifact_out_of_run_history(temp_db: Path) -> 
     assert private_artifact(run_id, 7, db_path=temp_db) == "PRIVATE TEXT"
 
 
+_RUNS_SEEN: list[str] = []
+
+
+class _RunWatchingWorkflow(_GateRouteWorkflow):
+    """Notes which run its steps belong to for one card per topic."""
+
+    name = "run_watching"
+
+    async def run(self, inputs, store):  # noqa: ANN001, ANN201
+        from openexecutive.alerts import one_card
+        from openexecutive.workflows.base import WorkflowEvent
+
+        _RUNS_SEEN.append(one_card._run.get())
+        yield WorkflowEvent(type="artifact", content="done")
+        yield WorkflowEvent(type="done")
+
+
+def test_http_run_binds_its_run_for_its_messages(temp_db: Path) -> None:
+    """A run started on the Workflows page is its own run for its messages,
+    as a scheduled run is, so a later run restates its card."""
+    _RUNS_SEEN.clear()
+    with patch("openexecutive.workflows.persistence.DB_PATH", temp_db), \
+         patch("openexecutive.api.routes.workflows.create_run",
+               side_effect=lambda **kw: create_run(db_path=temp_db, **kw)), \
+         patch("openexecutive.api.routes.workflows.complete_run",
+               side_effect=lambda **kw: complete_run(db_path=temp_db, **kw)), \
+         patch("openexecutive.api.routes.workflows.get_workflow",
+               lambda name: _RunWatchingWorkflow()), \
+         TestClient(create_app()) as c:
+        r = c.post("/workflows/run_watching/runs", json={"topic": "x"})
+    assert r.status_code == 200, r.text
+    run_id = next(e["run_id"] for e in _sse_events(r.text) if e["type"] == "run_created")
+    assert [run_id] == _RUNS_SEEN
+
+
 class _CrashingWorkflow(_GateRouteWorkflow):
     """A workflow whose run fails with internal detail in the exception."""
 

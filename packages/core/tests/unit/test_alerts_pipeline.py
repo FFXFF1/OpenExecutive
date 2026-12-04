@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -995,3 +996,72 @@ def test_on_card_hears_the_card_a_replayed_event_is_already_on(monkeypatch, db: 
 
     first = asyncio.run(run())
     assert first is not None and landed == [first]
+
+
+def test_a_workflows_runs_overnight_tell_them_once(monkeypatch, db: Path) -> None:
+    """Runs on one matter while the card stays unopened add "Then:" lines
+    without a push each; a run on another matter, or the same run's next
+    message, still tells them."""
+    from openexecutive.alerts import dispatcher, one_card, pipeline
+
+    sent: list[int] = []
+
+    async def fake_dispatch(alert, channels, **kw):  # noqa: ARG001
+        sent.append(alert.id)
+
+    monkeypatch.setattr(dispatcher, "dispatch_all", fake_dispatch)
+
+    def run(turn: str, subject: str) -> int | None:
+        event = AlertEvent(
+            source="executive", external_id=f"m-{turn}-{subject}", subject=subject, body=f"{subject}.",
+            routed_to_person_id=1, user="person:1", as_written=True,
+        )
+        with one_card.in_run(turn), one_card.delivering_for("Vrbo check"):
+            return asyncio.run(pipeline.evaluate_and_dispatch(event, db_path=db))[1]
+
+    first = run("1am", "Kissimmee house Vrbo check blocked by a bot page")
+    run("2am", "Kissimmee house Vrbo check blocked by a bot page again")
+    run("3am", "Kissimmee house Vrbo check still blocked by a bot page")
+    assert sent == [first]
+    run("3am", "Lease renewal for the Kissimmee house is due Friday")
+    assert len(sent) == 2
+    run("4am", "Kissimmee house Vrbo check blocked by a bot page: sign-in failed")
+    assert len(sent) == 3 and sent[-1] == first
+
+
+def test_a_workflows_later_run_restates_its_card_without_telling_them_again(monkeypatch, db: Path) -> None:
+    """The message a scheduled run sends when it ends (``delivering_for``)
+    joins the card its last run left: an FYI shows as new without another
+    notification; a run that asks something is told."""
+    from openexecutive.alerts import dispatcher, one_card, pipeline
+
+    sent: list[int] = []
+
+    async def fake_dispatch(alert, channels, **kw):  # noqa: ARG001
+        sent.append(alert.id)
+
+    monkeypatch.setattr(dispatcher, "dispatch_all", fake_dispatch)
+
+    def run(turn: str, subject: str, **kw) -> int | None:
+        event = AlertEvent(
+            source="executive", external_id=f"m-{turn}", subject=subject, body=f"{subject}.",
+            routed_to_person_id=1, user="person:1", as_written=True, **kw,
+        )
+        with one_card.in_run(turn), one_card.delivering_for("Vrbo check"):
+            return asyncio.run(pipeline.evaluate_and_dispatch(event, db_path=db))[1]
+
+    def seen(alert_id: int | None) -> None:
+        # Only a card its reader has opened is written over.
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE alerts SET status='read' WHERE id=?", (alert_id,))
+
+    first = run("t1", "Kissimmee house Vrbo check blocked by a bot page")
+    seen(first)
+    run("t2", "Kissimmee house Vrbo check blocked again this hour")
+    assert sent == [first]
+    seen(first)
+    run("t3", "Kissimmee house Vrbo check blocked: sign in and retry", needs="choice",
+        question="Retry now?", choices=["Yes", "No"])
+    assert sent == [first, first]
+    cards = [a for a in list_alerts(db_path=db) if a.status != "dismissed"]
+    assert len(cards) == 1 and cards[0].question == "Retry now?"

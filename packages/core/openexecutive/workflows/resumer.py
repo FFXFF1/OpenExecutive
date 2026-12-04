@@ -444,9 +444,13 @@ async def _execute_resume(
 
     run = _wf_persistence.get_run(row["run_id"], db_path=db_path) or {}
     owner = run.get("owner_person_id")
+    from openexecutive.alerts import one_card
+
+    # Its cards are still this run's, so only a later run restates them.
     with (
         pinned_viewer(viewer_for_person(owner) if owner is not None else NOBODY),
         private_run(str(run.get("workflow_name") or "")),
+        one_card.in_run(str(row["run_id"])),
     ):
         return await _drive_resume(row, claim, db_path=db_path)
 
@@ -652,7 +656,10 @@ async def _deliver_artifact(run_id: str, name: str, person_id: int, artifact: st
             artifact=artifact, person_id=person_id,
         )
         if message:
-            await handle_message_person({"person_id": person_id, "text": message})
+            from openexecutive.alerts import one_card
+
+            with one_card.delivering_for(name), one_card.in_run(run_id):
+                await handle_message_person({"person_id": person_id, "text": message})
     except Exception:
         logger.exception("resumer: run %s artifact delivery failed (run still done)", run_id)
 

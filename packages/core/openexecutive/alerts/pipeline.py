@@ -472,7 +472,11 @@ async def evaluate_and_dispatch(
             # The card it joined may now show the newer subject: its title
             # line is written again, whether or not anyone is told.
             card_talk.fill_new(survivor.id, db_path=path)
-        notify = event.as_written or decision.severity.value in _REDISPATCH_SEVERITIES
+        # A workflow's later run on the card an earlier run made (an hourly
+        # check still blocked) shows it as new on Home without telling them
+        # again; one that asks something, or a grave one, is told.
+        quiet = survivor is not None and one_card.quiet(alert, survivor, db_path=path)
+        notify = (event.as_written and not quiet) or decision.severity.value in _REDISPATCH_SEVERITIES
         if not notify or survivor is None:
             return decision, alert_id
         alert = survivor

@@ -965,7 +965,10 @@ def _capture_dms(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     sent: list[dict] = []
 
     async def _send(payload: dict) -> str:
-        sent.append(payload)
+        from openexecutive.alerts import one_card
+
+        # The run's message is the workflow's and this run's (alerts.one_card).
+        sent.append({**payload, "conversation": one_card.chat_conversation(), "run": one_card._run.get()})
         return "{}"
 
     async def _message(**kw: str) -> str:
@@ -987,6 +990,7 @@ def test_resumed_scheduled_run_dms_its_artifact(monkeypatch: pytest.MonkeyPatch)
     assert asyncio.run(_process_resumable(datetime.now(UTC))) == 1
     assert len(sent) == 1 and sent[0]["person_id"] == 11
     assert sent[0]["text"].endswith(": # Final artifact")
+    assert sent[0]["conversation"] == "message:workflow:weekly_watch" and sent[0]["run"] == "res-1"
 
     # A run with no scheduled recipient delivers nothing.
     sent.clear()
