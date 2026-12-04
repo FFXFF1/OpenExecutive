@@ -490,14 +490,14 @@ def test_a_note_days_past_its_date_is_asked_about_and_names_nobody(monkeypatch: 
     )
     monkeypatch.setattr(history, "due_notes", lambda *_a, **_k: [note])
     block = history_brief.due_soon_block(1, date(2026, 12, 3))
-    assert "overdue since 2026-11-29, ask if it happened:" in block.text
+    assert "past its date (2026-11-29), ask the reader if they did it:" in block.text
     assert "(don't guess who 'him', 'her' or 'them' is)" in block.text
 
     yesterday = SimpleNamespace(**{**note.__dict__, "due_date": "2026-12-02", "counterpart": "Sam Rivera"})
     monkeypatch.setattr(history, "due_notes", lambda *_a, **_k: [yesterday])
     block = history_brief.due_soon_block(1, date(2026, 12, 3))
     assert "overdue since 2026-12-02: " in block.text
-    assert "ask if it happened" not in block.text and "don't guess who" not in block.text
+    assert "ask the reader" not in block.text and "don't guess who" not in block.text
 
     # A note whose own words name the person isn't marked.
     named = SimpleNamespace(**{**note.__dict__, "counterpart": "", "quote": "I'll send the price list to Dana on Friday",

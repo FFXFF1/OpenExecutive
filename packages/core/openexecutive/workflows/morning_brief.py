@@ -294,18 +294,24 @@ class MorningBriefWorkflow(Workflow):
         from openexecutive.memory.facts import render_teammate_changes
 
         teammate_changes = await asyncio.to_thread(render_teammate_changes, since)
+        # What the last delivered brief told the principal, item by item, and
+        # what this one would: an item told before and unchanged is one
+        # closing "Still open" line, not a sentence again (briefing.brief_items).
+        # It also holds the past-due notes already asked about, asked once.
+        from openexecutive.briefing import brief_items, brief_requests
+        from openexecutive.memory import history_brief
+
+        told = await asyncio.to_thread(brief_items.told, BRIEF_KIND)
         # Always in the loop: what the owner's own notes say is due, only on
         # the scheduler's delivery to them alone (never a chat run, whose
         # tool result lands in the turn's shared audit row and peer memory)
         # and only with their switch on.
-        from openexecutive.memory import history_brief
-
         owner_notes = history_brief.NotesBlock()
         if PRINCIPAL_DELIVERY.get():
             owner = await asyncio.to_thread(history_brief.owner_keeping_notes)
             if owner is not None:
                 owner_notes = await asyncio.to_thread(
-                    history_brief.due_soon_block, owner.id, history_brief.local_today(now),
+                    history_brief.due_soon_block, owner.id, history_brief.local_today(now), told,
                 )
         # The first week's GETTING STARTED block (goals, departments with no
         # leader and, on the delivery to the principal alone, who wrote to
@@ -348,12 +354,6 @@ class MorningBriefWorkflow(Workflow):
 
         handled = brief_state.handled_since(since)
         pending_suggestions = brief_state.pending_watch_suggestions()
-        # What the last delivered brief told the principal, item by item, and
-        # what this one would: an item told before and unchanged is one
-        # closing "Still open" line, not a sentence again (briefing.brief_items).
-        from openexecutive.briefing import brief_items, brief_requests
-
-        told = await asyncio.to_thread(brief_items.told, BRIEF_KIND)
         # The newest raised line, as the teammate brief does: a line filed on
         # a day nothing else changed is news; one told or expiring is not.
         raised_lines = (
@@ -527,6 +527,9 @@ class MorningBriefWorkflow(Workflow):
                 "brief_items": {
                     **brief_items.item_states(today_data, rendered, told, artifact_text),
                     **asks,
+                    # Past-due notes this brief asked about (or asked
+                    # before): not asked again.
+                    **history_brief.asked_told(owner_notes, told, artifact_text),
                 },
             },
         )

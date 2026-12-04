@@ -154,6 +154,12 @@ def _mentioned(text: object, said: str | None) -> bool:
     return hits >= min(2, len(words))
 
 
+def mentioned(text: object, said: str | None) -> bool:
+    """Whether the delivered brief ``said`` mentions ``text``, in its own
+    words (see :func:`_mentioned`)."""
+    return _mentioned(text, said)
+
+
 def item_states(
     today_data: dict[str, Any],
     rendered: str | None = None,
@@ -398,6 +404,7 @@ __all__ = [
     "goal_key",
     "goal_state",
     "item_states",
+    "mentioned",
     "person_key",
     "person_state",
     "record",
