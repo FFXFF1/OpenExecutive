@@ -61,7 +61,7 @@ import {
   type ChatPeople,
   type LiveChatEvent,
 } from "@/lib/api";
-import { joinDictation } from "@/lib/dictation";
+import { betterDictation, joinDictation, type PlacedDictation } from "@/lib/dictation";
 import { initials } from "@/lib/initials";
 import {
   applyLiveEvent,
@@ -193,6 +193,8 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   // words go after it), and the browser's guess at the latest words, drawn
   // tinted after the box's text until they settle.
   const dictationBaseRef = useRef<string | null>(null);
+  // Where the live words went, for the written-out version that follows.
+  const dictationPlacedRef = useRef<PlacedDictation | null>(null);
   const [dictating, setDictating] = useState(false);
   const [heardPending, setHeardPending] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -2081,14 +2083,22 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                   setHeardPending(pending);
                 }}
                 onText={(text) => {
-                  // The written-out words replace the live ones.
-                  const base = dictationBaseRef.current;
+                  const base = dictationBaseRef.current ?? input;
                   dictationBaseRef.current = null;
                   setDictating(false);
                   setHeardPending("");
-                  setInput((prev) => joinDictation(base ?? prev, text));
+                  const placed = joinDictation(base, text);
+                  dictationPlacedRef.current = { base, placed };
+                  setInput(placed);
                   setFileError(null);
                   textareaRef.current?.focus();
+                }}
+                onBetter={(_heard, better) => {
+                  // The written-out words replace the live ones, unless
+                  // the box changed since they went in.
+                  const placed = dictationPlacedRef.current;
+                  dictationPlacedRef.current = null;
+                  setInput((prev) => betterDictation(prev, placed, better));
                 }}
                 onError={setFileError}
               />

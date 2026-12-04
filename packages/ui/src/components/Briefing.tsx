@@ -53,7 +53,7 @@ import { REPLIES_WAITING_TIP, ReplyCardItem, useReplyCards } from "./RepliesWait
 import { CouncilMark } from "./BrandMark";
 import Icon from "./Icon";
 import MicButton from "./MicButton";
-import { joinDictation } from "@/lib/dictation";
+import { betterDictation, joinDictation, type PlacedDictation } from "@/lib/dictation";
 import { MonitoringPanelBody } from "./briefing/AwarenessPanels";
 import DoneForYou from "./briefing/DoneForYou";
 import TakeOn from "./briefing/TakeOn";
@@ -149,6 +149,8 @@ export default function Briefing({ onContinue, onOpenChat, onAttach, showHeader 
   // started listening, the browser's guess at the latest words, and a
   // message when the mic can't hear.
   const askBaseRef = useRef<string | null>(null);
+  // Where the live words went, for the written-out version that follows.
+  const askPlacedRef = useRef<PlacedDictation | null>(null);
   const [askDictating, setAskDictating] = useState(false);
   const [askHeardPending, setAskHeardPending] = useState("");
   const [askMicError, setAskMicError] = useState<string | null>(null);
@@ -883,14 +885,22 @@ export default function Briefing({ onContinue, onOpenChat, onAttach, showHeader 
                   setAskHeardPending(pending);
                 }}
                 onText={(text) => {
-                  // The written-out words replace the live ones.
-                  const base = askBaseRef.current;
+                  const base = askBaseRef.current ?? askText;
                   askBaseRef.current = null;
                   setAskDictating(false);
                   setAskHeardPending("");
-                  setAskText((prev) => joinDictation(base ?? prev, text));
+                  const placed = joinDictation(base, text);
+                  askPlacedRef.current = { base, placed };
+                  setAskText(placed);
                   setAskMicError(null);
                   askInputRef.current?.focus();
+                }}
+                onBetter={(_heard, better) => {
+                  // The written-out words replace the live ones, unless
+                  // the box changed since they went in.
+                  const placed = askPlacedRef.current;
+                  askPlacedRef.current = null;
+                  setAskText((prev) => betterDictation(prev, placed, better));
                 }}
                 onError={setAskMicError}
               />

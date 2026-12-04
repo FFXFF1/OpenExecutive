@@ -10,6 +10,22 @@ export function joinDictation(existing: string, heard: string): string {
   return /\s$/.test(existing) ? existing + words : `${existing} ${words}`;
 }
 
+/** Where the live words went when the mic stopped: the box before them
+ *  (`base`) and the box with them (`placed`). */
+export interface PlacedDictation {
+  base: string;
+  placed: string;
+}
+
+/** The box once the written-out version of a recording arrives. The live
+ *  words went in as soon as the mic stopped; the written-out ones replace
+ *  them only while the box still holds exactly what was put there, so
+ *  anything typed or sent in the meantime stays as it is. */
+export function betterDictation(current: string, placed: PlacedDictation | null, better: string): string {
+  if (!placed || current !== placed.placed || !better.trim()) return current;
+  return joinDictation(placed.base, better);
+}
+
 // Chrome and Firefox record webm, Safari mp4. The first the browser takes.
 const RECORDING_TYPES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
 

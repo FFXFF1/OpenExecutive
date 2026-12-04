@@ -4,9 +4,12 @@
 // what was heard goes into the message box to read, fix and send. A short
 // rising tone says it's listening and a falling one that it stopped. Where
 // the browser has its own speech recognition (Chrome, Edge, Safari), the
-// words show up while the person talks (`onLive`); when they stop, the
-// recording is written out as before and that version replaces the live
-// words. Without it (Firefox) the words come after stopping. Where speech
+// words show up while the person talks (`onLive`); when they stop, those
+// words go into the box at once (`onText`) and the box is free again, while
+// the recording is written out in the background: that version comes later
+// (`onBetter`), to replace the live words only if the box wasn't touched.
+// Without live words (Firefox, or a parent with no `onBetter`) the box waits
+// for the written-out words after stopping. Where speech
 // to text isn't set up here (no key that hears audio), the browser's own
 // recognition alone writes out the words (`alone`), so the mic still works
 // in Chrome, Edge and Safari. Hidden only when neither can hear.
@@ -37,6 +40,11 @@ interface Props {
   onLive?: (settled: string, pending: string) => void;
   /** The words heard, once it stops. Empty when nothing was heard. */
   onText: (text: string) => void;
+  /** With live words: `onText` got them as soon as it stopped, and this
+   *  brings the written-out version of the same recording (`heard` is what
+   *  `onText` got) when it's ready. Not called when writing it out fails,
+   *  heard nothing, or another recording started meanwhile. */
+  onBetter?: (heard: string, better: string) => void;
   onError: (message: string | null) => void;
 }
 
@@ -59,7 +67,7 @@ function browserRecognition(): RecognitionCtor | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
-export default function MicButton({ disabled, onLive, onText, onError }: Props) {
+export default function MicButton({ disabled, onLive, onText, onBetter, onError }: Props) {
   const [maxSeconds, setMaxSeconds] = useState<number | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
   // No speech to text here: the browser's recognition alone hears it.
@@ -75,6 +83,13 @@ export default function MicButton({ disabled, onLive, onText, onError }: Props) 
   const restartRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // What the browser heard, kept for when the written-out version fails.
   const heardRef = useRef("");
+  // Counts recordings: a written-out version still on its way when another
+  // recording starts (or the page goes) is dropped.
+  const takeRef = useRef(0);
+  // Live words stopped before the recording did (Android after a pause, or
+  // an error): they aren't the whole recording, so the box waits for the
+  // written-out words as before.
+  const liveCutRef = useRef(false);
   // For leaving mid-recording: the box keeps what was heard and unlocks.
   const onTextRef = useRef(onText);
   useEffect(() => {
@@ -157,6 +172,7 @@ export default function MicButton({ disabled, onLive, onText, onError }: Props) 
   // Leaving the page mid-recording lets the microphone go.
   useEffect(
     () => () => {
+      takeRef.current += 1;
       clearTimer();
       stopRecognition();
       if (aloneRef.current) {
@@ -232,6 +248,7 @@ export default function MicButton({ disabled, onLive, onText, onError }: Props) 
         if (recognitionRef.current !== rec) return;
         recognitionRef.current = null;
         if (failed || restarts >= maxRestarts) {
+          liveCutRef.current = true;
           if (by) finishAlone(failed);
           return;
         }
@@ -297,6 +314,20 @@ export default function MicButton({ disabled, onLive, onText, onError }: Props) 
         setPhase("idle");
         return;
       }
+      if (heard.trim() && onBetter && !liveCutRef.current) {
+        // The live words go in now and the box is free; the written-out
+        // version follows when it's ready.
+        onText(heard);
+        setPhase("idle");
+        const take = takeRef.current;
+        try {
+          const text = await transcribeRecording(recording, recordingFilename(mime));
+          if (take === takeRef.current && text.trim()) onBetter(heard, text);
+        } catch {
+          // The live words are already in the box.
+        }
+        return;
+      }
       setPhase("hearing");
       try {
         const text = await transcribeRecording(recording, recordingFilename(mime));
@@ -315,6 +346,8 @@ export default function MicButton({ disabled, onLive, onText, onError }: Props) 
     };
     recorderRef.current = rec;
     heardRef.current = "";
+    takeRef.current += 1;
+    liveCutRef.current = false;
     rec.start();
     onLive?.("", "");
     listen();
@@ -326,7 +359,7 @@ export default function MicButton({ disabled, onLive, onText, onError }: Props) 
       setElapsed(secs);
       if (secs >= maxSeconds) stop();
     }, 250);
-  }, [alone, maxSeconds, onError, onLive, onText, stop, listen]);
+  }, [alone, maxSeconds, onBetter, onError, onLive, onText, stop, listen]);
 
   if (maxSeconds === null) return null;
 
