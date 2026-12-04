@@ -1309,3 +1309,31 @@ test("a click at a point reaches the control inside a page's components", () => 
   // Its click is heard outside the component, as a person's is.
   assert.ok(content.includes("{ bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: window }"));
 });
+
+test("a sign-in box with no form is sent by its own button, never another way to sign in", () => {
+  const content = readFileSync(new URL("../../extension/content.js", import.meta.url), "utf8");
+  const fill = content.slice(content.indexOf("function fillSignIn"), content.indexOf("function sendForm"));
+  assert.ok(fill.includes("after: () => sendForm(last)"), "the chat's fill sends what was typed");
+  const send = content.slice(content.indexOf("function sendForm"), content.indexOf("function setValue"));
+  assert.ok(send.includes("if (el.form) {"), "Enter for a box its form owns");
+  assert.ok(send.includes("all.find(sends) || (depth < 4 ? all.find(says) : undefined)"), "a submit button first; one that only says so near the box");
+  assert.ok(send.includes('b.getAttribute("type") === "submit"'), "only a written submit type, not a bare <button>");
+  assert.ok(!send.includes('b.type === "submit"'), "a bare <button> (an eye toggle) is not a submit button");
+  assert.ok(send.includes("google|apple|microsoft|facebook|passkey"), "never Continue with Google and the like");
+  const other = new RegExp(send.match(/const other = \/(.+)\/i;/)[1], "i");
+  for (const ok of ["Sign in to Shopify", "Log in to Lessons", "Continue", "Verify"]) assert.ok(!other.test(ok), ok);
+  for (const no of ["Continue with Google", "Show password", "Resend code", "Sign up", "Continue shopping", "Forgot password?"]) assert.ok(other.test(no), no);
+  assert.ok(send.includes("show|hide|forgot"), "never Show password or Forgot password");
+  assert.ok(send.includes("&& !x.form &&"), "never another form's button");
+  assert.ok(send.includes("off() ? pressEnter(el) : click(go)"), "a button still disabled gets Enter instead");
+});
+
+test("a hand-over asked in the chat stays in the background until they ask to see it", () => {
+  const bg = readFileSync(new URL("../../extension/background.js", import.meta.url), "utf8");
+  const hand = bg.slice(bg.indexOf("async function handOver("), bg.indexOf("async function bringUp"));
+  assert.ok(hand.includes("if (args.front !== false) await bringUp(tab);"), "asked in the chat, the page stays where it is");
+  assert.ok(!hand.includes("chrome.windows.update"), "nothing else brings it up");
+  const show = bg.slice(bg.indexOf("async function showHandover"), bg.indexOf("async function handoverForm"));
+  assert.ok(show.includes("all[t].id === id") && show.includes("await bringUp(tab);"), "only the tab of that hand-over, by its id");
+  assert.ok(bg.includes('if (action === "hand_over_show") return await showHandover(args, origins);'));
+});

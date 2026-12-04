@@ -84,6 +84,8 @@ async def test_done_carries_the_turn_on_and_closes_its_card(alerts_db: Path, cha
     run, step = await _handed({"need": "sign in to Shop", "task": "buy the blue hat"})
     assert step["action"] == "hand_over"
     assert step["args"]["need"] == "sign in to Shop" and step["args"]["window"] == "side"
+    # Not asked in the chat (its card goes first): the page comes up in front of them.
+    assert "front" not in step["args"]
     handover = browser_handover.get(step["args"]["id"])
     assert handover is not None and handover.card_id is not None
     card = alert_store.get_alert(handover.card_id)
@@ -544,6 +546,8 @@ async def test_the_chat_asks_first_and_the_card_waits(
     run, step = await _start_in_chat("enter the code from your phone")
     # The hand-over took the id the chat was shown, so the chat's Done answers it.
     assert step["args"]["id"] == ask["id"]
+    # Asked in the chat they are in: the page stays where it is in their browser.
+    assert step["args"]["front"] is False
     handover = browser_handover.get(ask["id"])
     assert handover is not None and handover.in_chat
     await asyncio.sleep(0.05)
@@ -779,3 +783,34 @@ def test_the_executives_browser_tools_can_never_fill_a_sign_in() -> None:
     names = set(browser_tools.TOOLS)
     assert not any(name.removeprefix("browser_") in {"signin_fields", "signin_fill", "fill"} for name in names)
     assert {"signin_fields", "signin_fill"} <= browser_relay.ACTIONS
+
+
+def test_open_it_in_my_browser_brings_up_only_their_own_open_hand_over(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = client.pid  # type: ignore[attr-defined]
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def extension(person_id: int, action: str, args: dict[str, Any], **_: Any) -> dict[str, Any]:
+        sent.append((action, args))
+        return {"ok": True, "done": True}
+
+    monkeypatch.setattr(browser_relay, "run", extension)
+    handover = browser_handover.start(pid, "sign in")
+    assert client.post(f"/browser/hand-over/{handover.id}/show").json() == {"ok": True}
+    assert sent == [("hand_over_show", {"id": handover.id})]
+    other = browser_handover.start(pid + 1, "sign in")
+    assert client.post(f"/browser/hand-over/{other.id}/show").status_code == 404
+    browser_handover.finish(handover.id, pid, "done")
+    assert client.post(f"/browser/hand-over/{handover.id}/show").status_code == 404
+    assert len(sent) == 1
+
+    async def gone(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise browser_relay.NotConnected()
+
+    monkeypatch.setattr(browser_relay, "run", gone)
+    again = browser_handover.start(pid, "sign in")
+    got = client.post(f"/browser/hand-over/{again.id}/show").json()
+    assert got["ok"] is False and got["error"]
+    assert "hand_over_show" in browser_relay.ACTIONS
+    assert not any(name.removeprefix("browser_") == "hand_over_show" for name in browser_tools.TOOLS)

@@ -58,6 +58,8 @@ ACTIONS = frozenset({
     # Hand the task over to the person (``browser.handover``), and
     # take the bar down when they said Done somewhere else.
     "hand_over", "hand_over_end",
+    # Bring a page handed over in a chat up in front of them, when they ask.
+    "hand_over_show",
     # The chat's sign-in form for a page handed over to them: its sign-in
     # boxes, and what the person typed in that form. Only the person's own
     # form (``api/routes/browser.py``) sends these, never a browser tool.

@@ -453,7 +453,43 @@
     }
     if (!filled) return { now: { ok: false, error: "The sign-in boxes on the page changed. Look at it again." } };
     const done = { ok: true, done: true, filled };
-    return args.submit === true ? { now: done, after: () => pressEnter(last) } : { now: done };
+    return args.submit === true ? { now: done, after: () => sendForm(last) } : { now: done };
+  }
+
+  // Send what was typed in a sign-in box: Enter for a box its form owns. A box
+  // inside a component often has no form, and Enter does nothing there: the
+  // nearest box around it (a few levels up) with a button that sends it, else
+  // Enter for the component to hear. A button with a written type="submit"
+  // first (a bare <button> counts as submit in HTML, so a "Show password" eye
+  // would too), else one that says it signs in; never one that signs in
+  // another way ("Continue with Google", "Use a passkey") or does something
+  // else ("Show", "Forgot password?", "Back").
+  function sendForm(el) {
+    if (el.form) {
+      pressEnter(el);
+      return;
+    }
+    const other = /\b(with|google|apple|microsoft|facebook|passkey|sso|single sign|show|hide|forgot|reset|back|cancel|shop|shopping|cart|checkout|resend|send (a )?new|sign ?up|register|create)\b/i;
+    const says = (b) => /sign in|log ?in|continue|next|submit|verify/i.test(labelOf(b)) && !other.test(labelOf(b));
+    const sends = (b) => b.getAttribute("type") === "submit" && !other.test(labelOf(b));
+    // Never a button of some other form on the page (a search box, a newsletter).
+    const buttons = (box) => OE.deepFind(box, (x) => x.matches("button, input[type=submit], [role=button]") && !x.form && visible(x), 50);
+    let box = OE.composedParent(el);
+    for (let depth = 0; box && box !== document.body && depth < 6; depth += 1) {
+      const all = buttons(box);
+      // A button that only says it signs in counts near the box (four levels).
+      const go = all.find(sends) || (depth < 4 ? all.find(says) : undefined);
+      if (go) {
+        // A component may enable its button only once it re-renders with
+        // what was typed: wait a moment, and press Enter if it still can't.
+        const off = () => go.disabled === true || go.getAttribute("aria-disabled") === "true";
+        if (off()) setTimeout(() => (off() ? pressEnter(el) : click(go)), 300);
+        else click(go);
+        return;
+      }
+      box = OE.composedParent(box);
+    }
+    pressEnter(el);
   }
 
   function setValue(el, text) {

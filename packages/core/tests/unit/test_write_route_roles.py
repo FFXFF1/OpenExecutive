@@ -221,6 +221,7 @@ EVERYONE: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/watchlist/{slug}/decline"),
     ("POST", "/browser/steps/{step_id}"), ("POST", "/browser/hand-over/{handover_id}"),
     ("POST", "/browser/hand-over/{handover_id}/fill"),
+    ("POST", "/browser/hand-over/{handover_id}/show"),
     ("POST", "/audit/log"),
     # Webhooks verify their own callers.
     ("POST", "/webhook/google-chat"), ("POST", "/webhook/telegram"), ("POST", "/webhook/slack"),

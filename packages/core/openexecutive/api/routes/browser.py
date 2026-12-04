@@ -30,6 +30,9 @@ as that person, through the UI's backend proxy:
                                  typed in that form, typed into those boxes on that site (and
                                  Enter): {ok, filled?, error?}. Never kept, logged or shown to
                                  the Executive
+  POST /browser/hand-over/{id}/show
+                               — {ok, error?}: the page handed over in a chat brought up in
+                                 front of them (a chat's hand-over leaves it where it is)
   POST /browser/hand-over/{id} — {outcome: "done" | "stop" | "auto"}: they pressed Done or Stop
                                  on the "Waiting on you" bar or the chat's ask
                                  (``browser.handover``), or
@@ -353,3 +356,17 @@ async def hand_over_fill(handover_id: str, request: Request) -> dict[str, Any]:
         return {"ok": False, "error": str(result.get("error") or "That didn't go in.")[:300]}
     filled = result.get("filled")
     return {"ok": True, "filled": filled if isinstance(filled, int) and not isinstance(filled, bool) else 0}
+
+
+@router.post("/hand-over/{handover_id}/show")
+async def hand_over_show(handover_id: str, request: Request) -> dict[str, Any]:
+    """The page handed over to them in a chat, brought up in front of them in
+    their own browser ("Open it in my browser" on the chat's ask). A chat's
+    hand-over leaves the page where it is until they ask."""
+    _on()
+    person = _caller(request)
+    _open_hand_over(handover_id, person.id)
+    result = await _form_step(person.id, "hand_over_show", {"id": handover_id})
+    if not result.get("ok"):
+        return {"ok": False, "error": str(result.get("error") or "Your browser didn't answer.")[:300]}
+    return {"ok": True}

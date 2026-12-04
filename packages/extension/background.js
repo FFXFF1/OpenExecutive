@@ -1030,11 +1030,10 @@ async function handOver(args, relayTab, own, side, origins, chat = "") {
     return { ok: false, error: "That's Open Executive itself: tell them in chat what to do there." };
   }
   if (OE.blockedUrl(tab.url)) return { ok: false, error: "That page can't be used by the extension." };
-  // In front of them: un-minimized (a workflow's own window), focused.
-  const win = await chrome.windows.get(tab.windowId);
-  if (win.state === "minimized") await chrome.windows.update(win.id, { state: "normal" });
-  await chrome.tabs.update(tab.id, { active: true });
-  await chrome.windows.update(tab.windowId, { focused: true });
+  // In front of them (a workflow's own window, un-minimized, focused),
+  // unless the chat they are in asks it (`front: false`): the page stays where
+  // it is, and the chat's ask brings it up when they want (hand_over_show).
+  if (args.front !== false) await bringUp(tab);
   const form = await sendToPage(tab.id, { type: "signin" }).catch(() => null);
   const all = await handovers();
   all[tab.id] = {
@@ -1048,6 +1047,29 @@ async function handOver(args, relayTab, own, side, origins, chat = "") {
   await sendToPage(tab.id, { type: "handover_show", id, need }).catch(() => undefined);
   // The server takes the page's own Done only for a sign-in hand-over.
   return { ok: true, done: true, url: tab.url, title: tab.title, sign_in: all[tab.id].signIn };
+}
+
+async function bringUp(tab) {
+  const win = await chrome.windows.get(tab.windowId);
+  if (win.state === "minimized") await chrome.windows.update(win.id, { state: "normal" });
+  await chrome.tabs.update(tab.id, { active: true });
+  await chrome.windows.update(tab.windowId, { focused: true });
+}
+
+// A page handed over in a chat, brought up in front of them when they ask
+// ("Open it in my browser" on the chat's ask), by its hand-over's id.
+async function showHandover(args, origins) {
+  const id = String(args.id || "").slice(0, 64);
+  const all = await handovers();
+  const tabId = Number(Object.keys(all).find((t) => all[t] && all[t].id === id));
+  if (!id || !Number.isInteger(tabId)) return { ok: false, error: "That one already finished." };
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab) return { ok: false, error: "That page was closed." };
+  if (OE.onConnected(tab.url, origins) || OE.blockedUrl(tab.url)) {
+    return { ok: false, error: "That page can't be used by the extension." };
+  }
+  await bringUp(tab);
+  return { ok: true, done: true };
 }
 
 // The chat's sign-in form for a page handed over to them: the sign-in boxes
@@ -1163,6 +1185,7 @@ async function run(step, relayTab, late = { on: false }) {
   if (action === "hand_over") return await handOver(args, relayTab, own, side, origins, chat);
   if (action === "hand_over_end") return await endHandover(String(args.id || ""));
   if (action === "signin_fields" || action === "signin_fill") return await handoverForm(action, args, origins, late);
+  if (action === "hand_over_show") return await showHandover(args, origins);
   if (action === "tabs") {
     const tab = await targetTab(own, side, chat);
     // From a chat: every window, so a page it opened (or one they point to)

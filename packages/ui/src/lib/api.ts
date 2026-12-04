@@ -532,6 +532,21 @@ export async function answerHandOver(id: string, outcome: "done" | "stop"): Prom
   }
 }
 
+// "Open it in my browser" on the chat's ask: the page handed over in the chat
+// (left where it is in their browser) brought up in front of them.
+export async function showHandOver(id: string): Promise<{ ok: boolean; error?: string }> {
+  const failed = { ok: false, error: "Your browser didn't answer. Open the page there to do it." };
+  try {
+    const res = await fetch(`${API_BASE}/browser/hand-over/${encodeURIComponent(id)}/show`, { method: "POST" });
+    if (res.status === 404) return { ok: false, error: "It isn't open in your browser right now." };
+    if (!res.ok) return failed;
+    const body = await res.json().catch(() => ({}));
+    return body.ok === true ? { ok: true } : { ok: false, error: typeof body.error === "string" ? body.error : failed.error };
+  } catch {
+    return failed;
+  }
+}
+
 // Hand a message to the turn that is still running, so its answer takes it
 // into account. False when the turn won't take it (finished, stopped, full):
 // the caller then sends it as the next turn.
