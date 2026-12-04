@@ -63,6 +63,7 @@ from openexecutive.api.routes import (
     today,
     version,
     watchlist,
+    work_folder,
     worked_out,
     workflow_designer,
     workflow_offers,
@@ -1017,6 +1018,7 @@ def create_app() -> FastAPI:
     app.include_router(saved_tools.router, tags=["workflows"])
     app.include_router(workflow_offers.router, tags=["workflows"])
     app.include_router(python_jobs.router, tags=["workflows"])
+    app.include_router(work_folder.router, tags=["workflows"])
     app.include_router(evals.router, tags=["evals"])
     app.include_router(episodic.router, tags=["memories"])
     app.include_router(review.router, tags=["review"])

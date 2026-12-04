@@ -850,6 +850,52 @@ export async function uploadDocument(
   return res.json();
 }
 
+/** A file in a work folder (api/routes/work_folder.py). */
+export interface WorkFile {
+  name: string;
+  bytes: number;
+  made_at: string;
+  made_by: string;
+  made_in: string;
+  used_at: string | null;
+  used_by: string | null;
+  used_in: string | null;
+}
+
+export type WorkFolderScope = "yours" | "company";
+
+export async function listWorkFolder(): Promise<Record<WorkFolderScope, WorkFile[]>> {
+  const res = await fetch(`${API_BASE}/work-folder`);
+  if (!res.ok) throw new Error("Couldn't load the work folder");
+  return res.json();
+}
+
+export function workFileUrl(scope: WorkFolderScope, name: string): string {
+  return `${API_BASE}/work-folder/${scope}/${encodeURIComponent(name)}`;
+}
+
+export async function removeWorkFile(scope: WorkFolderScope, name: string): Promise<void> {
+  const res = await fetch(workFileUrl(scope, name), { method: "DELETE" });
+  if (!res.ok && res.status !== 404) throw new Error(`Couldn't remove ${name}`);
+}
+
+export async function addWorkFiles(files: File[], scope: WorkFolderScope = "yours"): Promise<string[]> {
+  const form = new FormData();
+  for (const f of files) form.append("files", f);
+  const res = await fetch(`${API_BASE}/work-folder/${scope}`, { method: "POST", body: form });
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const data = await res.json();
+      if (typeof data?.detail === "string") detail = data.detail;
+    } catch {
+      // not JSON
+    }
+    throw new Error(detail || "Couldn't add the files");
+  }
+  return (await res.json()).kept;
+}
+
 export interface CompanyDoc {
   filename: string;
   size_bytes: number;

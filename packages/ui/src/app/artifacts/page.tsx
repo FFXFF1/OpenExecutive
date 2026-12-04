@@ -476,6 +476,11 @@ export default function ArtifactsPage() {
             </h1>
             <p className="text-[15px] text-fg-muted">
               Documents, drafts and workflow outputs the Executive made for you. Archive what you&apos;re done with.
+              Files it keeps between jobs are in your{" "}
+              <Link href="/work-folder" className="font-medium text-accent hover:underline">
+                work folder
+              </Link>
+              .
             </p>
           </div>
           <div className="mb-6 flex flex-wrap items-center gap-2">

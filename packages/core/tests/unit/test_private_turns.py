@@ -1508,7 +1508,24 @@ def test_load_mcp_server_on_a_private_turn_is_told_not_dropped(roster: SimpleNam
     gateway.load_mcp_server.assert_awaited_once()
 
 
-@pytest.mark.parametrize("tool", ["run_python_job", "find_in_app"])
+def test_an_unattended_run_runs_a_python_job(roster: SimpleNamespace) -> None:
+    # Background work runs jobs (the work folder keeps their files): a job
+    # with no sites reaches nothing, so it runs without a card.
+    from openexecutive.orchestrator import executive as executive_module
+
+    handler = AsyncMock(return_value=json.dumps({"result": "ok"}))
+    session = Session(session_id="inbox:t1", unattended=True, caller_person_id=roster.principal)
+    tool_use = SimpleNamespace(type="tool_use", id="tu-1", name="run_python_job", input={"code": "1"})
+    with (
+        patch.dict(executive_module._ALL_SKILL_HANDLERS, {"run_python_job": handler}),
+        patch("openexecutive.orchestrator.levels.hold_many", side_effect=AssertionError("no card")),
+        patch("openexecutive.workflows.python_job.available", return_value=True),
+    ):
+        _run_loop(session, [tool_use])
+    handler.assert_awaited_once()
+
+
+@pytest.mark.parametrize("tool", ["find_in_app"])
 def test_a_step_only_the_turn_reads_never_waits_on_a_card(roster: SimpleNamespace, tool: str) -> None:
     # A run nobody is chatting in (doing what an email asks) calls a step
     # whose result only that turn reads: by the time anyone could tap

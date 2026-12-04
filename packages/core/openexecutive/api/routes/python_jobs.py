@@ -3,9 +3,10 @@
   GET /python-jobs/running?session_id= — long jobs still running in a chat
   GET /python-jobs/{job_id}/{name} — download one file a job wrote
 
-The Executive links these in its reply. They are the principal's alone, like
-the jobs themselves (``run_python_job`` is offered only on their own turns),
-and served as downloads that a browser never renders in the app's origin.
+The Executive links these in its reply. They are the files of the person the
+job ran for (``python_job.job_owner``), or the company's for work that is
+nobody's, and served as downloads that a browser never renders in the app's
+origin.
 """
 from __future__ import annotations
 
@@ -33,14 +34,29 @@ def running_jobs(session_id: str, request: Request) -> dict[str, list[dict[str, 
     return {"jobs": python_job_later.running(session_id)}
 
 
+def _sees(request: Request, owner: str | None) -> bool:
+    """Whether the caller sees files kept for ``owner`` (``job_owner``)."""
+    from openexecutive.api.routes.people import caller_is_principal
+    from openexecutive.workflows import work_folder
+
+    if not owner:
+        # Nobody's on the team, or kept before jobs recorded whose they are:
+        # the owner's, as every job's files were before.
+        return caller_is_principal(request)
+    return work_folder.caller_sees(request, owner)
+
+
 @router.get("/python-jobs/{job_id}/{name}")
 def download_job_file(job_id: str, name: str, request: Request) -> FileResponse:
-    from openexecutive.api.routes.people import caller_is_principal
-    from openexecutive.workflows.python_job import result_file
+    from openexecutive.workflows.python_job import job_owner, job_viewer, result_file
 
-    if not caller_is_principal(request):
-        raise HTTPException(status_code=403, detail="Only the account owner can download these.")
-    path = result_file(job_id, name)
+    # Privacy: a job's files show only to the person it ran for (the
+    # company's to anyone on the team); to anyone else they don't exist.
+    # The reply showing them may be someone else's (the person who started
+    # another's workflow): they see them too.
+    viewer = job_viewer(job_id)
+    shown = _sees(request, job_owner(job_id)) or (viewer is not None and _sees(request, viewer))
+    path = result_file(job_id, name) if shown else None
     if path is None:
         raise HTTPException(status_code=404, detail="No such file, or it has expired.")
     return FileResponse(

@@ -2026,6 +2026,13 @@ SOLO_UNATTENDED_WITHHELD_TOOLS: frozenset[str] = frozenset({
 })
 
 
+# What the Executive's own passes (reflection, research) never get, though
+# other unattended runs (a scheduled run, a workflow step) do: Python jobs.
+# Those passes build from the full list and read mail with nobody's run
+# behind them, as before jobs left chat.
+PASS_WITHHELD_TOOLS: frozenset[str] = frozenset({"run_python_job"})
+
+
 # What NO unattended run gets, in either mode: the scheduler's proactive
 # trigger (a chat-loop run on a Session with `unattended=True`), reflection and
 # research. These are the principal's own decisions, and those runs have
@@ -2036,13 +2043,10 @@ SOLO_UNATTENDED_WITHHELD_TOOLS: frozenset[str] = frozenset({
 # person's own request, never something stored text talks an unattended run
 # into (its handler refuses an unattended session too).
 UNATTENDED_WITHHELD_TOOLS: frozenset[str] = frozenset({
-    # Library work on files (workflows/python_job.py): the principal's own
-    # turns only; research synthesis and reflection build from the full list.
-    "run_python_job",
     # Saving files into the company's Drive (orchestrator/file_tools.py): the
     # principal asks for it, never stored text.
     "save_file",
-    # Its sibling, for the reason this whole set exists: an unattended run's
+    # run_script, for the reason this whole set exists: an unattended run's
     # context is stored or inbound text with nobody watching, and run_script
     # turns one instruction in it into a program spending the run's own tool
     # budget (CHAT_SCRIPT_MAX_CALLS, default 200). A workflow's own action step
@@ -2525,7 +2529,7 @@ def unattended_toolkit(
 
     leading = take_the_lead.executive_on()
     tools = filter_tools_for_workspace_mode(tools, mode)
-    tools = [t for t in tools if t.get("name", "") not in UNATTENDED_WITHHELD_TOOLS]
+    tools = [t for t in tools if t.get("name", "") not in UNATTENDED_WITHHELD_TOOLS | PASS_WITHHELD_TOOLS]
     if mode == "solo" and not leading:
         tools = [t for t in tools if t.get("name", "") not in SOLO_UNATTENDED_WITHHELD_TOOLS]
     offered = handlers_for_offered_tools(tools, handlers)

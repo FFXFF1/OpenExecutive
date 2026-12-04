@@ -155,6 +155,12 @@ def _hold_as_mail_read() -> None:
         pinned.read_mail = pinned.touched_mail = pinned.unchecked_mail = True
 
 
+def note_mail_file_used() -> None:
+    """A file made on a turn that read mail is being used (a work folder
+    file): the turn counts as having read mail, as with a ``file:`` one."""
+    _hold_as_mail_read()
+
+
 def turn_used_mail_files() -> bool:
     """Whether this turn read mail or used a mail file, so what it makes may
     carry the mail and counts as made from it."""
