@@ -163,9 +163,19 @@ async def look(person_id: int) -> bool:
         # a text's number can be one its sender picked, and nothing checks it
         # the way mail's sender is checked. The turn says so; Approvals weighs it.
         off_team = True
+        # Rufus (2026-12-03): the reply back into a conversation whose number
+        # is on People (a teammate's or a contact's) follows the person's
+        # level (``levels.known_texter_reply``); nothing else the text asks
+        # for does, since its number can be faked and the reply reaches only
+        # the number's real owner.
+        # By the conversation's own number only: a title that looks like a
+        # number can be a sender ID anyone picks.
+        reply_to = conv.id if len(texts.digits(conv.number or "")) >= 7 and await asyncio.to_thread(
+            texts.known_person, conv,
+        ) is not None else ""
         before = await asyncio.to_thread(texts.last_send_id, person_id)
         try:
-            said = await _turn(person, prompt, off_team=off_team)
+            said = await _turn(person, prompt, off_team=off_team, reply_to=reply_to)
         except Exception as exc:
             # A failed turn (the model busy, the gateway down) leaves them
             # new, unless it already texted back: then a second look would
@@ -261,7 +271,7 @@ def last_line(said: str) -> str:
     return lines[-1]
 
 
-async def _turn(person: Any, prompt: str, *, off_team: bool = False) -> str:
+async def _turn(person: Any, prompt: str, *, off_team: bool = False, reply_to: str = "") -> str:
     """The person's Executive, unattended, for them alone. Returns what it said."""
     from openexecutive.audit.context import rows_for_person
     from openexecutive.onboarding.profile_builder import load_or_create_profile
@@ -277,6 +287,7 @@ async def _turn(person: Any, prompt: str, *, off_team: bool = False) -> str:
         run_for_person_id=None if person.is_principal else person.id,
         sender_off_team=off_team,
         answers_a_text=True,
+        texts_reply_to=reply_to,
     )
     executive = Executive(mcp_gateway=await ensure_active_gateway())
     # Their texts and what came of them are in their activity alone.

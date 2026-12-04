@@ -363,14 +363,16 @@ def rewritten_since(
 
 
 def rewritten_lines(
-    proposals: list[dict[str, Any]], since: datetime | None, limit: int = 10
+    proposals: list[dict[str, Any]], since: datetime | None, limit: int = 10,
+    *, owners: CardOwners | None = None,
 ) -> list[str]:
     """Bullet lines for the briefs' REWRITTEN block (one per rewritten open
     proposal): ``- <headline> — <review note>``. Shared by the morning brief
-    and the end-of-day digest so the two never drift."""
+    and the end-of-day digest so the two never drift. With ``owners``, a
+    card on someone else's list says whose it is in place of its link."""
     return [
         f"- {quoted(p.get('headline'), 160)} — {quoted(p.get('review_note'), 120)}"
-        + card_link(p)
+        + (owners.with_link(p) if owners else card_link(p))
         for p in rewritten_since(proposals, since)[:limit]
     ]
 
@@ -405,8 +407,92 @@ def card_link(p: dict[str, Any]) -> str:
     return f" — link: {url}" if url else ""
 
 
+def principal_person_id() -> int | None:
+    """The principal's person id, or None. Never raises."""
+    try:
+        from openexecutive.people.store import find_principal_person
+
+        principal = find_principal_person()
+    except Exception:
+        logger.debug("brief_state: principal lookup failed", exc_info=True)
+        return None
+    return principal.id if principal is not None else None
+
+
+class CardOwners:
+    """Whose list each card a brief names is on, said only when it is not
+    the reader's: the brief put a card routed to a teammate first under the
+    owner's **Do today**, with the review's "route" as the owner's job.
+    Names are read once per brief. A card routed to nobody is the
+    principal's (``api.routes.today``)."""
+
+    def __init__(self, reader_id: int | None) -> None:
+        self.reader_id = reader_id
+        self._names: dict[int, str] = {}
+
+    def _name(self, person_id: int) -> str:
+        if person_id not in self._names:
+            name = ""
+            try:
+                from openexecutive.people.store import get_person
+
+                person = get_person(person_id)
+                name = " ".join(str(getattr(person, "full_name", "") or "").split())[:60]
+            except Exception:
+                logger.debug("brief_state: owner name read failed", exc_info=True)
+            self._names[person_id] = name
+        return self._names[person_id]
+
+    def note(self, p: dict[str, Any]) -> str:
+        """`` [on Sam Rivera's list, not the reader's]`` for a card routed
+        to someone else, else ""."""
+        routed = p.get("routed_to_person_id")
+        if self.reader_id is None or not isinstance(routed, int) or routed == self.reader_id:
+            return ""
+        who = self._name(routed)
+        return f" [on {who}'s list, not the reader's]" if who else " [on a teammate's list, not the reader's]"
+
+    def with_link(self, p: dict[str, Any]) -> str:
+        """The owner note, or the card's link when it is the reader's own: a
+        teammate's card is not on the reader's Needs you, so its link opened
+        Home with nothing there."""
+        note = self.note(p)
+        return note if note else card_link(p)
+
+
+# The alert review's move for a card (``agents.alert_review.MOVES``), in the
+# briefs' words. It is what the Executive did or found, never the reader's
+# job (the brief turned "route" into "Route the third-party claim"). The
+# review stores the move whether or not it ran, so only a card's verdict
+# ("routed", "drafted") says it is done; the rest are worded so they are
+# true either way. "escalate" is the reader's decision, so the brief says
+# that instead.
+MOVE_WORDS: dict[str, str] = {
+    "route": "it belongs with whoever should handle it",
+    "nudge": "it waits on someone else",
+    "draft": "it needs a reply",
+    "suggest_workflow": "a workflow could handle it",
+    "merge": "it repeats another card",
+    "close": "it looks no longer needed",
+}
+_DONE_WORDS: dict[tuple[str, str], str] = {
+    ("route", "routed"): "I passed it to whoever should handle it",
+    ("draft", "drafted"): "I drafted a reply, waiting for an OK",
+}
+
+
+def move_words(p: dict[str, Any]) -> str:
+    """What the review did or found about card ``p``, or "" for none."""
+    move = str(p.get("recommended_move") or "")
+    return _DONE_WORDS.get((move, str(p.get("review_verdict") or ""))) or MOVE_WORDS.get(move, "")
+
+
 def carried_lines(
-    carried: list[dict[str, Any]], now: datetime, limit: int = CARRIED_LIMIT
+    carried: list[dict[str, Any]],
+    now: datetime,
+    limit: int = CARRIED_LIMIT,
+    *,
+    owners: CardOwners | None = None,
 ) -> list[str]:
     """The briefs' STILL OPEN FROM BEFORE block: one line per older open
     proposal, ``- <headline> — needs: <suggested action> (open Nd) — link:
@@ -424,7 +510,7 @@ def carried_lines(
         line += f" (open {days}d"
         if p.get("review_verdict") == "likely_stale":
             line += ", likely stale"
-        lines.append(line + ")" + card_link(p))
+        lines.append(line + ")" + (owners.with_link(p) if owners else card_link(p)))
     rest = len(carried) - limit
     if rest > 0:
         from openexecutive.alerts.card_refs import on_home_note
@@ -742,6 +828,10 @@ __all__ = [
     "scope_for",
     "since_for",
     "split_proposals",
+    "CardOwners",
+    "MOVE_WORDS",
+    "move_words",
+    "principal_person_id",
     "suppress_unchanged_enabled",
     "suppressed_line",
 ]

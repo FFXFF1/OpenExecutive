@@ -36,8 +36,8 @@ read is checked for attempts to steer the Executive
 (``outside_content.check_mail_read``, ``orchestrator.content_scan``):
 Careful holds all of it after any mail read; Balanced holds all of it only
 once a mail read was flagged or too big to check, or while a read waits for
-its check (``mail_lock_holds``); Hands-off holds none of it on the
-principal's own turn. Below Hands-off, a mail read keeps the posts to
+its check (``mail_lock_holds``), and even then not what only looks
+(``levels.look_runs``: opening a page whose address the person wrote), which carries on below Careful; Hands-off holds none of it on the principal's own turn. Below Hands-off, a mail read keeps the posts to
 everyone and the roster and authority changes (``MAIL_PRIVATE_WITHHELD_TOOLS``)
 waiting even once the check cleared it: they would spread the owner's private
 mail. On Hands-off they run like anything else.
@@ -88,9 +88,7 @@ MAIL_TOUCHED_ALLOWED_TOOLS: frozenset[str] = frozenset({
     "search_tools",
     "recall_history",
     "search_past_chats",
-    # Reads one of the person's own side chats; a side chat that read mail
-    # makes this chat as private first (side_chat_tools).
-    "read_side_chat",
+    "look_up",
     # The app's own user guide: a file shipped with it.
     "read_user_guide",
     # The owner's own mailbox (mail_read_tools, delegation_tools).
@@ -117,7 +115,8 @@ MAIL_TOUCHED_ALLOWED_TOOLS: frozenset[str] = frozenset({
     # A Python job runs with no network (Deno with no net permission, or a
     # Sprite whose network is shut), and read_document reads files already on
     # this machine: neither can carry what the mail said anywhere, so work on
-    # the mail's own files (split the PDF, read the scan) goes on.
+    # the mail's own files (split the PDF, read the scan) goes on. Not a job
+    # that names sites (``mail_touched_withholds``): that one reaches out.
     "run_python_job",
     "read_document",
     # Messages and invites: only people on the roster (_guard_outbound,
@@ -163,8 +162,9 @@ MAIL_TOUCHED_ALLOWED_TOOLS: frozenset[str] = frozenset({
     "remove_watchlist_entry",
     # Only a contact the speaker named this turn (speaker_named_contact).
     "upsert_person",
-    # Only PRIVATE_TURN_MCP_TOOLS: reads, and sends whose every recipient the
-    # gateway checks (mail_touched_withholds).
+    # PRIVATE_TURN_MCP_TOOLS (reads, and sends whose every recipient the
+    # gateway checks) and a connected app's look-up (levels.app_read_runs):
+    # mail_touched_withholds.
     "call_tool",
     # App control (orchestrator/app_control.py): after a mail read every
     # action is a card the speaker taps; the list and the links stay in the app.
@@ -174,11 +174,6 @@ MAIL_TOUCHED_ALLOWED_TOOLS: frozenset[str] = frozenset({
 })
 
 MAIL_TOUCHED_WITHHELD_TOOLS: frozenset[str] = frozenset({
-    # Starting a side chat, or passing it a message, runs a fresh turn as the
-    # person on words this turn wrote: outside text read here must not write
-    # that ask. The read is a reason levels weighs, as for any other step.
-    "start_side_chat",
-    "message_side_chat",
     # Answering a Needs you card carries out what its Approvals level held:
     # never on a turn that read mail (card_answers also refuses after any
     # outside read).
@@ -399,11 +394,20 @@ def mail_touched_withholds(tool_name: str, tool_input: Any) -> bool:
     """Whether a call to ``tool_name`` is refused once the turn has read the
     owner's mail. Anything unclassified is (fail closed)."""
     if tool_name == "call_tool":
+        from openexecutive.orchestrator import levels
         from openexecutive.orchestrator.schedule_tools import private_turn_allows_mcp_call
 
-        return not private_turn_allows_mcp_call(tool_input)
+        # A connected app's look-up carries on after a mail read, as after
+        # any read (``levels.app_read_runs``).
+        return not (private_turn_allows_mcp_call(tool_input) or levels.app_read_runs(tool_input))
     if tool_name == "upsert_person":
         return not speaker_named_contact(tool_input)
+    if tool_name == "run_python_job":
+        from openexecutive.workflows import python_job
+
+        # A job that reaches sites could carry what the mail said to them.
+        if python_job.names_sites(tool_input):
+            return True
     if tool_name in MAIL_TOUCHED_ALLOWED_TOOLS or own_inbox_watch(tool_name, tool_input):
         return False
     from openexecutive.orchestrator.extensions import allowed_after_mail_read
@@ -449,31 +453,19 @@ def mail_lock_holds(pinned: Any, *, reading_now: bool = False) -> bool:
         return True
 
 
-# Opening a page in the person's own browser: on Balanced it waits after a
-# mail read only until every read the model has seen was checked clean
-# (``_page_open_waits``). A page opened in the same round as the read was
-# asked for before the model saw what the mail said, so it carries none of it.
-PAGE_OPENS: frozenset[str] = frozenset({"browser_navigate", "browser_open_tab"})
-
-
-def _page_open_waits(pinned: Any) -> bool:
-    """Whether opening a page waits for the mail this turn read: at Careful,
-    on a turn with no safety state (a workflow, a script outside chat), once
-    a read was flagged or too big to check, or while a read from an earlier
-    round is still unvetted (a script ran beside it). Only this round's own
-    read, not yet seen by the model, lets it go. Never raises; fails closed."""
-    from openexecutive.orchestrator import outside_content, outside_mode
-
+def _suspect_mail(pinned: Any) -> bool:
+    """Whether the mail this turn read is suspect to a step that only looks
+    (``levels.look_runs``): a read was flagged or too big to check, or one
+    from an earlier round is still unvetted (a script ran beside it). This
+    round's own read, not yet seen by the model, is not. Never raises; fails
+    closed."""
     try:
-        state = outside_content.current()
-        if state is None:
-            return True
-        if state.mode == outside_mode.ASK and not outside_content.go_turn(state):
-            return True
-        if getattr(pinned, "mail_held", False) is True or getattr(pinned, "unchecked_mail", False) is True:
-            return True
-        # A read from an earlier round the model has seen but no check cleared.
-        return getattr(pinned, "read_mail", False) is True and getattr(pinned, "mail_vetted", False) is not True
+        return (
+            getattr(pinned, "mail_held", False) is True
+            or getattr(pinned, "unchecked_mail", False) is True
+            # A read from an earlier round the model has seen but no check cleared.
+            or (getattr(pinned, "read_mail", False) is True and getattr(pinned, "mail_vetted", False) is not True)
+        )
     except Exception:
         return True
 
@@ -510,7 +502,11 @@ def mail_turn_withholds(
         if pinned is None or not (getattr(pinned, "read_mail", False) is True or reading_now):
             return False
         if mail_lock_holds(pinned, reading_now=reading_now):
-            if tool_name in PAGE_OPENS and not _page_open_waits(pinned):
+            # A step that only looks carries on: the engine says what a look
+            # is and when it runs (``levels.look_runs``).
+            from openexecutive.orchestrator import levels
+
+            if levels.look_runs(tool_name, tool_input, suspect=_suspect_mail(pinned)):
                 return False
             return mail_touched_withholds(tool_name, tool_input) or tool_name in MAIL_PRIVATE_WITHHELD_TOOLS
         # By the owner's level: Hands-off holds nothing. Below it, a read the

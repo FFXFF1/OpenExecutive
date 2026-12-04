@@ -75,6 +75,14 @@ SEVERITY_HIGH = "high"
 DECISION_ALERT_SOURCE = "decision_scheduling"
 DECISION_INSTANCE_TAG_PREFIX = "decision_instance:"
 
+# The cards for one held step: a step Approvals held (orchestrator.levels,
+# a department's: orchestrator.department_gate) and one Your rules, Careful
+# or In training held (orchestrator.take_the_lead). The one list of them:
+# every page and app shows both alike, under the reply in the chat that
+# held them (``api.routes.decisions.get_decision`` says ``held_step``), so
+# no screen checks a card's kind on its own.
+HELD_STEP_CLASSES = frozenset({"department_action", "take_the_lead_action"})
+
 
 def decision_alert_external_id(instance_id: int) -> str:
     """The alerts.external_id (and dedup_key) for instance ``instance_id``."""

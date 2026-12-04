@@ -1,57 +1,12 @@
 "use client";
 
-// Moving a chat on into a new chat when the talk changed topic: the offer
-// under the latest reply, the note left where messages moved out, and the
-// background a moved chat carried over (memory/chat_branch.py).
+// Moving a chat on into a new chat when the talk changed topic: the note
+// left where messages moved out, and the background a moved chat carried
+// over (memory/chat_branch.py).
 
-import type { BranchOffer, CarriedFrom, MovedOut } from "@/lib/api";
+import type { CarriedFrom, MovedOut } from "@/lib/api";
 
 const ARROW = "↗";
-
-export function BranchOfferCard({
-  offer,
-  busy,
-  onMove,
-  onKeep,
-}: {
-  offer: BranchOffer;
-  busy: boolean;
-  onMove: () => void;
-  onKeep: () => void;
-}) {
-  return (
-    <div
-      role="group"
-      aria-label="Start a new chat"
-      className="-mt-4 mb-8 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-accent/30 bg-accent/10 px-4 py-3 text-sm text-fg sm:ml-11"
-    >
-      <span aria-hidden className="text-accent">
-        {ARROW}
-      </span>
-      <span className="min-w-0 flex-1">
-        This is about <b className="font-semibold">{offer.topic}</b> now, not {offer.from_topic}. Start a new chat for it?
-      </span>
-      <span className="ml-auto flex items-center gap-1">
-        <button
-          type="button"
-          onClick={onKeep}
-          disabled={busy}
-          className="min-h-[2rem] rounded-lg px-3 text-sm font-medium text-accent hover:bg-accent/10 disabled:opacity-50"
-        >
-          Keep here
-        </button>
-        <button
-          type="button"
-          onClick={onMove}
-          disabled={busy}
-          className="min-h-[2rem] rounded-lg bg-accent px-3 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
-        >
-          {busy ? "Moving…" : "New chat"}
-        </button>
-      </span>
-    </div>
-  );
-}
 
 export function MovedNote({
   moved,

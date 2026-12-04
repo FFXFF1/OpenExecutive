@@ -97,7 +97,7 @@ def _activity(person_id: int, since: datetime, departments: list[str]) -> list[d
 async def write(person: Person, now: datetime | None = None) -> TeammateBrief | None:
     """Their brief, or None when there is nothing new for them (or nothing
     could be read). Raises only on a model failure, for the caller to log."""
-    from openexecutive.briefing import brief_items, brief_state
+    from openexecutive.briefing import brief_items, brief_requests, brief_state
     from openexecutive.briefing.brief_requests import render_parts
     from openexecutive.briefing.live_signals import LiveSignals
     from openexecutive.briefing.narrative import (
@@ -126,31 +126,35 @@ async def write(person: Person, now: datetime | None = None) -> TeammateBrief | 
     departments = data.pop("_departments", [])
     activity = await asyncio.to_thread(_activity, pid, since, departments)
     handled = brief_state.handled_since(since, owned_by=pid)
-    raise_block, _ = render_parts(pid)
+    told = await asyncio.to_thread(brief_items.told, KIND, pid)
+    raise_block, _ = await asyncio.to_thread(render_parts, pid, told=told)
+    in_force = await asyncio.to_thread(brief_requests.in_force_key, pid)
     at_risk = [d for d in data["departments"] if d.get("at_risk_count") or d.get("off_track_count")]
     if not (data["proposals"] or at_risk or activity or handled or raise_block):
         return None  # nothing on their plate: no message
 
     fingerprint = brief_state.build_brief_fingerprint(
         today_data=data, activity=activity, handled=handled, since=since, mode="team",
-        teammate_changes=raise_block,
+        # The newest line filed: a line told yesterday, or expiring, is not
+        # news; one filed again is.
+        teammate_changes=in_force,
     )
     previous = brief_state.last_delivered(kind)
     if previous is not None and previous.input_hash == fingerprint:
         return None  # nothing new since their last one: no message
 
-    told = await asyncio.to_thread(brief_items.told, KIND, pid)
     reader = person_reader(pid)
     from openexecutive.workflows.morning_brief import _now_and_reader
 
     now_label, _ = _now_and_reader(now)
     facts = await asyncio.to_thread(render_facts_for_prompt, reader=pid)
-    rendered = render_briefing_context(
+    # Off the event loop: it reads People and the requests table.
+    rendered = await asyncio.to_thread(lambda: render_briefing_context(
         period_label=local_today(now), today_data=data, activity=activity,
         since=since, handled=handled, mode="team", live=LiveSignals(),
         live_window="since the last brief", now_label=now_label,
         standing_facts=facts, reader=reader, requests_of=pid, told=told,
-    )
+    ))
     text = await synthesize_briefing_narrative(
         today_data=data, activity=activity, period_label=local_today(now),
         standalone=True, since=since, handled=handled, mode="team",
@@ -159,7 +163,12 @@ async def write(person: Person, now: datetime | None = None) -> TeammateBrief | 
     if text.strip() == QUIET_PRINCIPAL:
         return None
 
-    from openexecutive.alerts.card_refs import keep_app_links, name_cards_for
+    from openexecutive.alerts.card_refs import (
+        card_words,
+        drop_misplaced_card_links,
+        keep_app_links,
+        name_cards_for,
+    )
     from openexecutive.briefing.grounding import ground_brief
 
     text, _ = await ground_brief(
@@ -170,9 +179,11 @@ async def write(person: Person, now: datetime | None = None) -> TeammateBrief | 
     )
     text = brief_items.drop_empty_lines(text)
     text = keep_app_links(await asyncio.to_thread(name_cards_for, text, pid))
+    text = drop_misplaced_card_links(text, card_words(data["proposals"]))
+    asks = await asyncio.to_thread(brief_requests.told_states, pid, told, text, rendered=rendered)
     return TeammateBrief(
         text=text, fingerprint=fingerprint,
-        items=brief_items.item_states(data, rendered, told, text),
+        items={**brief_items.item_states(data, rendered, told, text), **asks},
     )
 
 
@@ -256,7 +267,7 @@ def settle_kept(person_id: int, now: datetime | None = None) -> bool:
     True while one written in the last ``KEPT_FRESH_FOR`` is still waiting to
     go out. Never raises."""
     from openexecutive.alerts.lifecycle import parse_aware
-    from openexecutive.briefing import brief_items, brief_state
+    from openexecutive.briefing import brief_items, brief_requests, brief_state
     from openexecutive.people.held_messages import status
 
     try:
@@ -286,13 +297,15 @@ def settle_kept(person_id: int, now: datetime | None = None) -> bool:
             last_at = parse_aware(last.generated_at) if last else None
             this_at = parse_aware(as_of)
             if last_at is not None and (this_at is None or last_at > this_at):
-                brief_items.record(KIND, {**items, **brief_items.told(KIND, person_id)}, person_id)
+                brief_items.record(
+                    KIND, brief_requests.merge_items(items, brief_items.told(KIND, person_id)), person_id,
+                )
                 continue
             # On top of what is already told: another kept one settled in this
             # pass (written while this one waited) may hold items this lacks.
             record_delivered(person_id, TeammateBrief(
                 text=str(entry.get("text", "")), fingerprint=str(entry.get("fingerprint", "")),
-                items={**brief_items.told(KIND, person_id), **items},
+                items=brief_requests.merge_items(brief_items.told(KIND, person_id), items),
             ), at=as_of or None)
         if len(waiting) + len(unread) != len(entries):
             _write_kept(person_id, waiting + unread)

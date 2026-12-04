@@ -147,7 +147,7 @@ export function InviteCardItem({
               {busy === "Declining…" ? busy : "Decline"}
             </Button>
             <Button variant="ghost" className="ml-auto" onClick={() => void dismiss()} disabled={busy !== null}>
-              Dismiss
+              Skip
             </Button>
           </div>
         </>
@@ -164,7 +164,7 @@ export function InviteCardItem({
           )}
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <Button variant="ghost" className="ml-auto" onClick={() => void dismiss()} disabled={busy !== null}>
-              Dismiss
+              Skip
             </Button>
           </div>
         </>

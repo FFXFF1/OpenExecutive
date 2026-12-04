@@ -10,6 +10,7 @@ import {
   artifactDownloadUrl,
   deleteArtifact,
   getArtifact,
+  markArtifactOpened,
   restoreArtifact,
 } from "@/lib/api";
 import ArtifactViewer from "@/components/ArtifactViewer";
@@ -43,7 +44,10 @@ export default function ArtifactDetailPage() {
   useEffect(() => {
     if (!id) return;
     getArtifact(id)
-      .then(setArt)
+      .then((a) => {
+        setArt(a);
+        void markArtifactOpened(id);
+      })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
   }, [id]);
 

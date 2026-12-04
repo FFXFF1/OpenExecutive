@@ -88,3 +88,24 @@ export function dropReplaced<T extends DraftChip>(actions: T[]): T[] {
   if (gone.size === 0) return actions;
   return actions.filter((a) => !(typeof a.draft?.row === "number" && gone.has(a.draft.row)));
 }
+
+/** The approval cards a turn's steps wait on (each chip's `decision_id`),
+ * once each, in the order they were held. The chat shows these cards the
+ * moment a step waits, before the reply has any words. */
+export function heldCardIds(actions: { decision_id?: number | null }[]): number[] {
+  const ids: number[] = [];
+  for (const a of actions) {
+    if (typeof a.decision_id === "number" && !ids.includes(a.decision_id)) ids.push(a.decision_id);
+  }
+  return ids;
+}
+
+// The ids ``ChatActionCards`` shows as another kind of card (a meeting,
+// something an app asked, a held step): those the loaded action cards don't
+// hold. ``loadedFor`` is the ids, joined by commas, that the last finished
+// load was for: an id that came after it waits for its own load, so it
+// isn't looked up as three other kinds first.
+export function otherCardIds(ids: number[], actionCardIds: number[], loadedFor: string): number[] {
+  const settled = new Set(loadedFor.split(","));
+  return ids.filter((id) => settled.has(String(id)) && !actionCardIds.includes(id));
+}

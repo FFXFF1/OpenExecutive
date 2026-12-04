@@ -40,43 +40,31 @@ def speaker(session: Any) -> Person | None:
     """The team member talking on this turn when it is theirs to gate: a
     turn someone is in (not an unattended run, not one private to the
     principal) whose caller is a team member other than the principal, not
-    archived. None otherwise. A roster that can't be read is no answer
-    either way, so it holds: the caller is treated as a team member."""
-    if session is None or getattr(session, "unattended", False):
-        return None
-    if getattr(session, "private_to_principal", False):
+    archived. None otherwise. Who is asking is ``levels.asking``'s answer.
+    A roster that can't be read is no answer either way, so it holds: the
+    caller is treated as a team member."""
+    from openexecutive.orchestrator import levels
+
+    who = levels.asking(session)
+    if who.who == levels.TEAMMATE:
+        return who.person  # type: ignore[no-any-return]
+    if who.who != levels.OUTSIDER:
         return None
     person_id = getattr(session, "caller_person_id", None)
-    if person_id is None:
-        # Signed in on the web but on nobody's People entry (an archived
-        # teammate still allowed in, an allowlisted email): not the
-        # principal, so not ungated either. They wait like someone in no
-        # department.
-        if getattr(session, "from_web_chat", False) is True and getattr(
-            session, "web_caller_signed_in", False,
-        ) is True:
-            return Person(id=None, full_name="", kind="team")
-        # The same on a chat channel (Slack, Telegram, Discord, Google
-        # Chat): a sender it couldn't match to anyone on People. Slack,
-        # Telegram and Discord turn those away before the turn starts;
-        # Google Chat matches its sender by email (`caller_person_id` when
-        # on People) and lets an unmatched one through to this. Email is left out: whoever writes in is never on People,
-        # and its replies go through the mailbox's own gates.
-        channel = str(getattr(session, "origin_channel", "") or "")
-        if channel and channel != "email":
-            return Person(id=None, full_name="", kind="team")
-        return None
-    from openexecutive.people.store import get_person
-
-    try:
-        person = get_person(int(person_id))
-    except Exception:
-        logger.warning("department_gate: couldn't read the speaker — holding their sends", exc_info=True)
+    if who.unsure and person_id is not None:
         return Person(id=int(person_id), full_name="", kind="team")
-    if person is None or person.is_principal or person.archived or person.kind != "team":
+    if who.matched or who.unsure:
         return None
-    return person
-
+    # On nobody's People entry: signed in on the web (an archived teammate
+    # still allowed in, an allowlisted email), or a sender a chat channel
+    # couldn't match (Google Chat lets those through). Not the principal, so
+    # not ungated either: they wait like someone in no department. Email is
+    # left out: whoever writes in is never on People, and its replies go
+    # through the mailbox's own gates. So is another AI app signed in as no
+    # one.
+    if who.via in ("email", "app", ""):
+        return None
+    return Person(id=None, full_name="", kind="team")
 
 
 def _headline(person: Any, who: str, plain: str, *, approver: int | None) -> str:
@@ -105,6 +93,7 @@ def hold(
     held: bool = False,
     more: list[dict[str, Any]] | None = None,
     offers: list[dict[str, str]] | None = None,
+    own_ask: bool = False,
 ) -> int:
     """Make a held action a decision for its approver, with a card on Today.
     The same action still waiting is that card, not a new one. ``held``: the
@@ -125,12 +114,17 @@ def hold(
         get_live_by_idem,
     )
 
+    tool_input = take_the_lead.as_held(tool, tool_input)
+    more = [take_the_lead.as_held(tool, step) for step in more] if more else more
     base = "department_action:" + hashlib.sha256(
         # Someone on no People entry is told apart by their chat.
         json.dumps(
             [person.id if person.id is not None else f"session:{session_id}", tool, tool_input, mcp]
             + (["held"] if held else [])
-            + ([more] if more else []),
+            + ([more] if more else [])
+            # A card the asker's tap carries out approved is never merged
+            # with one held on a turn that wasn't sure they asked.
+            + (["own_ask"] if own_ask else []),
             sort_keys=True, default=str,
         ).encode()
     ).hexdigest()[:32]
@@ -170,8 +164,15 @@ def hold(
         "tool": tool, "input": tool_input, "mcp": mcp, "summary": summary,
         "requested_by_person_id": person.id, "requested_by": who,
         **take_the_lead.documents_for(verdict.approver_person_id),
+        **take_the_lead.private_turn_for(),
+        # Who what it makes is private to, as on the Executive's own cards.
+        **take_the_lead.kept_for(),
         # A text from someone's own phone: whose phone, and who it reaches.
-        **take_the_lead.own_device_for(tool, tool_input),
+        # What they wrote only on a card for one reply: several replies
+        # answer different people.
+        **take_the_lead.own_device_for(
+            tool, tool_input, card_of=None if more else verdict.approver_person_id,
+        ),
         "department": verdict.department, "level": verdict.level, "reason": verdict.reason,
         # A card for several calls can't be edited field by field.
         "fields": [] if more else take_the_lead.editable_fields(tool, tool_input, mcp=mcp),
@@ -179,6 +180,9 @@ def hold(
         # can be approved, since the summary keeps only the start.
         "details": card_details.plain_steps(tool, steps),
         **({"held": True} if held else {}),
+        # The turn was sure its asker asked (``levels._their_own_ask``):
+        # their tap on their own card is the OK for it (``carry_out``).
+        **({"own_ask": True} if own_ask else {}),
         **({"steps": steps} if more else {}),
         **({"offers": offers} if offers and not more else {}),
     }

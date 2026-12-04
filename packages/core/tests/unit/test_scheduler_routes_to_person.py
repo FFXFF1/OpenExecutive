@@ -748,6 +748,53 @@ def test_proactive_trigger_runs_as_an_unattended_session() -> None:
     session = mock_chat.call_args.kwargs["session"]
     assert session.unattended is True
     assert session.caller_person_id is None and not session.from_web_chat
+    # Nobody on the team set this one (no owner found): no app reads.
+    assert session.set_by_person_id is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "queued_by", "expected"),
+    [("team", 7, 7), ("contact", 7, None), ("team", None, None)],
+    ids=["a teammate queued it", "a contact", "no record of who queued it"],
+)
+def test_a_follow_up_a_team_person_set_runs_under_their_name(
+    kind: str, queued_by: int | None, expected: int | None
+) -> None:
+    """A follow-up someone on the team queued is marked as theirs
+    (``set_by_person_id``), so it reads the apps their own turn could; one a
+    contact set is not, nor one whose row doesn't say who queued it (a
+    stranger's conversation is saved under the principal)."""
+    from types import SimpleNamespace
+
+    action = _make_action(channel="slack_dm", channel_ref="U123")
+    action.created_by_person_id = queued_by
+    owner = SimpleNamespace(id=7, kind=kind)
+    with patch(
+        "openexecutive.orchestrator.executive.Executive.chat",
+        new_callable=AsyncMock,
+    ) as mock_chat, patch(
+        "openexecutive.scheduler.runner._followup_owner", return_value=owner,
+    ), patch(
+        "openexecutive.scheduler.runner._run_teammate_followup", new=AsyncMock(return_value=False),
+    ), patch(
+        "openexecutive.scheduler.runner._own_ref", return_value=False,
+    ), patch(
+        "openexecutive.scheduler.runner._setter_decision", new=AsyncMock(return_value=("", None)),
+    ), patch(
+        "openexecutive.onboarding.profile_builder.load_or_create_profile",
+        return_value=MagicMock(is_empty=lambda: True),
+    ), patch(
+        "openexecutive.knowledge.retriever.retrieve",
+        return_value="",
+    ), patch(
+        "openexecutive.memory.episodic.format_for_prompt",
+        return_value="",
+    ):
+        asyncio.run(_execute_action(action, gateway=None))
+
+    session = mock_chat.call_args.kwargs["session"]
+    assert session.unattended is True
+    assert session.set_by_person_id == expected
 
 # ---------------------------------------------------------------------------
 # email channel → the synthetic trigger names the configured mail backend's

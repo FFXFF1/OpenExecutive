@@ -35,7 +35,8 @@ function readPayload(instance: DecisionInstance): AppActionPayload | null {
 
 const DONE = new Set(["approved_unchanged", "approved_with_edit", "executed"]);
 
-export default function ChatAppActionCard({ id }: { id: number }) {
+// ``lockApprove``: the turn that asked is still running, so no yes yet.
+export default function ChatAppActionCard({ id, lockApprove = false }: { id: number; lockApprove?: boolean }) {
   const router = useRouter();
   const [instance, setInstance] = useState<DecisionInstance | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -95,7 +96,7 @@ export default function ChatAppActionCard({ id }: { id: number }) {
         <p className="mt-3 text-sm font-semibold text-emerald-700 dark:text-emerald-300">✓ Done.</p>
       ) : (
         <div className="mt-4 flex flex-wrap items-center gap-2">
-          <Button variant="primary" onClick={() => void confirm()} disabled={busy !== null}>
+          <Button variant="primary" onClick={() => void confirm()} disabled={busy !== null || lockApprove}>
             {busy ?? "Confirm"}
           </Button>
           <Button variant="ghost" className="ml-auto" onClick={() => void cancel()} disabled={busy !== null}>

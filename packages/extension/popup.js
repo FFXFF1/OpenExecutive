@@ -1,7 +1,6 @@
 // Open Executive browser extension: the popup. Connects the Open Executive
 // site in the current tab (after asking it who it is), lists connected sites,
-// lets the person go on after pressing Stop, and turns "Stay connected"
-// (its own window for workflows) on or off.
+// and turns "Stay connected" (its own window for workflows) on or off.
 
 const OE = globalThis.OE;
 const $ = (id) => document.getElementById(id);
@@ -22,10 +21,24 @@ function protocolMismatch(site) {
 }
 
 async function render() {
-  const list = await origins();
+  // Sites set up by whoever runs this browser (Chrome policy): listed, but
+  // only they can take them off, so one also added here shows as theirs.
+  const managed = await OE.managedOrigins();
+  const own = (await origins()).filter((o) => !managed.includes(o));
+  const list = [...own, ...managed];
   const ul = $("site-list");
   ul.textContent = "";
-  for (const origin of list) {
+  for (const origin of managed) {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = origin.replace(/^https:\/\//, "");
+    const note = document.createElement("span");
+    note.className = "muted";
+    note.textContent = "Set up for you";
+    li.append(name, note);
+    ul.append(li);
+  }
+  for (const origin of own) {
     const li = document.createElement("li");
     const name = document.createElement("span");
     name.textContent = origin.replace(/^https:\/\//, "");
@@ -44,9 +57,6 @@ async function render() {
   const { stayConnected } = await chrome.storage.local.get("stayConnected");
   $("stay").hidden = list.length === 0;
   $("stay-box").checked = stayConnected !== false;
-
-  const { stoppedUntil } = await chrome.storage.session.get("stoppedUntil");
-  $("stopped").hidden = !(typeof stoppedUntil === "number" && stoppedUntil > Date.now());
 
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const origin = OE.originOf(tab?.url);
@@ -96,11 +106,6 @@ $("stay-box").addEventListener("change", async (e) => {
   // Turning it back on also undoes closing its window.
   if (on) await chrome.storage.session.set({ ownClosed: false });
   await chrome.storage.local.set({ stayConnected: on });
-});
-
-$("resume").addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: "resume" });
-  void render();
 });
 
 void render();

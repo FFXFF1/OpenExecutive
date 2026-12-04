@@ -471,18 +471,26 @@ def test_a_connected_apps_step_shows_the_apps_own_icon() -> None:
     tl.observe({"type": "activity", "label": "Checking Stripe…", "tool": "read_business_app", "site": "stripe.com"})
     live = tl.event()["steps"][0]
     assert (live["state"], live["icon"], live["site"]) == ("current", "app", "stripe.com")
-    # A mail-shaped app tool still shows the app, and a page site never
-    # comes from the activity.
+    # An app's step keeps its own picture beside the app's site (shown when
+    # the icon won't load), and a page site never comes from the activity.
     tl.observe({"type": "activity", "label": "Searching notes · Notion…", "tool": "notion__search", "site": "notion.so"})
     tl.observe({"type": "activity", "label": "Looking at the page…", "tool": "browser_look", "site": "evil.com"})
     tl.observe({"type": "activity", "label": "Checking HubSpot…", "tool": "read_business_app", "site": "127.0.0.1"})
     steps = tl.finish()["steps"]
     assert [(s["label"], s["icon"], s.get("site")) for s in steps] == [
         ("Checked Stripe", "app", "stripe.com"),
-        ("Searched notes · Notion", "app", "notion.so"),
+        ("Searched notes · Notion", "doc", "notion.so"),
         ("Looked at the page", "page", None),
         ("Checked HubSpot", "app", None),
     ]
+
+
+def test_a_mail_step_carries_gmail_with_its_envelope() -> None:
+    tl = TurnTimeline(Clock())
+    tl.observe({"type": "activity", "label": "Searching your email…", "tool": "search_my_email", "site": "mail.google.com"})
+    tl.observe({"type": "activity", "label": "Reading your email…", "tool": "read_my_email"})
+    steps = tl.finish()["steps"]
+    assert [(s["icon"], s.get("site")) for s in steps] == [("mail", "mail.google.com"), ("mail", None)]
 
 
 def test_same_line_rounds_in_two_apps_are_two_steps() -> None:

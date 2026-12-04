@@ -108,6 +108,8 @@ def test_a_teammates_row_runs_as_them_and_reaches_only_them(
     session = chat["session"]
     assert session.unattended is True
     assert session.run_for_person_id == sam
+    # A teammate set it: it reads the apps their own turn could.
+    assert session.set_by_person_id == sam
     # Nothing it may send or schedule to: the runner delivers.
     assert "Reply with the message text alone" in chat["user_message"]
     # Only the conversation that queued it, never the company-wide list.

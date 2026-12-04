@@ -535,6 +535,181 @@ def test_topic_pin_merge_and_remove(roster: dict[str, Any]) -> None:
     assert _meta("s-a") is not None and _meta("s-b") is not None
 
 
+def test_make_a_focus_area_and_tidy_chats_into_it(roster: dict[str, Any]) -> None:
+    from openexecutive.memory import chat_topics
+
+    owner = roster["owner"]
+    for sid in ("s-v1", "s-v2"):
+        _chat(owner.id, sid, sid)
+    session = _web(owner, "s-v1")
+    out = _run(app_control.handle_do_in_app,
+               {"action": "make_focus_area", "id": "new", "value": "VRBO Christmas rental"}, session)
+    assert out == {"status": "done", "did": "Made the focus area “VRBO Christmas rental”"}, out
+    for sid in ("s-v1", "s-v2"):
+        out = _run(app_control.handle_do_in_app,
+                   {"action": "move_chat_to_topic", "id": sid, "value": "vrbo christmas rental."}, session)
+        assert out == {"status": "done", "did": f"Moved “{sid}” to the focus area “VRBO Christmas rental”"}, out
+    found = _run(app_control.handle_find_in_app, {"kind": "topic"}, session)["items"]
+    assert [(t["title"], t["detail"]) for t in found] == [("VRBO Christmas rental", "focus area")]
+    tid = found[0]["id"]
+    assert _run(app_control.handle_do_in_app,
+                {"action": "add_focus_area_notes", "id": tid, "value": "Dec 23 to 26"}, session)["status"] == "done"
+    assert _run(app_control.handle_do_in_app,
+                {"action": "add_person_to_focus_area", "id": tid, "value": "Ben"}, session)["status"] == "done"
+    area = chat_topics.focus_area(owner.id, int(tid))
+    assert area is not None
+    assert area["notes"] == "Dec 23 to 26" and area["people"] == [roster["ben"].id] and area["chat_count"] == 2
+    out = _run(app_control.handle_do_in_app,
+               {"action": "remove_person_from_focus_area", "id": tid, "value": "ben teammate"}, session)
+    assert out == {"status": "done", "did": "Took Ben Teammate off “VRBO Christmas rental”"}, out
+    out = _run(app_control.handle_do_in_app, {"action": "remove_chat_from_topic", "id": "s-v2"}, session)
+    assert out == {"status": "done", "did": "Took “s-v2” out of its topic"}, out
+    assert (chat_topics.focus_area(owner.id, int(tid)) or {})["chat_count"] == 1
+    out = _run(app_control.handle_do_in_app, {"action": "make_focus_area_a_topic", "id": tid}, session)
+    assert out == {"status": "done", "did": "Made “VRBO Christmas rental” a plain topic again"}, out
+
+
+def test_a_topic_made_by_mistake_becomes_a_focus_area(roster: dict[str, Any]) -> None:
+    from openexecutive.memory import chat_topics
+
+    owner = roster["owner"]
+    session = _web(owner, _chat(owner.id, "s-m", "Rental"))
+    _run(app_control.handle_do_in_app, {"action": "move_chat_to_topic", "id": "this", "value": "Rental"}, session)
+    tid = _run(app_control.handle_find_in_app, {"kind": "topic"}, session)["items"][0]["id"]
+    out = _run(app_control.handle_do_in_app, {"action": "make_topic_a_focus_area", "id": tid}, session)
+    assert out == {"status": "done", "did": "Made “Rental” a focus area"}, out
+    # Notes on a plain topic make it a focus area, so its chats read them.
+    _run(app_control.handle_do_in_app, {"action": "make_focus_area_a_topic", "id": tid}, session)
+    out = _run(app_control.handle_do_in_app,
+               {"action": "add_focus_area_notes", "id": tid, "value": "Gate code is the phone's last four"}, session)
+    assert out["status"] == "done", out
+    area = chat_topics.focus_area(owner.id, int(tid))
+    assert area is not None and area["focus"] and area["chat_count"] == 1
+    # Notes with no room left say so rather than report what was cut.
+    full = "Gate code\n" + "x" * (chat_topics.MAX_NOTES_CHARS - 10)
+    # Replacing notes throws the old ones away: a delete, so Balanced asks.
+    out = _run(app_control.handle_do_in_app, {"action": "replace_focus_area_notes", "id": tid, "value": full}, session)
+    assert out.get("card", "").startswith("Replace the notes on “Rental” with: "), out
+    chat_topics.set_notes(owner.id, int(tid), full)
+    out = _run(app_control.handle_do_in_app, {"action": "add_focus_area_notes", "id": tid, "value": "more"}, session)
+    assert out.get("status") != "done", out
+    assert (chat_topics.focus_area(owner.id, int(tid)) or {})["notes"] == full
+    out = _run(app_control.handle_do_in_app,
+               {"action": "replace_focus_area_notes", "id": tid, "value": "y" * (chat_topics.MAX_NOTES_CHARS + 1)},
+               session)
+    assert out.get("status") != "done", out
+    assert (chat_topics.focus_area(owner.id, int(tid)) or {})["notes"] == full
+    # A refused input, or taking something off, leaves a plain topic plain.
+    _run(app_control.handle_do_in_app, {"action": "make_focus_area_a_topic", "id": tid}, session)
+    for action, value in (("add_person_to_focus_area", "Nobody"), ("add_document_to_focus_area", "nope.pdf"),
+                          ("remove_document_from_focus_area", "nope.pdf"),
+                          ("remove_person_from_focus_area", "Ben")):
+        out = _run(app_control.handle_do_in_app, {"action": action, "id": tid, "value": value}, session)
+        assert out.get("status") != "done", (action, out)
+        assert not (chat_topics.focus_area(owner.id, int(tid)) or {})["focus"], action
+
+
+def test_focus_area_documents_and_a_long_name(roster: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from openexecutive.memory import chat_topics
+
+    monkeypatch.setattr(sessions_route, "_company_doc_names", lambda: {"lease.pdf", "photos.pdf"})
+    owner = roster["owner"]
+    session = _web(owner, _chat(owner.id, "s-d", "House"))
+    out = _run(app_control.handle_do_in_app,
+               {"action": "make_focus_area", "id": "new", "value": "x" * (chat_topics.MAX_TOPIC_CHARS + 1)}, session)
+    assert out.get("status") != "done" and "shorter" in json.dumps(out), out
+    _run(app_control.handle_do_in_app, {"action": "make_focus_area", "id": "new", "value": "Empty"}, session)
+    empty = _run(app_control.handle_find_in_app, {"kind": "topic"}, session)["items"][0]["id"]
+    # Made plain, an empty focus area would go with its notes: that's a delete.
+    out = _run(app_control.handle_do_in_app, {"action": "make_focus_area_a_topic", "id": empty}, session)
+    assert out.get("status") != "done" and "delete_focus_area" in json.dumps(out), out
+    out = _run(app_control.handle_do_in_app, {"action": "remove_topic", "id": empty}, session)
+    assert out.get("status") != "done" and "delete_focus_area" in json.dumps(out), out
+    # A delete waits under Balanced, by the one gate, like delete_chat.
+    out = _run(app_control.handle_do_in_app, {"action": "delete_focus_area", "id": empty}, session)
+    assert out.get("status") != "done" and out.get("card") == "Delete the focus area “Empty” and its notes", out
+    assert (chat_topics.focus_area(owner.id, int(empty)) or {})["focus"]
+    # A card tapped later checks again: the topic may be a focus area by then.
+    with pytest.raises(app_control.Refused):
+        asyncio.run(app_control.CATALOG.actions["remove_topic"].run(app_control._AsSpeaker(owner), empty, ""))
+    assert (chat_topics.focus_area(owner.id, int(empty)) or {})["focus"]
+    _run(app_control.handle_do_in_app, {"action": "move_chat_to_topic", "id": "this", "value": "House"}, session)
+    tid = next(t["id"] for t in _run(app_control.handle_find_in_app, {"kind": "topic"}, session)["items"]
+               if t["title"] == "House")
+
+    def area() -> dict[str, Any]:
+        return chat_topics.focus_area(owner.id, int(tid)) or {}
+
+    # A document on a plain topic makes it a focus area, keeping what's there.
+    for name in ("lease.pdf", "Photos.pdf", "lease.pdf"):
+        out = _run(app_control.handle_do_in_app,
+                   {"action": "add_document_to_focus_area", "id": tid, "value": name}, session)
+        assert out == {"status": "done", "did": f"Added “{name.lower()}” to “House”"}, out
+    assert area()["focus"] and sorted(area()["files"]) == ["lease.pdf", "photos.pdf"]
+    out = _run(app_control.handle_do_in_app,
+               {"action": "remove_document_from_focus_area", "id": tid, "value": "Lease.PDF"}, session)
+    assert out == {"status": "done", "did": "Took “lease.pdf” off “House”"}, out
+    assert area()["files"] == ["photos.pdf"] and area()["focus"]
+    out = _run(app_control.handle_do_in_app, {"action": "remove_chat_from_topic", "id": "this"}, session)
+    assert out["status"] == "done", out
+    out = _run(app_control.handle_do_in_app, {"action": "remove_chat_from_topic", "id": "this"}, session)
+    assert out.get("status") != "done", out
+
+
+def test_adds_run_together_keep_both(roster: dict[str, Any]) -> None:
+    from openexecutive.memory import chat_topics
+
+    alice = people_store.upsert_person(full_name="Alice Teammate", email="alice@co.example")
+    people_registry.invalidate()
+    owner = roster["owner"]
+    session = _web(owner, _chat(owner.id, "s-g", "Rental"))
+    _run(app_control.handle_do_in_app, {"action": "make_focus_area", "id": "new", "value": "Rental"}, session)
+    tid = _run(app_control.handle_find_in_app, {"kind": "topic"}, session)["items"][0]["id"]
+
+    async def both() -> list[str]:
+        with set_session(session):
+            return list(await asyncio.gather(*(
+                app_control.handle_do_in_app({"action": action, "id": tid, "value": value})
+                for action, value in (
+                    ("add_person_to_focus_area", "Ben"), ("add_person_to_focus_area", "Alice"),
+                    ("add_focus_area_notes", "Dec 23 to 26"), ("add_focus_area_notes", "Gate code"),
+                )
+            )))
+
+    assert all(json.loads(r)["status"] == "done" for r in asyncio.run(both()))
+    area = chat_topics.focus_area(owner.id, int(tid)) or {}
+    assert sorted(area["people"]) == sorted([roster["ben"].id, alice])
+    assert "Dec 23 to 26" in area["notes"] and "Gate code" in area["notes"]
+    # The locks go once nothing holds them, and a new loop gets its own.
+    assert len(app_control_catalog._FOCUS_LOCKS) == 0
+    assert json.loads(asyncio.run(_in(session, app_control.handle_do_in_app(
+        {"action": "add_focus_area_notes", "id": tid, "value": "Late check-in"}))))["status"] == "done"
+
+
+async def _in(session: Session, call: Any) -> Any:
+    with set_session(session):
+        return await call
+
+
+def test_a_teammate_cannot_name_a_contact_on_their_focus_area(roster: dict[str, Any]) -> None:
+    contact = people_store.upsert_person(full_name="Lechel Host", email="host@stay.example", kind="contact")
+    people_registry.invalidate()
+    ben = roster["ben"]
+    session = _web(ben, _chat(ben.id, "s-b1", "Trip"))
+    _run(app_control.handle_do_in_app, {"action": "make_focus_area", "id": "new", "value": "Trip"}, session)
+    tid = _run(app_control.handle_find_in_app, {"kind": "topic"}, session)["items"][0]["id"]
+    out = _run(app_control.handle_do_in_app,
+               {"action": "add_person_to_focus_area", "id": tid, "value": "Lechel"}, session)
+    assert out.get("status") != "done" and "Lechel Host" not in json.dumps(out), out
+    owner_session = _web(roster["owner"], _chat(roster["owner"].id, "s-o1", "Trip"))
+    _run(app_control.handle_do_in_app, {"action": "make_focus_area", "id": "new", "value": "Trip"}, owner_session)
+    otid = _run(app_control.handle_find_in_app, {"kind": "topic"}, owner_session)["items"][0]["id"]
+    out = _run(app_control.handle_do_in_app,
+               {"action": "add_person_to_focus_area", "id": otid, "value": "Lechel"}, owner_session)
+    assert out == {"status": "done", "did": "Added Lechel Host to “Trip”"}, out
+    assert contact
+
+
 def test_settings(roster: dict[str, Any], client: TestClient) -> None:
     session = _web(roster["owner"], "s-s")
     out = _run(app_control.handle_do_in_app, {"action": "change_setting", "id": "delivery", "value": "digest"}, session)
@@ -705,6 +880,54 @@ def test_a_waits_rule_is_added_now_and_a_goes_rule_waits(
     rules = take_the_lead.list_rules([take_the_lead.SCOPE_COMPANY])
     assert [(r.kind, r.effect) for r in rules] == [("domain", "wait"), ("amount", "go")]
 
+
+
+def test_a_waits_rule_asked_in_chat_is_added_in_training_on_careful_and_under_a_rule(
+    roster: dict[str, Any], client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Waits rule only makes more wait, so the person's ask in chat adds
+    it there and then: In training, Careful or a Waits rule about the same
+    domain have nothing to hold."""
+    from openexecutive.api.routes import take_the_lead as lead_route
+    from openexecutive.orchestrator import outside_mode, take_the_lead
+
+    app = client.app
+    assert isinstance(app, FastAPI)
+    app.include_router(lead_route.router)
+    take_the_lead.set_(take_the_lead.SCOPE_EXECUTIVE, training=True, updated_by="test")
+    take_the_lead.add_rule(take_the_lead.SCOPE_COMPANY, "domain", "silverbay.com", created_by="test")
+    monkeypatch.setattr(outside_mode, "get_mode", lambda **_: outside_mode.ASK)
+    session = _web(roster["owner"], "s-wait-rule")
+    out = _run(app_control.handle_do_in_app,
+               {"action": "add_waits_rule", "id": "new", "value": "words: silverbay.com invoice"}, session)
+    assert out == {"status": "done", "did": 'Added a rule: anything with "silverbay.com invoice" always waits'}, out
+    assert len(take_the_lead.list_rules([take_the_lead.SCOPE_COMPANY])) == 2
+
+
+def test_a_waits_rule_after_reading_outside_text_still_waits(
+    roster: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Outside text is not a person asking: a Waits rule asked for in a
+    turn that read some still leaves a card."""
+    from openexecutive.orchestrator import levels, take_the_lead
+
+    monkeypatch.setattr(app_control, "_noticed", lambda _s: levels.OUTSIDE_READ)
+    monkeypatch.setattr(levels, "decide", lambda reason, **_: levels.CARD)
+    out = _run(app_control.handle_do_in_app,
+               {"action": "add_waits_rule", "id": "new", "value": "words: the"}, _web(roster["owner"], "s-out"))
+    assert out["status"] == "waiting_for_approval", out
+    assert out["card"] == "Add a rule that always waits: words: the"
+    assert take_the_lead.list_rules([take_the_lead.SCOPE_COMPANY]) == []
+
+
+def test_a_card_never_shows_the_models_id_hint() -> None:
+    action = app_control.CATALOG.actions["add_department"]
+    assert app_control.card_text(action, "", "Sales") == "Add a department → “Sales”"
+    action = app_control.CATALOG.actions["check_inbox_now"]
+    assert "use id" not in app_control.card_text(action, "", "")
+    assert app_control.card_text(app_control.CATALOG.actions["add_waits_rule"], "", "domain: acme.com") == (
+        "Add a rule that always waits: domain: acme.com"
+    )
 
 
 def test_removing_a_goes_rule_in_the_turn_asks_for_the_tap_it_needs(roster: dict[str, Any]) -> None:

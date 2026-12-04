@@ -79,10 +79,13 @@ def content(text: Any, image: dict[str, Any] | None, *, sees: bool) -> Any:
 DROPPED = "(An earlier screenshot, left out: the newer one is what is on screen.)"
 
 
-def drop_older(messages: list[dict[str, Any]]) -> None:
+def drop_older(messages: list[dict[str, Any]]) -> int | None:
     """Take the pictures out of the tool results already in ``messages``
-    (each in place, a short line instead), before a round adds newer ones."""
-    for message in messages:
+    (each in place, a short line instead), before a round adds newer ones.
+    Returns the index of the first message it changed, or None: thinking
+    after that message was signed over the picture and no longer matches."""
+    first: int | None = None
+    for index, message in enumerate(messages):
         if message.get("role") != "user" or not isinstance(message.get("content"), list):
             continue
         for block in message["content"]:
@@ -92,6 +95,8 @@ def drop_older(messages: list[dict[str, Any]]) -> None:
                     {"type": "text", "text": DROPPED} if isinstance(b, dict) and b.get("type") == "image" else b
                     for b in inner
                 ]
+                first = index if first is None else first
+    return first
 
 
 def _reset_for_tests() -> None:

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { confirmRedoText, dropLastTurn, lastMessageIndex, lastTurn, lastTurnWords, moveFrom, movedAnchor } from "../src/lib/chatTurns.ts";
+import { confirmRedoText, dropLastTurn, lastTurn, moveFrom, movedAnchor } from "../src/lib/chatTurns.ts";
 
 const user = (content) => ({ role: "user", content });
 const reply = (content, id, actions) => ({ role: "assistant", content, id, ...(actions ? { actions } : {}) });
@@ -93,16 +93,4 @@ test("a moved note stays under the nearest reply once its own is taken back", ()
   // Reply 4 was redone as 9: the note goes under the reply before it.
   assert.equal(movedAnchor(msgs, 4), 2);
   assert.equal(movedAnchor(msgs, 1), 0);
-});
-
-test("a side chat's line after the reply never ends the turn", () => {
-  const note = (content) => ({ role: "assistant", content, id: 9, note: { side_chat: "s1", status: "working", lead: "" } });
-  const msgs = [user("hi"), reply("hello", 1), note("Finance: Quotes: 2 in"), user("move it"), reply("started", 2), note("Started Quotes")];
-  const t = lastTurn(msgs, WEB);
-  assert.equal(t.replyIndex, 4);
-  assert.equal(t.userIndex, 3);
-  assert.equal(t.replyId, 2);
-  assert.equal(lastMessageIndex(msgs), 4);
-  assert.deepEqual(dropLastTurn(msgs).map((m) => m.content), ["hi", "hello", "Finance: Quotes: 2 in", "Started Quotes"]);
-  assert.deepEqual(lastTurnWords(msgs), ["move it"]);
 });

@@ -23,7 +23,7 @@ only ever uses the browser of the person it's working for.
 - Clicking and typing follow the person's Approvals. On an email or chat site,
   where a click can send a message, it goes only on Hands-off, or once they
   approve its card.
-- A **Stop** bar sits at the top of the page while it works.
+- No bar shows on the page while it works. To stop it, press Stop in the chat, or on the workflow's run.
 - Saved workflows can use it too, in the browser of the workflow's creator,
   in the extension's own window. Only the creator can save a workflow with a
   browser step, and it uses their browser only on runs they start or that run
@@ -56,6 +56,20 @@ Your site must be on `https://`, or on `localhost` while you develop. A plain
 `http://` address on your network won't connect.
 
 Settings → Browser shows whether it's connected and has a few things to try.
+
+### Connect it for everyone with Chrome policy
+
+Whoever manages the browsers can connect your site without anyone pressing
+**Connect**, for example on company laptops or in a browser your server runs.
+Set the extension's `origins` policy (its schema is `managed_schema.json`) to
+your site's address. On Linux, a file in `/etc/opt/chrome/policies/managed/`:
+
+```json
+{ "3rdparty": { "extensions": { "<extension id>": { "origins": ["https://exec.example.com"] } } } }
+```
+
+The popup lists those sites as "Set up for you", with no Disconnect: only the
+policy can take them off. The same `https://` (or `localhost`) rule applies.
 
 ## Settings
 

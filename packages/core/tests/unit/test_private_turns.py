@@ -1816,6 +1816,7 @@ def test_a_private_turn_opens_a_onedrive_file_and_nothing_else_with_download_byt
 def test_a_normal_turn_offers_and_runs_them_unchanged(roster: SimpleNamespace) -> None:
     from openexecutive.browser import tools as browser_tools
     from openexecutive.orchestrator import executive as executive_module
+    from openexecutive.orchestrator import web_page_tool
     from openexecutive.orchestrator.content_trust import PRINCIPAL_ONLY_TOOLS
     from openexecutive.orchestrator.executive import _ALL_SKILL_TOOLS, SPECIALIST_TOOLS
     from openexecutive.orchestrator.mcp_gateway import MCP_TOOLS
@@ -1853,6 +1854,9 @@ def test_a_normal_turn_offers_and_runs_them_unchanged(roster: SimpleNamespace) -
             # A web chat turn of someone on the People list gets the browser
             # (built in, see openexecutive.browser.tools).
             *({"name": n} for n in browser_tools.TOOLS),
+            # And the page reader, while web search is on
+            # (openexecutive.orchestrator.web_page_tool).
+            web_page_tool.DEFINITION,
         ]
         # No sandbox in the tests (python_job.available).
         if t["name"] != "run_python_job"
@@ -1898,3 +1902,81 @@ def test_sent_by_principal_on_an_adapter_verified_channel(roster: SimpleNamespac
     owner = people_store.get_person(roster.principal)
     assert sent_by_principal("otherchat", "x", owner) is False
     assert sent_by_principal("otherchat", "x", owner, speaker_verified=True) is True
+
+
+def test_steps_in_training_wait_on_one_card_shown_in_the_chat(roster: SimpleNamespace) -> None:
+    """Renames the owner asked for in their chat, In training, are decided
+    before the round runs: one card for all of them, made on the owner's own
+    turn so it shows under the reply (its chip carries the card), and
+    nothing is renamed until it is approved."""
+    from openexecutive.memory.decision_ledger import HELD_STEP_CLASSES, get_decision_instance
+    from openexecutive.orchestrator import take_the_lead
+    from openexecutive.orchestrator.executive import Executive
+    from openexecutive.orchestrator.schedule_tools import set_session
+
+    take_the_lead.set_(take_the_lead.SCOPE_EXECUTIVE, training=True, updated_by="t")
+    gateway = _gateway()
+    gateway.call_tool = AsyncMock(return_value=json.dumps({"ok": True}))
+    renames = [
+        SimpleNamespace(
+            type="tool_use", id=f"tu-{n}", name="call_tool",
+            input={"name": "google_workspace__update_drive_file", "arguments": {"file_id": f"f{n}", "name": f"Bill {n}.pdf"}},
+        )
+        for n in range(3)
+    ]
+    provider = _ScriptedStreams([
+        SimpleNamespace(content=renames, stop_reason="tool_use", usage=None),
+        SimpleNamespace(content=[SimpleNamespace(type="text", text="ok")], stop_reason="end_turn", usage=None),
+    ])
+    session = Session(session_id="web-1", from_web_chat=True, caller_person_id=roster.principal)
+    items: list[Any] = []
+
+    async def _go() -> None:
+        with (
+            patch("openexecutive.orchestrator.executive.get_provider", return_value=provider),
+            patch("openexecutive.orchestrator.executive.audit_log", log_event),
+            set_session(session),
+        ):
+            async for item in Executive(mcp_gateway=gateway)._stream_agent_loop(
+                system_blocks=[], messages=[{"role": "user", "content": "x"}], model="claude-test",
+                workspace_mode="team", principal_role_tag="", turn_id="t-loop",
+            ):
+                items.append(item)
+
+    asyncio.run(_go())
+    gateway.call_tool.assert_not_awaited()
+    results = [json.loads(block["content"]) for block in provider.calls[1]["messages"][-1]["content"]]
+    assert all(r["status"] == "waiting_for_approval" for r in results)
+    [decision_id] = {r["decision_instance_id"] for r in results}
+    chips = [i for i in items if isinstance(i, dict) and i.get("decision_id") is not None]
+    assert [c["decision_id"] for c in chips] == [decision_id]
+    card = get_decision_instance(decision_id)
+    assert card is not None and card.decision_class in HELD_STEP_CLASSES
+    assert card.originating_session_id == "web-1"
+    assert len(json.loads(card.proposed_payload_json)["steps"]) == 3
+
+
+def test_only_a_plain_app_call_waits_before_the_round(roster: SimpleNamespace) -> None:
+    """A call the gateway's own wrappers refuse or change (a raw booking with
+    people while the typed tool is on, a mailbox call) is never put on a card
+    before the round runs: Approve would carry it out past them. It is asked
+    at the call, as before."""
+    from openexecutive.orchestrator.executive import _plain_app_call, _step_of
+    from openexecutive.orchestrator.schedule_tools import set_session
+
+    booking = {"name": "google_workspace__manage_event",
+               "arguments": {"action": "create", "summary": "Sync", "attendees": ["dana@acme.example"]}}
+    mail = {"name": "google_workspace__send_gmail_message", "arguments": {"to": "x@acme.example", "body": "Hi"}}
+    rename = {"name": "google_workspace__update_drive_file", "arguments": {"file_id": "f1", "name": "Bill.pdf"}}
+
+    def plain(call: dict[str, Any], *, booking_offered: bool) -> bool:
+        tu = {"id": "tu-1", "name": "call_tool", "input": call}
+        tool, step, _ = _step_of(tu)
+        assert step is not None
+        return _plain_app_call(tu, tool, step, booking_offered=booking_offered)
+
+    with set_session(_principal_web(roster)):
+        assert plain(booking, booking_offered=True) is False
+        assert plain(booking, booking_offered=False) is True
+        assert plain(mail, booking_offered=False) is False
+        assert plain(rename, booking_offered=True) is True

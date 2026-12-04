@@ -444,7 +444,7 @@ async def _approve(
 
     alert = _visible_alert(alert_id, request)
     if alert.source == DECISION_ALERT_SOURCE:
-        raise HTTPException(status_code=409, detail="Approve this one from its decision card.")
+        raise HTTPException(status_code=409, detail="This one is answered on its own card.")
     if alert.source == "roster_request":
         raise HTTPException(
             status_code=409,
@@ -545,6 +545,7 @@ async def _approve(
             # A tap on Approve: the card is the Executive's words, not theirs.
             notes_text="",
             on_finished=_turn_finished,
+            session_id=_own_origin_chat(alert, approver),
         )
     except HTTPException as exc:
         _finished(alert, approval, approvals.STATUS_FAILED, str(exc.detail)[:200])
@@ -555,6 +556,16 @@ async def _approve(
         raise HTTPException(status_code=500, detail="It couldn't be started. Try again.") from None
     approvals.set_session(approval.id, session_id)
     return approvals.get(approval.id) or approval
+
+
+def _own_origin_chat(alert: Alert, person_id: int | None) -> str | None:
+    """The chat a card came out of (``alerts.origin``), when the person
+    answering it is the one who was speaking there: the work carries on in
+    that chat, not a new one. None for anyone else and for a card no chat
+    made, which get a new chat."""
+    if person_id is None or alert.origin_person_id != person_id:
+        return None
+    return alert.origin_session_id or None
 
 
 def _may_approve(alert: Alert, request: Request) -> bool:
@@ -666,6 +677,7 @@ async def _answer(alert_id: int, answer_text: str, request: Request) -> approval
             notes_text=answer,
             notes_context=alert.question or alert.headline,
             on_finished=_turn_finished,
+            session_id=_own_origin_chat(alert, answerer),
         )
     except HTTPException as exc:
         _finished(alert, approval, approvals.STATUS_FAILED, str(exc.detail)[:200])
@@ -1205,6 +1217,40 @@ async def get_card(alert_id: int, request: Request) -> ProposalItem | None:
     return await asyncio.to_thread(one_card, fresh, _caller_viewer(request))
 
 
+# Why a card someone read is in their Tidied up list.
+READ_REASON = "You read it."
+
+
+class SeenResponse(BaseModel):
+    # Whether the card left Needs you for Tidied up (Undo: /reopen).
+    cleared: bool
+
+
+@router.post("/alerts/{alert_id}/seen", response_model=SeenResponse)
+async def card_seen(alert_id: int, request: Request) -> SeenResponse:
+    """The reader opened the card. One that is only to know
+    (``CardView.clears_on_open``) is read: it leaves Needs you for Tidied
+    up, where Undo puts it back. Any other card, and someone else's look at
+    one, changes nothing. Sent by the page when the card is opened, never by
+    a list read."""
+    from openexecutive.api.routes.today import one_card
+
+    existing = _visible_alert(alert_id, request)
+    # Whose read counts: the person it is for (unrouted, whoever clears those).
+    routed = existing.routed_to_person_id
+    theirs = routed == _caller_person_id(request) if routed is not None else _caller_clears_anything(request)
+    if existing.status not in ("unread", "read") or not theirs:
+        return SeenResponse(cleared=False)
+    card = await asyncio.to_thread(one_card, existing, _caller_viewer(request))
+    view = getattr(card, "view", None)
+    if view is None or not view.clears_on_open:
+        return SeenResponse(cleared=False)
+    if not store.set_status_if_open(alert_id, "resolved"):
+        return SeenResponse(cleared=False)
+    store.stamp_tidied([alert_id], READ_REASON)
+    return SeenResponse(cleared=True)
+
+
 @router.post("/alerts/{alert_id}/say", response_model=SayResponse)
 async def say_on_card(alert_id: int, body: SayBody, request: Request) -> SayResponse:
     """The person said something on a card ("Or tell me…"): "ask Dan
@@ -1222,16 +1268,49 @@ async def say_on_card(alert_id: int, body: SayBody, request: Request) -> SayResp
 
     Both what they said and what the Executive said back stay on the card.
     """
-    from openexecutive.alerts import card_talk, replan
-    from openexecutive.api import caller as api_caller
-    from openexecutive.api.routes.today import one_card
-
     line = " ".join((body.text or "").split())
     if not line:
         raise HTTPException(status_code=422, detail="Say something first.")
     if len(line) > SAY_MAX_CHARS:
         raise HTTPException(status_code=422, detail=f"Keep it under {SAY_MAX_CHARS} characters.")
     existing = _visible_alert(alert_id, request)
+    # A card only to know leaves Needs you the moment its reader opens it
+    # (``card_seen``), while its reply box is still on screen: their words
+    # on it ("try again") put it back and are taken like on any open card.
+    # When the words can't be taken after all, it goes back to Tidied up.
+    reopened = (
+        existing.status == "resolved"
+        and existing.tidied_reason == READ_REASON
+        and _reads_as_theirs(existing, request)
+        and store.unclear_read(alert_id, READ_REASON)
+    )
+    if not reopened:
+        return await _say_on_card(alert_id, body, request, existing, line)
+    try:
+        return await _say_on_card(alert_id, body, request, store.get_alert(alert_id) or existing, line)
+    except BaseException:
+        if store.set_status_if_open(alert_id, "resolved"):
+            store.stamp_tidied([alert_id], READ_REASON, at=existing.tidied_at)
+        raise
+
+
+def _reads_as_theirs(alert: Alert, request: Request) -> bool:
+    """Whether the caller's read is the one that clears this card: the
+    person it is for (unrouted: whoever clears those), as ``card_seen``."""
+    routed = alert.routed_to_person_id
+    if routed is not None:
+        return routed == _caller_person_id(request)
+    return _caller_clears_anything(request)
+
+
+async def _say_on_card(
+    alert_id: int, body: SayBody, request: Request, existing: Alert, line: str,
+) -> SayResponse:
+    """``say_on_card`` on the card as it reads now (``existing``)."""
+    from openexecutive.alerts import card_talk, replan
+    from openexecutive.api import caller as api_caller
+    from openexecutive.api.routes.today import one_card
+
     kind = card_talk.kind_of(existing)
     if kind == "none":
         raise HTTPException(status_code=409, detail="Use this card's own buttons.")

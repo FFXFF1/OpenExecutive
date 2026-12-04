@@ -157,6 +157,33 @@ def test_a_step_that_cant_be_carried_out_is_told_not_dropped() -> None:
         assert tool in levels.TURN_OWN and not levels.carriable(tool, mcp=False)
 
 
+def test_a_job_that_reaches_sites_can_wait_on_a_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its result is posted in its chat once tapped, so the tap has a turn
+    to answer: Careful waits on it, Balanced and Hands-off run it."""
+    monkeypatch.setenv("PYTHON_JOB_RUNNER_URL", "https://runner.example.com/run")
+    monkeypatch.setenv("PYTHON_JOB_RUNNER_KEY", "k-123")
+    monkeypatch.setenv("PYTHON_JOB_RUNNER_SITES", "true")
+    job = {"code": "1", "sites": ["api.example.com"]}
+    assert levels.carriable("run_python_job", mcp=False, tool_input=job, reason=levels.JOB_SITES)
+    assert not levels.carriable(
+        "run_python_job", mcp=False, tool_input={"code": "1", "sites": []}, reason=levels.JOB_SITES,
+    )
+    assert not levels.carriable("read_document", mcp=False, tool_input=job, reason=levels.JOB_SITES)
+    # What the turn read outranks the sites on a tie, so a job after a mail
+    # or web read waits for that, and its card names it.
+    assert levels.stronger(levels.JOB_SITES, levels.OWN_MAIL) == levels.OWN_MAIL
+    assert levels.stronger(levels.OWN_MAIL, levels.JOB_SITES) == levels.OWN_MAIL
+    for read in (levels.OWN_MAIL, levels.OUTSIDE_READ, levels.MAIL_FLAGGED, levels.OUTSIDE):
+        assert levels.carriable("run_python_job", mcp=False, tool_input=job, reason=read)
+    assert not levels.carriable("run_python_job", mcp=False, tool_input={"code": "1"}, reason=levels.OWN_MAIL)
+    # Held for another reason (an unattended run, a stranger): still the turn's own.
+    assert not levels.carriable("run_python_job", mcp=False, tool_input=job, reason=levels.UNATTENDED)
+    assert not levels.carriable("run_python_job", mcp=False, tool_input=job)
+    assert levels.decide(levels.JOB_SITES, mode=outside_mode.ASK) == levels.CARD
+    assert levels.decide(levels.JOB_SITES, mode=outside_mode.OUTSIDERS) == levels.RUN
+    assert levels.decide(levels.JOB_SITES, mode=outside_mode.TRUST) == levels.RUN
+
+
 _SPEAKERS_OWN: dict[str, dict[str, Any]] = {
     "keep_figure": {"subject": "Pine View net to owner", "figure": "$330,241", "source": "DCA statement"},
     "remember_fact": {"fact": "We close the books on Fridays"},
@@ -190,13 +217,17 @@ def test_an_app_link_is_for_the_turn_that_asked() -> None:
     assert "open_in_app" in levels.TURN_OWN and not levels.carriable("open_in_app", mcp=False)
 
 
-def test_a_look_up_or_a_card_is_never_put_on_a_card() -> None:
+def test_a_look_up_is_never_put_on_a_card() -> None:
     # Its answer is for the turn that asked, gone by the time anyone taps.
     assert not levels.carriable("google_workspace__search_gmail_messages", mcp=True)
     assert not levels.carriable("google_workspace__get_drive_file_content", mcp=True)
     assert levels.carriable("google_workspace__update_drive_file", mcp=True)
-    # Approving a card that makes a card would only make a note to oneself.
-    assert not levels.carriable("create_alert", mcp=False)
+
+
+def test_a_held_note_waits_on_a_card() -> None:
+    # The person reads what it says before it reaches anyone: a stop with
+    # nothing to tap helped no one.
+    assert "create_alert" not in levels.TURN_OWN and levels.carriable("create_alert", mcp=False)
 
 
 def test_hold_returns_the_card_and_the_chip_carries_it(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -220,6 +251,35 @@ def test_hold_returns_the_card_and_the_chip_carries_it(monkeypatch: pytest.Monke
     assert levels.waiting_chip(json.dumps({"error": "x"}), label="x") is None
 
 
+def test_a_step_from_a_strangers_message_says_it_came_from_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mail from someone not in People, read for the owner: nobody there
+    asked for the step, so its card says where it came from."""
+    from openexecutive.orchestrator import department_gate, outside_content
+
+    seen: dict[str, Any] = {}
+
+    def fake_hold(requester: Any, tool: str, tool_input: dict[str, Any], verdict: Any, **kw: Any) -> int:
+        seen["why"] = verdict.reason
+        return 7
+
+    monkeypatch.setattr(department_gate, "hold", fake_hold)
+    session = Session(session_id="email:t9", sender_off_team=True, unattended=True)
+    state = outside_content.begin_turn(session, user_message="New mail")
+    try:
+        with set_session(session):
+            result = json.loads(levels.hold("schedule_followup", {"title": "Pay the bill"}, mcp=False,
+                                            reason=levels.STRANGER))
+            not_run = json.loads(levels.not_carriable_error("run_script", levels.STRANGER))["error"]
+        # Someone not in People on the turn itself did ask.
+        signed_in_stranger = Session(from_web_chat=True, web_caller_signed_in=True)
+        assert levels.why(levels.STRANGER, signed_in_stranger) == levels._WHY[levels.STRANGER]
+    finally:
+        outside_content.end_turn(state)
+    assert seen["why"] == "it came from a message sent by someone outside your team"
+    assert "outside your team asked" not in json.dumps(result)
+    assert "came from a message sent by someone outside your team" in not_run
+
+
 def test_hold_that_fails_tells_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
     from openexecutive.orchestrator import department_gate
 
@@ -229,7 +289,7 @@ def test_hold_that_fails_tells_the_model(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(department_gate, "hold", boom)
     out = json.loads(levels.hold("message_person", {}, mcp=False, reason=levels.OUTSIDE,
                                  session=SimpleNamespace(session_id="s")))
-    assert "Approve card" in out["error"]
+    assert "card for their OK" in out["error"]
 
 
 def test_card_or_with_no_turn_keeps_the_checks_own_error() -> None:
@@ -347,11 +407,11 @@ def test_a_card_someone_else_approves_says_whose(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(speaker_mod, "speaker", lambda session=None: None)
     message = json.loads(levels.waiting_result(card, "it's new"))["message"]
-    assert "for Olivia Owner" in message and "waiting on Olivia Owner's OK" in message
+    assert "for Olivia Owner's OK" in message and "waiting on Olivia Owner's OK" in message
 
     monkeypatch.setattr(speaker_mod, "speaker", lambda session=None: SimpleNamespace(id=owner))
     message = json.loads(levels.waiting_result(card, "it's new"))["message"]
-    assert "for them (in this chat" in message and "waiting for their tap" in message
+    assert "for their OK (in this chat" in message and "waiting for their tap" in message
 
 
 def test_balanced_waits_after_outside_text_too_big_to_check() -> None:

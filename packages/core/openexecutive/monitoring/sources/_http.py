@@ -139,9 +139,9 @@ def _transport() -> httpx.AsyncBaseTransport:
 
 async def _get_pinned(
     target: httpx.URL, ip: str, max_bytes: int, user_agent: str, prefix: bool = False
-) -> tuple[str | None, bytes]:
-    """One GET of ``target`` sent to ``ip``: ``(location, b"")`` for a
-    redirect, else ``(None, body)``."""
+) -> tuple[str | None, bytes, str]:
+    """One GET of ``target`` sent to ``ip``: ``(location, b"", "")`` for a
+    redirect, else ``(None, body, content_type)``."""
     extensions = (
         {"sni_hostname": target.raw_host.decode("ascii")}
         if target.scheme == "https"
@@ -164,16 +164,17 @@ async def _get_pinned(
         ) as resp,
     ):
         if resp.has_redirect_location:
-            return resp.headers["Location"], b""
+            return resp.headers["Location"], b"", ""
         resp.raise_for_status()
+        content_type = resp.headers.get("Content-Type", "")
         buf = bytearray()
         async for chunk in resp.aiter_bytes():
             buf.extend(chunk)
             if len(buf) > max_bytes:
                 if prefix:
-                    return None, bytes(buf[:max_bytes])
+                    return None, bytes(buf[:max_bytes]), content_type
                 raise FetchOverflowError()
-        return None, bytes(buf)
+        return None, bytes(buf), content_type
 
 
 async def fetch_bounded(
@@ -196,8 +197,25 @@ async def fetch_bounded_at(
     hop_ok: Callable[[str], bool] | None = None,
     prefix: bool = False,
 ) -> tuple[bytes, str]:
+    """GET ``url`` within ``max_bytes``: the body and the address after any
+    redirects, from :func:`fetch_typed_at`."""
+    body, final, _content_type = await fetch_typed_at(
+        url, max_bytes, user_agent=user_agent, hop_ok=hop_ok, prefix=prefix
+    )
+    return body, final
+
+
+async def fetch_typed_at(
+    url: str,
+    max_bytes: int,
+    *,
+    user_agent: str | None = None,
+    hop_ok: Callable[[str], bool] | None = None,
+    prefix: bool = False,
+) -> tuple[bytes, str, str]:
     """GET ``url`` with a body-size ceiling and tight redirect cap: the
-    body, and the address it came from after any redirects.
+    body, the address it came from after any redirects, and the response's
+    ``Content-Type`` header (``""`` when it sent none).
 
     Streams the response and stops once the cumulative read exceeds
     ``max_bytes`` so a malicious feed cannot exhaust memory. Raises
@@ -240,7 +258,7 @@ async def fetch_bounded_at(
         # guard intact.
         for i, ip in enumerate(ips):
             try:
-                location, body = await _get_pinned(
+                location, body, content_type = await _get_pinned(
                     target, ip, max_bytes, user_agent or USER_AGENT, prefix
                 )
                 break
@@ -248,7 +266,7 @@ async def fetch_bounded_at(
                 if i == len(ips) - 1:
                     raise
         if location is None:
-            return body, current
+            return body, current, content_type
         try:
             current = str(target.join(location))
         except httpx.InvalidURL as exc:
@@ -265,6 +283,7 @@ __all__ = [
     "USER_AGENT",
     "fetch_bounded",
     "fetch_bounded_at",
+    "fetch_typed_at",
     "strip_url_query",
     "validate_target_url",
 ]

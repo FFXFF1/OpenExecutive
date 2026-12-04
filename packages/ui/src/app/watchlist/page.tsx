@@ -182,7 +182,7 @@ function SuggestionCard({
       </div>
       <div className="mt-auto flex items-center gap-2 pt-4">
         <Button variant="primary" disabled={busy} onClick={() => onApprove(item.slug)}>
-          {busy ? "…" : "Approve"}
+          {busy ? "…" : "Watch it"}
         </Button>
         <OverflowMenu
           label={`Decline ${name}`}

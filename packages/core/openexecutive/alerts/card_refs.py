@@ -25,8 +25,8 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from typing import Literal
-from urllib.parse import urlsplit
+from typing import Any, Literal
+from urllib.parse import quote, urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +93,93 @@ def card_url(alert_id: int) -> str:
     return f"{base}/?card={alert_id}" if base else ""
 
 
+# What a link to a card opens (``card_target``): the web chat a step was held
+# in, where its card shows under the reply that left it; the workflow run a
+# failure card is about; or the card itself on Home.
+CHAT = "chat"
+RUN = "run"
+CARD = "card"
+_SESSION_ID = re.compile(r"^[\w.-]{1,200}$")
+_RUN_ID = re.compile(r"^[\w.-]{1,120}$")
+
+
+def web_chat(session_id: str) -> bool:
+    """A chat the web (or the phone app) opens, not a chat app's, an email's
+    or a call's conversation ("slack:…", "email:…")."""
+    return ":" not in session_id and bool(_SESSION_ID.match(session_id))
+
+
+def card_target(alert: object, reader_id: int | None = None) -> tuple[str, str]:
+    """Where a link or notification about ``alert`` should open for
+    ``reader_id``, as (``CHAT``, session id), (``RUN``, run id) or
+    (``CARD``, ""). A held step's chat only when it is the reader's own and
+    still there (the card may be routed to someone else, an approver, whose
+    chat it isn't). The card when nothing better is known or anything goes
+    wrong."""
+    try:
+        from openexecutive.memory.decision_ledger import DECISION_ALERT_SOURCE
+        from openexecutive.workflows.failure_alerts import SOURCE as FAILED_RUN_SOURCE
+        from openexecutive.workflows.failure_alerts import failed_run_id
+
+        source = getattr(alert, "source", None)
+        tags = list(getattr(alert, "topic_tags", None) or [])
+        if source == DECISION_ALERT_SOURCE:
+            chat = _asked_in(tags)
+            return (CHAT, chat) if chat and _owns(reader_id, chat) else (CARD, "")
+        if source == FAILED_RUN_SOURCE:
+            run = failed_run_id(tags) or ""
+            return (RUN, run) if _RUN_ID.match(run) else (CARD, "")
+    except Exception:
+        logger.warning("card_refs: couldn't tell where a card opens", exc_info=True)
+    return CARD, ""
+
+
+def _asked_in(tags: list[str]) -> str:
+    """The web chat the held step a decision card carries was asked in, or ""."""
+    from openexecutive.api.routes.today import _parse_decision_instance_id
+    from openexecutive.memory.decision_ledger import get_decision_instance
+
+    decision = _parse_decision_instance_id(tags)
+    instance = get_decision_instance(decision) if decision is not None else None
+    chat = str(getattr(instance, "originating_session_id", "") or "") if instance is not None else ""
+    return chat if web_chat(chat) else ""
+
+
+def _owns(reader_id: int | None, chat: str) -> bool:
+    """Whether ``chat`` is still there and is ``reader_id``'s own. A chat
+    from before owners were kept isn't on anyone's chat list
+    (``session_store.list_sessions``), so a link to it would open nothing."""
+    if reader_id is None:
+        return False
+    from openexecutive.memory import episodic, session_store
+
+    exists, owner = session_store.get_session_owner(chat, db_path=episodic.DB_PATH)
+    return exists and owner is not None and int(owner) == int(reader_id)
+
+
+def target_path(target: tuple[str, str], alert_id: int | None) -> str:
+    """The web path, from the site's root, that ``card_target`` names."""
+    kind, ref = target
+    if kind == CHAT:
+        return f"/?session={quote(ref, safe='')}"
+    if kind == RUN:
+        return f"/jobs/runs/{quote(ref, safe='')}"
+    return f"/?card={int(alert_id)}" if alert_id is not None else "/"
+
+
+def open_link(alert: object, reader_id: int | None = None) -> tuple[str, str]:
+    """(address, words) for a link that opens ``alert`` for ``reader_id``
+    where it is answered: "Open it in your chat", "Open the run" or "Open it
+    on Home". ("", "") when the app has no web address set."""
+    base = _base()
+    alert_id = getattr(alert, "id", None)
+    if not base or not isinstance(alert_id, int):
+        return "", ""
+    target = card_target(alert, reader_id)
+    words = {CHAT: "Open it in your chat", RUN: "Open the run"}.get(target[0], "Open it on Home")
+    return f"{base}{target_path(target, alert_id)}", words
+
+
 def home_url() -> str:
     """Home's address, or "" when the app has no web address set."""
     base = _base()
@@ -111,6 +198,190 @@ _ANY_LINK = re.compile(
     r"|(?P<bare>(?:https?://|www\.)[^\s<>()\[\]]+)",
     re.IGNORECASE | re.MULTILINE,
 )
+
+
+# A Markdown link that opens a card on Home ("[Review](…/?card=824…)").
+_CARD_MD_LINK = re.compile(r"\s?\[([^\]\n]{1,40})\]\(([^)\s]*[?&]card=(\d+)[^)\s]*)\)")
+
+
+# Where a new item starts: a bullet, a numbered line or a heading.
+_ITEM_START = re.compile(r"(?:[-*•]|\d+[.)]|#+)\s")
+
+
+# The words a brief writes on a card's button (narrative.LINK_RULE and the
+# app's own buttons), told apart from a link on words of a sentence.
+_BUTTON_LABELS = frozenset({
+    "answer", "approve", "review", "read it", "open", "view", "skip", "do it", "send", "call",
+})
+
+
+# Words that say nothing about which card a line is on.
+_NOT_A_CARD_WORD = frozenset({
+    "with", "from", "that", "this", "your", "their", "them", "they", "about", "into",
+    "over", "have", "been", "will", "what", "when", "which", "there", "here", "just",
+    "needs", "need", "today", "card", "item", "please", "check", "still", "waiting",
+})
+
+
+def _label_words(m: re.Match[str]) -> str:
+    """What a card link adds to its line's words: its label, unless it is a
+    button ("[Approve](…)" says nothing about which card it opens)."""
+    return " " if m.group(1).strip().casefold() in _BUTTON_LABELS else " " + m.group(1)
+
+
+# The verbs a card's suggested action opens with ("Review and approve the
+# draft"): any card might ask them, so they don't say which card a line is on.
+# The headline's own words still count ("Expense approval" for "Approve").
+_ACTION_VERBS = frozenset({
+    "review", "approve", "reply", "respond", "send", "schedule", "confirm", "follow",
+    "decide", "answer", "call", "read", "open", "sign", "check", "update", "share",
+})
+
+
+# Short verbs a headline or an action may open with ("Pay the vendor",
+# "Fix SSO"), and short words any line has: any card might, so they don't
+# say which card a line is on.
+_SHORT_VERBS = frozenset({
+    "pay", "fix", "get", "set", "add", "buy", "run", "ask", "see", "let", "put",
+    "try", "use", "cut", "owe", "say", "sign", "call", "send", "read", "open",
+    # and short words any line has
+    "his", "her", "him", "its", "all", "any", "one", "two", "off", "per", "via",
+    "old", "big", "top", "day", "way", "few", "own", "our", "too", "yes", "not",
+    "but", "how", "who", "why", "had", "did", "may", "yet", "got", "end",
+})
+
+
+def _card_tokens(words: str, *, action: bool = False) -> set[tuple[str, bool]]:
+    """A card's distinctive words, each with whether it must stand whole:
+    words of four letters or more (and the stem of a long one, "approv" for
+    "approval"), tokens with a digit ("v2.3", "123") and short words ("Sam",
+    "NDA", "API"), a possessive taken off ("Kim's" is "Kim"). From what the
+    card needs, short words only when it has nothing longer ("Call Bob")."""
+    from openexecutive.briefing.brief_items import _SHORT_STOP
+
+    label = re.sub(r"'s\b", "", (words or "").lower())
+    skip = _NOT_A_CARD_WORD | _ACTION_VERBS if action else _NOT_A_CARD_WORD
+    tokens = {w for w in re.findall(r"[a-z][a-z'-]{3,}", label) if w not in skip}
+    tokens |= {w[:6] for w in tokens if len(w) >= 7}
+    digits = {t.strip(".-") for t in re.findall(r"[a-z]*\d[a-z0-9.-]*", label) if len(t.strip(".-")) > 1}
+    short = {
+        w for w in re.findall(r"(?<![a-z0-9'-])[a-z]{2,3}(?![a-z0-9'-])", label)
+        if w not in _SHORT_STOP and w not in skip and w not in _SHORT_VERBS
+    }
+    if action and (tokens or digits):
+        short = set()
+    return {(t, False) for t in tokens} | {(t, True) for t in digits | short}
+
+
+def _about_card(words: list[str], prose: str) -> bool | None:
+    """Whether ``prose`` names any distinctive word of a card's ``words``
+    (headline, what it needs). One is enough: the model writes a card in a
+    few words of its own ("Pay Acme today"), and a miss here drops the
+    line's only way to the card. None when the card has no word to judge
+    by: then the link stays."""
+    lowered = prose.lower()
+    judged = False
+    for i, text in enumerate(words):
+        # The first of a card's words is its headline, the rest what it needs.
+        tokens = _card_tokens(text or "", action=i > 0)
+        judged = judged or bool(tokens)
+        for t, whole in tokens:
+            # A long word may take an ending ("invoice" in "invoices"); a
+            # short word or a digit token must stand whole, of a hyphen
+            # too, or "api" would name "rapid", "sign" "sign-in" and "2.3"
+            # "v2.30".
+            end = r"(?![a-z0-9.-])" if whole else ""
+            if re.search(rf"(?<![a-z0-9]){re.escape(t)}{end}", lowered):
+                return True
+    return False if judged else None
+
+
+def drop_misplaced_card_links(text: str, cards: dict[int, list[str]]) -> str:
+    """``text`` without any card link on a line that isn't about that card.
+
+    ``cards`` maps a card's id to its words (headline, what it needs). The
+    model copies a card's link onto the line it writes, and once put the
+    release-notes card's link on a line about a site sign-in. A line keeps a
+    card's link when it names any distinctive word of the card
+    (:func:`_about_card`); a card not in ``cards`` is left as it is. Text
+    with nothing to drop comes back unchanged."""
+    if not cards or "card=" not in (text or ""):
+        return text
+    out: list[str] = []
+    item = ""
+    for line in text.split("\n"):
+        # A link's own text counts: ``name_cards_for`` names a card by its
+        # headline as the link ("[“Vendor invoice”](…)").
+        prose = _CARD_MD_LINK.sub(_label_words, line)
+        link_only = bool(line.strip()) and bool(re.fullmatch(r"[-*•\d.)\s]*", _CARD_MD_LINK.sub("", line)))
+        if not line.strip():
+            pass  # a loose list: the item goes on past a blank line
+        elif link_only or (item and line[:1].isspace() and not _ITEM_START.match(line.lstrip())):
+            # A line under an item ("  Pay it today.", "  [Review](…)")
+            # belongs to it: judged with the item's lines so far.
+            item = f"{item} {prose}"
+            prose = item
+        else:
+            item = prose
+
+        links = list(_CARD_MD_LINK.finditer(line))
+
+        def keep(m: re.Match[str], prose: str = prose, line: str = line,
+                 links: list[re.Match[str]] = links, link_only: bool = link_only) -> str:
+            words = cards.get(int(m.group(3)))
+            if words is None:
+                return m.group(0)
+            if len(links) > 1 and not link_only:
+                # Several links on a line ("the invoice [Review](…), the
+                # sign-in [Open](…)"): each goes with the words since the one
+                # before it.
+                i = next(k for k, other in enumerate(links) if other.start() == m.start())
+                clause = line[links[i - 1].end() if i else 0: m.start()]
+                if not re.search(r"[^\W\d_]", clause):
+                    # Buttons side by side ("… need you: [Review](…)
+                    # [Open](…)"): each goes with the words before them all.
+                    clause = _CARD_MD_LINK.sub(_label_words, line[: m.start()])
+                prose = clause + _label_words(m)
+            if _about_card(words, prose) is not False:
+                return m.group(0)
+            # A paraphrase names none of the card's words too: logged, so a
+            # link dropped from the line it belonged on shows up.
+            logger.info("card_refs: dropped card %s's link from a line not about it", m.group(3))
+            # A button ("[Review](…)", "[Read it](…)"), or a link set apart
+            # at the end of the line ("… vendor. [Pay now](…)"), goes with
+            # its link wherever it sits; in a sentence ("Please [check the
+            # sign-in](…) first", "notes are [in the doc](…).") the words
+            # stay.
+            label = m.group(1).strip()
+            at_end = not re.sub(r"[\W_]+", "", _CARD_MD_LINK.sub("", line[m.end():]))
+            before = line[: m.start()].rstrip()
+            apart = not before or before[-1] in ".!?:;—–-(" or bool(_ITEM_START.fullmatch(before.lstrip() + " "))
+            if (at_end and apart) or (label[:1].isupper() and label.casefold() in _BUTTON_LABELS):
+                return ""
+            return m.group(0)[: len(m.group(0)) - len(m.group(0).lstrip())] + m.group(1)
+
+        kept = _CARD_MD_LINK.sub(keep, line)
+        if link_only and not _CARD_MD_LINK.search(kept):
+            continue  # a bullet that only held a dropped link goes with it
+        if kept != line:
+            # What wrapped a dropped button goes too: "Pay the vendor ().",
+            # "Pay the vendor —", "the invoice , the sign-in".
+            kept = re.sub(r"\s*\(\s*\)", "", kept)
+            kept = re.sub(r"\s+([,;])", r"\1", kept)
+            kept = re.sub(r"(?:\s+[—–-]+|\s*:)(\s*[.!]?)\s*$", r"\1", kept)
+        out.append(kept)
+    return "\n".join(out)
+
+
+def card_words(proposals: list[dict[str, Any]]) -> dict[int, list[str]]:
+    """What :func:`drop_misplaced_card_links` matches a card on: its
+    headline and what it needs, by id."""
+    out: dict[int, list[str]] = {}
+    for p in proposals or []:
+        alert_id = p.get("alert_id")
+        if isinstance(alert_id, int):
+            out[alert_id] = [str(p.get("headline") or ""), str(p.get("suggested_action") or "")]
+    return out
 
 
 def keep_app_links(text: str) -> str:

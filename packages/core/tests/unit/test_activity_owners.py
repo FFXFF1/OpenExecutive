@@ -287,5 +287,5 @@ def test_a_text_is_its_askers_alone_and_sent_as_them(team: tuple[Path, int, int]
     for viewer, mine, theirs in ((owner, "Text Curt Floener", "Text Dana Ruiz"), (mate, "Text Dana Ruiz", "Text Curt Floener")):
         items = [i for i in today_route._build_activity(50, viewer=viewer).items if i.kind == "took_the_lead"]
         assert [i.summary for i in items] == [mine]
-        assert today_route._as_tag(items[0]) == "Sent as you"
+        assert today_route._sent_from(items[0]) == "your phone"
         assert theirs not in {i.summary for i in items}

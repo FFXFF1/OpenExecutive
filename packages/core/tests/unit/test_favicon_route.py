@@ -69,6 +69,13 @@ def test_falls_back_to_the_icon_the_home_page_names(monkeypatch: pytest.MonkeyPa
     assert resp.status_code == 200 and resp.content == PNG
 
 
+def test_a_service_that_signs_in_first_has_its_icon_where_it_keeps_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = _serve(monkeypatch, {"https://outlook.office.com/owa/favicon.ico": PNG})
+    resp = _client().get("/favicon/outlook.office.com")
+    assert resp.status_code == 200 and resp.content == PNG
+    assert asked == ["https://outlook.office.com/owa/favicon.ico"]
+
+
 def test_never_serves_svg_or_anything_not_an_image(monkeypatch: pytest.MonkeyPatch) -> None:
     _serve(monkeypatch, {"https://evil.com/favicon.ico": SVG, "https://www.evil.com/favicon.ico": b"<html>"})
     assert _client().get("/favicon/evil.com").status_code == 404

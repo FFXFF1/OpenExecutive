@@ -141,7 +141,7 @@ def test_cards_are_collected_only_where_the_adapter_shows_them(turn_env: dict) -
 
     result = asyncio.run(channel_turn.run(_turn(offers_cards=True)))
     assert result.cards == [7]
-    assert "Approve" in turn_env["chat"]["channel_context_block"]
+    assert "and Skip)" in turn_env["chat"]["channel_context_block"]
 
     with patch("openexecutive.integrations.channel_cards.shows_cards", lambda s: False):
         result = asyncio.run(channel_turn.run(_turn(offers_cards=True)))
@@ -268,3 +268,22 @@ def test_reads_skip_knowledge_when_the_ask_is_not_the_persons_own(turn_env: dict
         channel_turn.reads(session, query="what changed?", person=person, is_dm=True)
     ) == ("KNOWLEDGE", "PROJECTS", "BOARD")
     assert turn_env["briefing"] == [(True, person), (True, person)]
+
+
+def test_a_card_the_turn_makes_keeps_only_the_persons_own_words(turn_env: dict) -> None:
+    """``alerts.origin``: the ask is the person's own words, never the quoted
+    message they answer, and a chat app has no web chat to link back to."""
+    from openexecutive.alerts.origin import from_turn
+    from openexecutive.orchestrator.schedule_tools import set_session
+
+    asyncio.run(channel_turn.run(_turn(
+        own_text="make a demo video",
+        turn_text="> Reply to Dana about the renewal\nmake a demo video",
+        session_facts={"speaker_verified": True},
+    )))
+    session = turn_env["chat"]["session"]
+    assert session.turn_ask == "make a demo video"
+    with set_session(session):
+        origin = from_turn()
+    assert origin is not None
+    assert (origin.person_id, origin.ask, origin.session_id) == (5, "make a demo video", "")

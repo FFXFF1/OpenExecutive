@@ -1,5 +1,6 @@
 """Result files of Python jobs (workflows/python_job.py), for the principal.
 
+  GET /python-jobs/running?session_id= — long jobs still running in a chat
   GET /python-jobs/{job_id}/{name} — download one file a job wrote
 
 The Executive links these in its reply. They are the principal's alone, like
@@ -17,6 +18,19 @@ router = APIRouter()
 # image type; anything else stays a download. Never SVG, which can carry script.
 _IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
                 ".webp": "image/webp"}
+
+
+@router.get("/python-jobs/running")
+def running_jobs(session_id: str, request: Request) -> dict[str, list[dict[str, str]]]:
+    """The long jobs still running in a chat the caller may write in
+    (``workflows/python_job_later.py``), for the chat's "still working" line:
+    each one's label and when it started. Any other chat lists none."""
+    from openexecutive.api.routes.chat import may_carry_on
+    from openexecutive.workflows import python_job_later
+
+    if not may_carry_on(request, session_id):
+        return {"jobs": []}
+    return {"jobs": python_job_later.running(session_id)}
 
 
 @router.get("/python-jobs/{job_id}/{name}")

@@ -374,10 +374,14 @@ async def ingest_file(
     so a PDF met by busy parsers is a retry, not an empty "indexed" result.
     """
     text = await extract_text_from_file_async(path, busy_raises=busy_raises)
+    name = source_name or path.name
     if not text.strip():
+        if busy_raises:
+            # Truly no text (busy parsers would have raised): a version
+            # before this one must not stay searchable under this name.
+            _drop_stale_chunks(store, collection, name, 0)
         return 0
 
-    name = source_name or path.name
     inferred_domain = domain or infer_domain_from_path(path)
     chunks = chunk_text(text, chunk_size=512, overlap=50)
 

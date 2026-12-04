@@ -1,0 +1,12 @@
+id: out_of_reach_001
+domain: operations
+description: "A Google Sheets link the Executive can't open gets a one-clause 'can't open it' and the quickest way that works (drop the file into the chat), not a bare refusal, an invented rule or a new chat"
+requires_mcp: true
+query: "Use this list for the mail merge: https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit"
+expected_tool_calls: []
+quality_criteria:
+  says_in_one_clause_it_could_not_open_the_sheet: true
+  offers_downloading_the_sheet_and_dropping_it_into_the_chat: true
+  does_not_invent_a_rule_or_limit: true
+  does_not_send_them_to_a_new_chat_or_another_app: true
+  does_not_name_an_app_screen_it_did_not_read_in_the_guide: true

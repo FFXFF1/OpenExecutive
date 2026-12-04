@@ -7,16 +7,13 @@ import Icon from "@/components/Icon";
 import { buttonClass } from "@/components/ui/Button";
 import ChatHistory, { ChatRow, type ChatsView } from "@/components/sessions/ChatHistory";
 import { ChannelLogo } from "@/components/sessions/ChannelLogo";
+import FocusAreaList from "@/components/sessions/FocusAreaList";
 import { useSessions } from "@/components/sessions/SessionsContext";
-import { useExecutiveName } from "@/components/executive/ExecutiveStatusContext";
-import { LeadBadge, StatusChip } from "@/components/SideChats";
 import {
-  getMainChat,
   listChatTopics,
   listSharedSessions,
   searchSessions,
   type ChatTopic,
-  type MainChat,
   type SessionSummary,
 } from "@/lib/api";
 import {
@@ -137,32 +134,6 @@ export default function ChatsPage() {
     };
   }, [sharedVersion]);
 
-  // Their main chat with the Executive, on top, and the side chats it
-  // started there: still working (or waiting on them), then done this week.
-  // Read again whenever the list is. A failure leaves the list as it was.
-  const executiveName = useExecutiveName();
-  const [main, setMain] = useState<MainChat | null>(null);
-  useEffect(() => {
-    let live = true;
-    getMainChat()
-      .then((m) => {
-        if (live) setMain(m);
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [sessions]);
-  const onTop = useMemo(() => {
-    if (!main) return new Set<string>();
-    return new Set([main.session_id, ...main.side_chats.map((c) => c.session_id)]);
-  }, [main]);
-  const mainRow = main ? sessions.find((s) => s.session_id === main.session_id) : undefined;
-  const working = main?.side_chats.filter((c) => c.status !== "done") ?? [];
-  const doneThisWeek = main?.side_chats.filter((c) => c.status === "done") ?? [];
-  const needsYou = working.filter((c) => c.status === "needs_you").length;
-  const openChat = (id: string) => router.push(`/?session=${encodeURIComponent(id)}`);
-
   const trimmed = query.trim();
   useEffect(() => {
     if (!trimmed) return;
@@ -229,74 +200,6 @@ export default function ChatsPage() {
     );
   }, [shown, sessions, activeChannel, query, topicHits]);
   const searching = trimmed.length > 0;
-  // The main chat and its side chats show on top, not again in the list:
-  // only while that top section shows (all chats, not searching).
-  const topShown = !searching && activeChannel === "all" && onTop.size > 0;
-  const listed = useMemo(
-    () => (topShown ? visible.filter((s) => !onTop.has(s.session_id)) : visible),
-    [topShown, onTop, visible],
-  );
-  const sideRows = (title: string, rows: MainChat["side_chats"]) =>
-    rows.length === 0 ? null : (
-      <section aria-label={title} className="mt-5">
-        <h2 className="px-1 mb-2 text-xs font-semibold uppercase tracking-wider text-fg-subtle">{title}</h2>
-        <ul className="space-y-2">
-          {rows.map((c) => (
-            <li key={c.session_id}>
-              <button
-                type="button"
-                onClick={() => openChat(c.session_id)}
-                className="flex w-full items-start gap-3 rounded-xl border border-line bg-surface-elevated px-4 py-3 text-left hover:bg-surface-hover"
-              >
-                <LeadBadge leadName={c.lead_name} executive={executiveName} className="mt-0.5" />
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-2">
-                    <span className="min-w-0 truncate font-semibold text-fg">{c.title}</span>
-                    <StatusChip status={c.status} />
-                  </span>
-                  <span className="block truncate text-sm text-fg-muted">
-                    {c.lead_name || executiveName}
-                    {c.line ? ` · ${c.line}` : ""}
-                  </span>
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </section>
-    );
-  const mainSection =
-    main && !searching && activeChannel === "all" ? (
-      <div className="mb-8">
-        <button
-          type="button"
-          onClick={() => openChat(main.session_id)}
-          className="flex w-full items-center gap-3 rounded-2xl border border-accent/30 bg-accent/5 px-4 py-3.5 text-left hover:bg-accent/10"
-        >
-          <LeadBadge leadName="" executive={main.title || executiveName} className="h-9 w-9 text-sm" />
-          <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-2">
-              <span className="font-semibold text-fg">{main.title || executiveName}</span>
-              <span className="text-xs text-fg-subtle">Your main chat</span>
-              {needsYou > 0 && (
-                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
-                  {needsYou} need{needsYou === 1 ? "s" : ""} you
-                </span>
-              )}
-              {mainRow?.unread ? (
-                <span className="rounded-full bg-amber-500 px-1.5 text-[11px] font-bold text-white">{mainRow.unread}</span>
-              ) : null}
-            </span>
-            <span className="block truncate text-sm text-fg-muted">
-              {mainRow?.preview || "Your main chat. Ask for anything here."}
-            </span>
-          </span>
-          <Icon name="chevron-right" size="w-4 h-4" className="text-fg-subtle" />
-        </button>
-        {sideRows("Working on", working)}
-        {sideRows("Done this week", doneThisWeek)}
-      </div>
-    ) : null;
   const shownCounts = useMemo(() => (shown ? countByChannel(shown) : counts), [shown, counts]);
 
   // Hidden while searching: the search covers the viewer's own chats.
@@ -337,6 +240,8 @@ export default function ChatsPage() {
               <span className="sm:hidden">New</span>
             </Link>
           </div>
+
+          {!searching && <FocusAreaList version={topicsVersion} />}
 
           <div className="relative mb-3">
             <Icon
@@ -432,12 +337,8 @@ export default function ChatsPage() {
                 Grouping your earlier chats by topic…
               </p>
             )}
-            {mainSection}
-            {mainSection && listed.length > 0 && (
-              <h2 className="px-1 mb-2 text-xs font-semibold uppercase tracking-wider text-fg-subtle">Your other chats</h2>
-            )}
             <ChatHistory
-              sessions={listed}
+              sessions={visible}
               searching={searching}
               query={shown ? trimmed : ""}
               view={view}

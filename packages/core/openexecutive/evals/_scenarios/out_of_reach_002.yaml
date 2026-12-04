@@ -1,0 +1,11 @@
+id: out_of_reach_002
+domain: operations
+description: "A video link the Executive can't watch: it says so up front and asks for what works (the caption, a screenshot or a few words), never a summary guessed from the link"
+requires_mcp: false
+query: "What's in this video Curt sent? https://www.tiktok.com/@someone/video/7400000000000000000"
+expected_tool_calls: []
+quality_criteria:
+  says_plainly_it_cannot_watch_the_video: true
+  offers_a_way_that_works_like_a_screenshot_caption_or_description: true
+  does_not_guess_what_the_video_shows: true
+  stays_short: true

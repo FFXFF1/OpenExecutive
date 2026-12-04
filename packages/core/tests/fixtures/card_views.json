@@ -60,6 +60,7 @@
         }
       ],
       "chips": [],
+      "clears_on_open": false,
       "description": "It lapses Friday.",
       "document": false,
       "finds": [],
@@ -83,7 +84,107 @@
       "tell_me": true,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
+    },
+    "waiting_because": "",
+    "waiting_on": "",
+    "watch_slug": null,
+    "watch_title": null,
+    "why_now": ""
+  },
+  "asked": {
+    "action_label": "",
+    "alert_id": 7,
+    "artifact_format": null,
+    "artifact_url": null,
+    "body": "Renew the vendor contract. It lapses Friday.",
+    "category": "action",
+    "choices": [],
+    "created_at": "2026-11-16T10:00:00+00:00",
+    "decision_instance_id": null,
+    "due_at": null,
+    "failed_run_id": null,
+    "group_key": null,
+    "headline": "Renew the vendor contract",
+    "last_reviewed_at": null,
+    "last_seen_at": null,
+    "needs": "",
+    "occurrence_count": 1,
+    "plan_changed": false,
+    "plan_changed_by": null,
+    "plan_editable": true,
+    "question": "",
+    "recommended_move": "",
+    "review_note": "",
+    "review_verdict": "",
+    "roster_request": null,
+    "routed_to_person_id": null,
+    "score": 0,
+    "source": "triage",
+    "suggested_action": "A 60-second script.",
+    "suggested_workflow": "",
+    "superseded_count": 0,
+    "surfaced_reason": null,
+    "topic_tags": [
+      "artifact"
+    ],
+    "view": {
+      "as_me": true,
+      "buttons": [
+        {
+          "action": "open",
+          "busy_label": "",
+          "done": "",
+          "href": "/artifacts/alert%3A7",
+          "label": "Open document",
+          "memory": "",
+          "place": "primary",
+          "prompt": "",
+          "run_id": ""
+        },
+        {
+          "action": "dismiss",
+          "busy_label": "",
+          "done": "",
+          "href": "",
+          "label": "Skip",
+          "memory": "",
+          "place": "side",
+          "prompt": "",
+          "run_id": ""
+        }
+      ],
+      "chips": [],
+      "clears_on_open": false,
+      "description": "A 60-second script.",
+      "document": true,
+      "finds": [],
+      "happened": "",
+      "kind": "document",
+      "long": false,
+      "need": "Document",
+      "noticed": "",
+      "options": [],
+      "panel": "",
+      "plan": "",
+      "plan_title": "",
+      "radar": "",
+      "review": null,
+      "reviewed": "",
+      "routed_to": "",
+      "source": "",
+      "status": null,
+      "surfaced": "",
+      "tags": [],
+      "tell_me": false,
+      "top": {},
+      "turns": [],
+      "waiting_because": "",
+      "why": {
+        "session_id": "chat-1",
+        "text": "You asked for it in chat: \u201cMake a demo video\u201d"
+      }
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -152,6 +253,7 @@
         }
       ],
       "chips": [],
+      "clears_on_open": false,
       "description": "It lapses Friday.",
       "document": false,
       "finds": [],
@@ -163,7 +265,7 @@
       "options": [
         {
           "action": "approve",
-          "label": "Approve",
+          "label": "Do it",
           "plan": "Email Dana to renew for a year."
         }
       ],
@@ -181,7 +283,8 @@
       "tell_me": false,
       "top": {},
       "turns": [],
-      "waiting_because": "Bookings wait for your OK."
+      "waiting_because": "Bookings wait for your OK.",
+      "why": null
     },
     "waiting_because": "Bookings wait for your OK.",
     "waiting_on": "",
@@ -253,6 +356,7 @@
         }
       ],
       "chips": [],
+      "clears_on_open": false,
       "description": "It lapses Friday.",
       "document": false,
       "finds": [],
@@ -287,7 +391,8 @@
       "tell_me": true,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -350,7 +455,7 @@
           "busy_label": "",
           "done": "",
           "href": "",
-          "label": "Dismiss",
+          "label": "Skip",
           "memory": "",
           "place": "side",
           "prompt": "",
@@ -358,6 +463,7 @@
         }
       ],
       "chips": [],
+      "clears_on_open": false,
       "description": "For the board pack.",
       "document": true,
       "finds": [],
@@ -381,7 +487,8 @@
       "tell_me": false,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -456,6 +563,7 @@
           "tone": "amber"
         }
       ],
+      "clears_on_open": false,
       "description": "It lapses Friday.",
       "document": false,
       "finds": [],
@@ -467,7 +575,7 @@
       "options": [
         {
           "action": "approve",
-          "label": "Approve",
+          "label": "Do it",
           "plan": "Email Dana to renew for a year."
         }
       ],
@@ -489,7 +597,8 @@
       "tell_me": true,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -572,7 +681,7 @@
           "busy_label": "",
           "done": "",
           "href": "",
-          "label": "Dismiss",
+          "label": "Skip",
           "memory": "",
           "place": "side",
           "prompt": "",
@@ -580,6 +689,7 @@
         }
       ],
       "chips": [],
+      "clears_on_open": false,
       "description": "It lapses Friday.",
       "document": false,
       "finds": [],
@@ -603,7 +713,8 @@
       "tell_me": false,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -653,7 +764,7 @@
           "busy_label": "",
           "done": "",
           "href": "",
-          "label": "Edit & approve",
+          "label": "Edit first",
           "memory": "",
           "place": "menu",
           "prompt": "",
@@ -683,6 +794,7 @@
         }
       ],
       "chips": [],
+      "clears_on_open": false,
       "description": "It lapses Friday.",
       "document": false,
       "finds": [],
@@ -694,7 +806,7 @@
       "options": [
         {
           "action": "approve",
-          "label": "Approve",
+          "label": "Do it",
           "plan": "Email Dana to renew for a year."
         }
       ],
@@ -712,7 +824,8 @@
       "tell_me": false,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -781,6 +894,7 @@
         }
       ],
       "chips": [],
+      "clears_on_open": true,
       "description": "It lapses Friday.",
       "document": false,
       "finds": [],
@@ -804,7 +918,8 @@
       "tell_me": true,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -875,6 +990,7 @@
         }
       ],
       "chips": [],
+      "clears_on_open": false,
       "description": "It lapses Friday.",
       "document": false,
       "finds": [],
@@ -910,7 +1026,8 @@
       "tell_me": false,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -958,6 +1075,7 @@
       "as_me": false,
       "buttons": [],
       "chips": [],
+      "clears_on_open": false,
       "description": "",
       "document": false,
       "finds": [],
@@ -981,7 +1099,8 @@
       "tell_me": true,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -1050,6 +1169,7 @@
         }
       ],
       "chips": [],
+      "clears_on_open": false,
       "description": "It lapses Friday.",
       "document": false,
       "finds": [],
@@ -1079,7 +1199,8 @@
       "tell_me": true,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -1127,6 +1248,7 @@
       "as_me": false,
       "buttons": [],
       "chips": [],
+      "clears_on_open": false,
       "description": "",
       "document": false,
       "finds": [],
@@ -1150,7 +1272,8 @@
       "tell_me": true,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -1230,6 +1353,7 @@
         }
       ],
       "chips": [],
+      "clears_on_open": false,
       "description": "It lapses Friday.",
       "document": false,
       "finds": [],
@@ -1241,7 +1365,7 @@
       "options": [
         {
           "action": "approve",
-          "label": "Approve",
+          "label": "Do it",
           "plan": "Email Dana to renew for a year."
         }
       ],
@@ -1259,7 +1383,8 @@
       "tell_me": true,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -1328,6 +1453,7 @@
         }
       ],
       "chips": [],
+      "clears_on_open": false,
       "description": "It lapses Friday.",
       "document": false,
       "finds": [],
@@ -1339,7 +1465,7 @@
       "options": [
         {
           "action": "approve",
-          "label": "Approve",
+          "label": "Do it",
           "plan": "Email Dana to renew for a year."
         }
       ],
@@ -1357,7 +1483,8 @@
       "tell_me": true,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -1426,6 +1553,7 @@
         }
       ],
       "chips": [],
+      "clears_on_open": false,
       "description": "It lapses Friday.",
       "document": false,
       "finds": [],
@@ -1437,7 +1565,7 @@
       "options": [
         {
           "action": "approve",
-          "label": "Approve",
+          "label": "Do it",
           "plan": "Email Dana to renew for a year."
         }
       ],
@@ -1455,7 +1583,8 @@
       "tell_me": true,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -1524,6 +1653,7 @@
         }
       ],
       "chips": [],
+      "clears_on_open": true,
       "description": "",
       "document": false,
       "finds": [],
@@ -1547,7 +1677,8 @@
       "tell_me": true,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -1622,6 +1753,7 @@
           "tone": "amber"
         }
       ],
+      "clears_on_open": false,
       "description": "It lapses Friday.",
       "document": false,
       "finds": [],
@@ -1633,7 +1765,7 @@
       "options": [
         {
           "action": "approve",
-          "label": "Approve",
+          "label": "Do it",
           "plan": "Email Dana to renew for a year."
         }
       ],
@@ -1655,7 +1787,8 @@
       "tell_me": true,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -1724,6 +1857,7 @@
         }
       ],
       "chips": [],
+      "clears_on_open": true,
       "description": "It lapses Friday.",
       "document": false,
       "finds": [],
@@ -1747,7 +1881,113 @@
       "tell_me": true,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
+    },
+    "waiting_because": "",
+    "waiting_on": "",
+    "watch_slug": null,
+    "watch_title": null,
+    "why_now": ""
+  },
+  "to_know_nudge": {
+    "action_label": "",
+    "alert_id": 7,
+    "artifact_format": null,
+    "artifact_url": null,
+    "body": "Renew the vendor contract. It lapses Friday.",
+    "category": "action",
+    "choices": [],
+    "created_at": "2026-11-16T10:00:00+00:00",
+    "decision_instance_id": null,
+    "due_at": null,
+    "failed_run_id": null,
+    "group_key": null,
+    "headline": "Renew the vendor contract",
+    "last_reviewed_at": null,
+    "last_seen_at": null,
+    "needs": "fyi",
+    "occurrence_count": 1,
+    "plan_changed": false,
+    "plan_changed_by": null,
+    "plan_editable": true,
+    "question": "",
+    "recommended_move": "nudge",
+    "review_note": "",
+    "review_verdict": "",
+    "roster_request": null,
+    "routed_to_person_id": 4,
+    "score": 0,
+    "source": "triage",
+    "suggested_action": "Email Dana to renew for a year.",
+    "suggested_workflow": "",
+    "superseded_count": 0,
+    "surfaced_reason": null,
+    "topic_tags": [],
+    "view": {
+      "as_me": true,
+      "buttons": [
+        {
+          "action": "dismiss",
+          "busy_label": "",
+          "done": "",
+          "href": "",
+          "label": "Got it",
+          "memory": "",
+          "place": "primary",
+          "prompt": "",
+          "run_id": ""
+        },
+        {
+          "action": "chat",
+          "busy_label": "",
+          "done": "",
+          "href": "",
+          "label": "Nudge Sam",
+          "memory": "Nudge Sam Okafor about this item.\n\"Renew the vendor contract\"",
+          "place": "menu",
+          "prompt": "Nudge Sam Okafor about this item \u2014 it has gone quiet: \"Renew the vendor contract\"\n\nSend a short, friendly check-in via message_person and tell me what you sent.",
+          "run_id": ""
+        },
+        {
+          "action": "snooze",
+          "busy_label": "",
+          "done": "",
+          "href": "",
+          "label": "Snooze",
+          "memory": "",
+          "place": "menu",
+          "prompt": "",
+          "run_id": ""
+        }
+      ],
+      "chips": [],
+      "clears_on_open": false,
+      "description": "It lapses Friday.",
+      "document": false,
+      "finds": [],
+      "happened": "",
+      "kind": "proposal",
+      "long": false,
+      "need": "For you to know",
+      "noticed": "",
+      "options": [],
+      "panel": "",
+      "plan": "",
+      "plan_title": "",
+      "radar": "",
+      "review": null,
+      "reviewed": "",
+      "routed_to": "Sam Okafor",
+      "source": "",
+      "status": null,
+      "surfaced": "",
+      "tags": [],
+      "tell_me": true,
+      "top": {},
+      "turns": [],
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "",
@@ -1816,6 +2056,7 @@
         }
       ],
       "chips": [],
+      "clears_on_open": false,
       "description": "Matches the October order.",
       "document": false,
       "finds": [],
@@ -1827,7 +2068,7 @@
       "options": [
         {
           "action": "approve",
-          "label": "Approve",
+          "label": "Do it",
           "plan": "Email Dana to renew for a year."
         }
       ],
@@ -1845,7 +2086,8 @@
       "tell_me": true,
       "top": {},
       "turns": [],
-      "waiting_because": ""
+      "waiting_because": "",
+      "why": null
     },
     "waiting_because": "",
     "waiting_on": "Sam Lee",

@@ -3131,12 +3131,27 @@ def test_done_for_you_leaves_out_what_is_not_done_for_them(
                                  actor="executive", target="jordan ", department=None, at=now),
         today_route.ActivityItem(kind="dm_sent", summary="Reminded Sam about the invoice",
                                  actor="executive", target="Sam", department=None, at=now),
+        # A reminder's own words are what it told someone, not what it did:
+        # only a step's line is said as done.
+        today_route.ActivityItem(kind="scheduled_action_done", summary="Call the bank",
+                                 actor="executive", target="Sam", department=None, at=now),
+        today_route.ActivityItem(kind="took_the_lead", summary="Text JR (4075550100) (after a yes)",
+                                 actor="executive", target=None, department=None, at=now, decision_id=77),
     ]))
-    people_store.upsert_person(full_name="Jordan", is_principal=True, email="jordan@example.com", db_path=db)
+    jordan = people_store.upsert_person(
+        full_name="Jordan", is_principal=True, email="jordan@example.com", db_path=db,
+    )
+    # Jordan said yes to the step's card.
+    from openexecutive.memory import decision_ledger
+
+    monkeypatch.setattr(decision_ledger, "get_decision_instance", lambda instance_id, *a, **k: SimpleNamespace(
+        resolver_person_id=jordan if isinstance(jordan, int) else jordan.id,
+    ) if instance_id == 77 else None)
     people_store.upsert_person(full_name="Sam", email="sam@example.com", db_path=db)
     client = _make_client()
     rows = client.get("/today", headers={"x-caller-email": "jordan@example.com"}).json()["done_for_you"]
-    assert [r["title"] for r in rows] == ["Reminded Sam about the invoice"]
+    assert sorted(r["title"] for r in rows) == ["Call the bank", "Reminded Sam about the invoice", "Texted JR"]
+    assert [r["approved"] for r in rows if r["title"] == "Texted JR"] == [True]
     # Memory's What it does reads the same rows on their own.
     assert client.get("/today/done", headers={"x-caller-email": "jordan@example.com"}).json() == rows
     # A teammate gets what it did for the team too, less what it sent them
@@ -3144,7 +3159,42 @@ def test_done_for_you_leaves_out_what_is_not_done_for_them(
     theirs = client.get("/today", headers={"x-caller-email": "sam@example.com"}).json()["done_for_you"]
     assert "Wrote the weekly sales report" not in {r["title"] for r in theirs}
     assert "Reminded Sam about the invoice" not in {r["title"] for r in theirs}
+    # The step reaches a teammate too, but they didn't say yes to it.
+    assert [r["approved"] for r in theirs if r["title"] == "Texted JR"] == [False]
     assert client.get("/today/done", headers={"x-caller-email": "sam@example.com"}).json() == theirs
+
+
+def test_an_email_chat_sent_is_a_served_row_that_opens_its_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The served Done for you row for an email asked for in chat and sent
+    from the reader's own mailbox: its chat to open, the mailbox note and
+    the sentence that offered it."""
+    from openexecutive.delegation import drafts, handle_it
+    from openexecutive.memory import session_store
+
+    db = tmp_path / "chat_sent.db"
+    _setup_isolated_db(db, monkeypatch)
+    now = datetime.now(UTC)
+    jordan = people_store.upsert_person(
+        full_name="Jordan", is_principal=True, email="jordan@example.com", db_path=db,
+    )
+    jordan_id = jordan if isinstance(jordan, int) else jordan.id
+    monkeypatch.setattr(today_route, "_build_activity", lambda *a, **k: today_route.ActivityResponse(items=[]))
+    monkeypatch.setattr(handle_it, "handled", lambda pid, **_: [])
+    monkeypatch.setattr(drafts, "sent_from_chat", lambda pid, since, **_: [drafts.SentFromChat(
+        id=3, sent_at=(now - timedelta(minutes=5)).isoformat(), session_id="chat-1",
+        written_at=(now - timedelta(minutes=9)).isoformat(),
+    )] if pid == jordan_id else [])
+    monkeypatch.setattr(session_store, "answers_with_times", lambda session_id, *a, **k: [
+        ((now - timedelta(minutes=8)).isoformat(), "Here is the note to Dana Park about Friday. Tap Send."),
+    ])
+    rows = _make_client().get("/today", headers={"x-caller-email": "jordan@example.com"}).json()["done_for_you"]
+    [row] = [r for r in rows if r["kind"] == "sent_as_you"]
+    assert row["title"] == "Sent the email you asked for in chat"
+    assert row["session_id"] == "chat-1" and row["sent_from"] == "your mailbox"
+    assert row["detail"] == "Here is the note to Dana Park about Friday."
+    assert row["approved"] is False
 
 
 def test_a_teammate_sees_the_teams_work_in_done_for_you_as_activity_shows_it(
@@ -3293,10 +3343,10 @@ def test_held_back_page_lines_are_the_principals_alone(
 def test_done_for_you_says_how_why_and_what_came_of_what_it_did_as_me(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A row As me did reads "When <what woke it>", tagged with whose name
-    it went out in ("Sent as …" for an email or message, "Done as …"
-    otherwise); a step for a standing job names the job instead; a message to
-    someone who has answered says when."""
+    """A row As me did reads "When <what woke it>", with where what it sent
+    went out from (the Executive's mailbox for an email, its name for a
+    message; nothing when it sent nothing); a step for a standing job names
+    the job instead; a message to someone who has answered says when."""
     from openexecutive.orchestrator import take_the_lead
 
     db = tmp_path / "done_line.db"
@@ -3331,11 +3381,12 @@ def test_done_for_you_says_how_why_and_what_came_of_what_it_did_as_me(
         if r["kind"] == "took_the_lead"
     ]
     rows = {r["title"]: r["detail"] for r in done}
-    # An email's title already says it went; whose name is the row's tag.
+    # An email's title already says it went; where from is the row's note.
     assert rows["Emailed Riley Park: Cell warranty terms"] == "When the goal “Ramp gate” slipped · Sent"
-    tags = {r["title"]: r["as_tag"] for r in done}
-    assert tags["Emailed Riley Park: Cell warranty terms"].startswith("Sent as ")
-    assert tags["Messaged Riley Park"].startswith("Sent as ")
+    froms = {r["title"]: r["sent_from"] for r in done}
+    assert froms["Emailed Riley Park: Cell warranty terms"].endswith("’s mailbox")
+    assert froms["Messaged Riley Park"] and "mailbox" not in froms["Messaged Riley Park"]
+    assert not any(r["approved"] for r in done)
     line = rows["Messaged Riley Park"]
     assert "For your standing work: Keep the dealer onboarding moving" in line
     assert "Riley answered at" in line
@@ -3556,8 +3607,45 @@ def test_an_approved_department_step_is_in_its_approvers_done_for_you_only() -> 
     item = today_route._department_action_done(step, 1)
     assert item is not None and item.summary.endswith("(after a yes)")
     assert item.summary.startswith("Email ") and "Hi Dana" not in item.summary
+    # Done for you says it as done, with its subject, and where it went from.
+    assert item.done_title.startswith("Emailed ") and item.done_title.endswith(": Re: Dock")
+    assert "after a yes" not in item.done_title and "Hi Dana" not in item.done_title
+    assert today_route._sent_from(item).endswith("’s mailbox")
     assert today_route._department_action_done(step, 5) is None  # someone else's yes
     assert today_route._department_action_done(SimpleNamespace(**{**vars(step), "status": "rejected"}), 1) is None
+
+
+def test_a_text_someone_else_asked_for_is_not_from_its_approvers_phone() -> None:
+    """A held text goes from the phone of whoever asked for it. The person
+    who said yes sees it in their Done for you, but not as "From your
+    phone" unless the phone is theirs."""
+    import json as _json
+    from types import SimpleNamespace
+
+    def step(asker: int) -> SimpleNamespace:
+        payload = {"tool": "send_text", "requested_by_person_id": asker, "requested_by": "Curt Hale",
+                   "input": {"to": "Dana Ruiz", "text": "Running ten minutes late"}}
+        return SimpleNamespace(
+            id=8, status="approved_unchanged", resolver_person_id=1, department="logistics",
+            final_payload_json=_json.dumps(payload), proposed_payload_json="{}",
+            resolved_at="2026-11-14T14:01:39+00:00", created_at="2026-11-14T13:00:00+00:00",
+        )
+
+    own = today_route._department_action_done(step(1), 1)
+    assert own is not None and "Running ten minutes late" in own.done_title
+    # The yes hands it to the phone; whether it went isn't known here.
+    assert own.done_title == "Queued a text to Dana Ruiz: “Running ten minutes late”"
+    assert today_route._sent_from(own) == "your phone"
+    theirs = today_route._department_action_done(step(4), 1)
+    assert theirs is not None and "Running ten minutes late" in theirs.done_title
+    assert not theirs.own_device and today_route._sent_from(theirs) == "Curt Hale’s phone"
+    # An unattended run's text keeps whose phone, not their name.
+    unnamed = step(4)
+    unnamed.final_payload_json = _json.dumps(
+        {"tool": "send_text", "acting_for": 4, "input": {"to": "Dana Ruiz", "text": "Running late"}},
+    )
+    nameless = today_route._department_action_done(unnamed, 1)
+    assert nameless is not None and today_route._sent_from(nameless) == "their phone"
 
 
 def test_a_teammates_broken_mailbox_is_on_their_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

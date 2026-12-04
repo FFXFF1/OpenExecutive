@@ -39,6 +39,7 @@ import {
   clearAll,
   clearNotice,
   groupByRequest,
+  keepOpenCards,
   newestAnchor,
   splitOlder,
   waitedOnFirst,
@@ -129,6 +130,10 @@ export default function Briefing({ onContinue, onOpenChat, onAttach, showHeader 
   // them from the rendered lists so the click feels instant; the canonical
   // state is picked up by the next /today fetch.
   const [actedAlertIds, setActedAlertIds] = useState<Set<number>>(new Set());
+  // Cards opening read (`view.clears_on_open`) that are open right now, and
+  // where each was: the server has them in Tidied up, but one being read
+  // stays in its place until it is closed or Home is left (keepOpenCards).
+  const [readOpen, setReadOpen] = useState<Map<number, { card: ProposalItem; at: number }>>(new Map());
   // "Needs you" shows NEEDS_YOU_VISIBLE cards; the rest sit behind one toggle.
   const [showAllNeedsYou, setShowAllNeedsYou] = useState(false);
   // Cards untouched for a few days fold into one "Older (N)" line.
@@ -195,6 +200,26 @@ export default function Briefing({ onContinue, onOpenChat, onAttach, showHeader 
     };
   }, [refreshToday]);
 
+  // A card opening reads was opened (`open`) or closed again here. Opened, it
+  // keeps its place while the reader reads it; closed, it goes the way the
+  // server already has it (Tidied up).
+  const dropOpen = useCallback((alertId: number) => {
+    setReadOpen((m) => {
+      if (!m.has(alertId)) return m;
+      const next = new Map(m);
+      next.delete(alertId);
+      return next;
+    });
+  }, []);
+  const handleRead = useCallback(
+    (proposal: ProposalItem, open: boolean) => {
+      if (!open) return dropOpen(proposal.alert_id);
+      const at = Math.max((today?.proposals ?? []).findIndex((p) => p.alert_id === proposal.alert_id), 0);
+      setReadOpen((m) => new Map(m).set(proposal.alert_id, { card: proposal, at }));
+    },
+    [today, dropOpen],
+  );
+
   // Approve carries the card out on the server. Decision-backed cards
   // (gated calendar bookings, held actions) go through /decisions, which
   // books or sends and clears the companion alert. Every other proposal goes
@@ -248,6 +273,7 @@ export default function Briefing({ onContinue, onOpenChat, onAttach, showHeader 
   }, []);
   const handleDismiss = useCallback(async (proposal: ProposalItem) => {
     const prev = actedAlertIds;
+    dropOpen(proposal.alert_id);
     setActedAlertIds(new Set(prev).add(proposal.alert_id));
     try {
       // A roster request, a Take the lead training card or a held chat
@@ -269,7 +295,7 @@ export default function Briefing({ onContinue, onOpenChat, onAttach, showHeader 
       setActedAlertIds(prev);
       console.error("Dismiss failed", e);
     }
-  }, [actedAlertIds, refreshToday]);
+  }, [actedAlertIds, refreshToday, dropOpen]);
 
   // Snooze: the card leaves now and the server brings it back at `until`.
   // Undo clears the snooze and shows the card again.
@@ -472,7 +498,7 @@ export default function Briefing({ onContinue, onOpenChat, onAttach, showHeader 
   const callerId = today?.caller_person_id ?? null;
   const isPrincipalCaller =
     callerId == null ? false : today?.people.find((p) => p.id === callerId)?.is_principal ?? false;
-  const liveProposals = (today?.proposals ?? []).filter((p) => !actedAlertIds.has(p.alert_id));
+  const liveProposals = keepOpenCards(today?.proposals ?? [], readOpen).filter((p) => !actedAlertIds.has(p.alert_id));
   const monitoringProposals = liveProposals.filter((p) => p.category === "monitoring");
   const actionProposals = liveProposals.filter((p) => p.category !== "monitoring");
   // Solo: everything is yours, so nothing goes to an "Across the team" lane.
@@ -591,7 +617,7 @@ export default function Briefing({ onContinue, onOpenChat, onAttach, showHeader 
       row: {
         title: top.title || p.headline,
         line: saysLine(top.says),
-        doLabel: quick ? "Do it" : "Review",
+        doLabel: quick ? top.yes : "Review",
         onDo: quick
           ? async () => {
               await approveDecision(id);
@@ -695,6 +721,7 @@ export default function Briefing({ onContinue, onOpenChat, onAttach, showHeader 
             onApproveWithEdits={handleApproveWithEdits}
             onAnswer={handleAnswer}
             onClosed={handleClosed}
+            onRead={handleRead}
             defaultBodyExpanded={emphasized}
             emphasized={emphasized}
           />

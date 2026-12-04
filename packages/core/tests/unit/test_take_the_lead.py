@@ -781,7 +781,7 @@ def _held(owner: Any) -> int:
 def test_approving_does_the_exact_action_once(client: TestClient, owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     done: list[dict[str, Any]] = []
 
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         done.append(payload)
         assert by_principal is True
         return json.dumps({"status": "sent"})
@@ -803,7 +803,7 @@ def test_a_step_the_app_turns_down_says_why_in_plain_words(
 ) -> None:
     """The card names the app and says nothing changed; the app's own error
     text (its argument names) never reaches the person."""
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         return "Error: 'start_index' is required unless 'heading' is provided."
 
     monkeypatch.setattr(ttl, "carry_out", carry_out)
@@ -915,7 +915,7 @@ def test_a_teammates_own_held_card_reaches_carry_out_as_theirs(
     people_registry.invalidate()
     seen: list[tuple[dict[str, Any], bool, bool]] = []
 
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         seen.append((payload, by_principal, own_card))
         return json.dumps({"status": "assigned"})
 
@@ -1073,6 +1073,48 @@ def test_sent_as_you_rows_are_the_callers_own(owner: Any, monkeypatch: pytest.Mo
     monkeypatch.setattr(chat, "_resolve_caller_person_id", lambda request: owner.id)
     [row] = today._sent_as_caller(object())  # type: ignore[arg-type]
     assert row.kind == "sent_as_you" and row.actor == "you" and "Dana Park" in row.summary
+    monkeypatch.setattr(chat, "_resolve_caller_person_id", lambda request: owner.id + 99)
+    assert today._sent_as_caller(object()) == []  # type: ignore[arg-type]
+
+
+def test_an_email_chat_sent_from_their_mailbox_is_in_their_own_rows(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An email asked for in a chat and sent from the person's own mailbox
+    is theirs in Done for you: the row says what the chat said of it, opens
+    that chat, and notes it went from their mailbox."""
+    from datetime import timedelta
+
+    from openexecutive.api.routes import chat, today
+    from openexecutive.delegation import drafts
+    from openexecutive.memory import session_store
+
+    wrote = NOW - timedelta(minutes=4)
+    sent = drafts.SentFromChat(id=3, sent_at=NOW.isoformat(), session_id="chat-1", written_at=wrote.isoformat())
+    monkeypatch.setattr(handle_it, "handled", lambda pid, **_: [])
+    monkeypatch.setattr(drafts, "sent_from_chat", lambda pid, since, **_: [sent] if pid == owner.id else [])
+    monkeypatch.setattr(session_store, "answers_with_times", lambda session_id, *a, **k: [
+        ((NOW - timedelta(hours=1)).isoformat(), "An earlier answer. More."),
+        ((wrote + timedelta(seconds=9)).isoformat(), "Here is the note to Dana Park about Friday. Tap Send when it reads right."),
+        # Asked after the tap on Send, inside minutes of it: another ask.
+        ((NOW + timedelta(minutes=3)).isoformat(), "Your Thursday is clear."),
+    ])
+    monkeypatch.setattr(chat, "_resolve_caller_person_id", lambda request: owner.id)
+    [row] = today._sent_as_caller(object())  # type: ignore[arg-type]
+    assert row.kind == "sent_as_you" and row.session_id == "chat-1"
+    assert row.summary == "Sent the email you asked for in chat"
+    assert row.detail == "Here is the note to Dana Park about Friday."
+    assert today._sent_from(row) == "your mailbox"
+    # Only answers before the draft or after the send: no second line. Nor
+    # one from a later turn before the send (the draft's own was stopped).
+    monkeypatch.setattr(drafts, "sent_from_chat", lambda pid, since, **_: [drafts.SentFromChat(
+        id=3, sent_at=NOW.isoformat(), session_id="chat-1", written_at=(NOW - timedelta(minutes=30)).isoformat(),
+    )] if pid == owner.id else [])
+    monkeypatch.setattr(session_store, "answers_with_times", lambda session_id, *a, **k: [
+        ((NOW - timedelta(hours=1)).isoformat(), "An earlier answer. More."),
+        ((NOW - timedelta(minutes=10)).isoformat(), "Your Thursday is clear."),
+        ((NOW + timedelta(minutes=3)).isoformat(), "Your Thursday is clear."),
+    ])
+    [later] = today._sent_as_caller(object())  # type: ignore[arg-type]
+    assert later.detail is None
     monkeypatch.setattr(chat, "_resolve_caller_person_id", lambda request: owner.id + 99)
     assert today._sent_as_caller(object()) == []  # type: ignore[arg-type]
 
@@ -1323,7 +1365,7 @@ def _training_card(owner: Any) -> tuple[int, int]:
 
 
 def _carry_out_into(done: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         done.append(payload)
         return json.dumps({"status": "sent"})
 
@@ -1344,7 +1386,7 @@ def test_approve_and_allow(client: TestClient, owner: Any, monkeypatch: pytest.M
 def test_the_tick_is_kept_when_the_step_fails(client: TestClient, owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """An app turning the step down doesn't make them teach it again: the
     tick is about the kind of step, not this one call."""
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         return json.dumps({"error": "Artifact 'alert:7' not found"})
 
     monkeypatch.setattr(ttl, "carry_out", carry_out)
@@ -1357,7 +1399,7 @@ def test_the_tick_is_kept_when_the_step_fails(client: TestClient, owner: Any, mo
 
 def test_the_tick_is_kept_when_the_step_raises(client: TestClient, owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """However the one call ended, a crash included, the tick stays."""
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         raise RuntimeError("the connection dropped")
 
     monkeypatch.setattr(ttl, "carry_out", carry_out)
@@ -2490,7 +2532,7 @@ def test_an_approved_email_reads_as_what_went_out_and_when(owner: Any) -> None:
 def test_approving_an_edited_email_logs_what_went_and_when(
     client: TestClient, owner: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         return "Email sent! Message ID: ab"
 
     monkeypatch.setattr(ttl, "carry_out", carry_out)
@@ -3042,3 +3084,306 @@ def test_a_step_someone_asked_for_is_not_asked_again(owner: Any, monkeypatch: py
     assert ttl.still_waits(_held_payload(sam, "hi", source="scheduled"))
     assert ttl.still_waits(_held_payload(sam, "hi", asked_by_person_id=owner.id))
     assert ttl.still_waits({"tool": "message_person"})  # not a held step
+
+
+def test_a_held_step_is_named_in_plain_words_never_by_its_tool() -> None:
+    """A card (and the notification for it) says what the step does, not the
+    tool's raw name ("Modify gmail message labels")."""
+    from openexecutive.orchestrator import take_the_lead as ttl
+
+    assert ttl.summarize("google_workspace__modify_gmail_message_labels", {"message_id": "m1"}, mcp=True) == (
+        "Label an email"
+    )
+    assert ttl.summarize("schedule_followup", {}, quote=False) == "Set a follow-up"
+    assert ttl.summarize("draft_artifact", {"title": "Q3 launch plan"}) == "Draft Q3 launch plan"
+    # The plain line (shared lists) keeps the title out.
+    assert ttl.summarize("draft_artifact", {"title": "Q3 launch plan"}, quote=False) == "Save a draft"
+    assert ttl.summarize("draft_artifact", {}, quote=False) == "Save a draft"
+    assert ttl.summarize(
+        "google_workspace__draft_gmail_message", {"to": "leo@northpeak.example"}, mcp=True, quote=False,
+    ) == "Draft an email"
+    # A tool with no plain name yet still reads as words.
+    assert ttl.summarize("microsoft_365__flag-mail-message", {}, mcp=True) == "Flag mail message"
+
+
+def test_a_draft_to_one_person_names_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With quote on, a draft to one person names them from People, else by
+    address, for Gmail's "to" and Outlook's "toRecipients" alike."""
+    from openexecutive.orchestrator import take_the_lead as ttl
+
+    monkeypatch.setattr(ttl, "_names_of", lambda emails: ["Leo Park"] if emails == ["leo@northpeak.example"] else [])
+    gmail = "google_workspace__draft_gmail_message"
+    outlook = "microsoft_365__create-draft-email"
+    assert ttl.summarize(gmail, {"to": "Leo@Northpeak.example"}, mcp=True) == "Draft an email to Leo Park"
+    assert ttl.summarize(gmail, {"to": ["ann@else.example"]}, mcp=True) == "Draft an email to ann@else.example"
+    assert ttl.summarize(gmail, {"to": ["a@x.example", "b@x.example"]}, mcp=True) == "Draft an email"
+    # Outlook's create-draft-email nests the message under "body".
+    assert ttl.summarize(outlook, {"body": {
+        "subject": "Q3", "toRecipients": [{"emailAddress": {"address": "leo@northpeak.example"}}],
+    }}, mcp=True) == "Draft an email to Leo Park"
+    assert ttl.summarize(outlook, {"body": {"subject": "Q3"}}, mcp=True) == "Draft an email"
+    # However a proxy spells the name.
+    assert ttl.summarize("microsoft_365__create_draft_email", {"body": {
+        "toRecipients": [{"emailAddress": {"address": "leo@northpeak.example"}}],
+    }}, mcp=True) == "Draft an email to Leo Park"
+
+
+def test_a_held_follow_up_says_what_and_when(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A "Set a follow-up" card (and its push) read bare until opened."""
+    from openexecutive.orchestrator import take_the_lead as ttl
+
+    step = {"run_at": "2026-12-02T08:30", "channel": "email", "intent": "Remind Rufus about the visit.",
+            "title": "John's Atrium Health visit at 11am"}
+    assert ttl.summarize("schedule_followup", step) == "Follow up Dec 2, 8:30 AM: John's Atrium Health visit at 11am"
+    assert ttl.title("schedule_followup", step, private=True) == (
+        "Follow up Dec 2, 8:30 AM: John's Atrium Health visit at 11am"
+    )
+    assert ttl.summarize("schedule_followup", {"intent": "Chase the invoice"}) == "Follow up: Chase the invoice"
+    weekly = {**step, "repeat": "weekly@wed@08:30"}
+    assert ttl.summarize("schedule_followup", weekly).startswith("Follow up weekly from Dec 2, 8:30 AM:")
+    assert ttl.summarize("schedule_followup", {"intent": "Check in", "repeat": "every@1h"}) == (
+        "Follow up repeating: Check in"
+    )
+    # A time with an offset reads in the company's zone, as it will run.
+    from zoneinfo import ZoneInfo
+
+    from openexecutive.memory import workspace_settings
+
+    monkeypatch.setattr(workspace_settings, "get_user_timezone", lambda *a, **k: ZoneInfo("America/New_York"))
+    assert ttl.summarize("schedule_followup", {**step, "run_at": "2026-12-02T13:30:00Z"}).startswith(
+        "Follow up Dec 2, 8:30 AM:"
+    )
+    # The plain line on shared lists keeps the words out.
+    assert ttl.summarize("schedule_followup", step, quote=False) == "Set a follow-up"
+
+
+
+def test_a_teammates_tap_on_their_own_card_runs_it_as_approved(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rufus (2026-12-03): a teammate's step that reaches outside the team
+    waits on their own card, so their tap is the OK for it, contacts
+    included, as the owner's is. Someone else's tap is not."""
+    from openexecutive.orchestrator import executive, levels
+    from openexecutive.orchestrator.people_tools import contacts_reachable_now
+
+    sam = people_store.upsert_person(full_name="Sam Sales", email="sam@co.example")
+    seen: list[tuple[bool, bool]] = []
+
+    async def email(tool_input: dict[str, Any]) -> str:
+        seen.append((levels.is_approved(), contacts_reachable_now()))
+        return "{}"
+
+    monkeypatch.setitem(executive._ALL_SKILL_HANDLERS, "email_person", email)
+    payload = {"held": True, "tool": "email_person", "input": {"to": "dana@else.example"},
+               "requested_by_person_id": sam, "own_ask": True}
+    asyncio.run(ttl.carry_out({**payload, "tapped_by": sam}, by_principal=False, own_card=True, own_ask=True))
+    asyncio.run(ttl.carry_out({**payload, "tapped_by": sam}, by_principal=False, own_card=False))
+    # A send from another path that marks only own_card (an Act-as-me
+    # draft) keeps the gateway's checks.
+    asyncio.run(ttl.carry_out({**payload, "tapped_by": sam}, by_principal=False, own_card=True))
+    # A card held on a turn not sure they asked carries no own_ask.
+    asyncio.run(ttl.carry_out({**payload, "own_ask": False, "tapped_by": sam}, by_principal=False,
+                              own_card=True, own_ask=True))
+    assert seen[0] == (True, True)
+    assert seen[1][0] is False and seen[2][0] is False and seen[3][0] is False
+
+
+def test_every_held_steps_card_says_so_for_the_chat(client: TestClient, owner: Any) -> None:
+    """The chat shows a held step's card by the server's ``held_step``,
+    whichever check held it: In training's card as much as Approvals'."""
+    from openexecutive.memory.decision_ledger import HELD_STEP_CLASSES
+    from openexecutive.orchestrator import department_gate
+
+    assert {ttl.DECISION_CLASS, department_gate.DECISION_CLASS} == HELD_STEP_CLASSES
+    decision_id, _ = _training_card(owner)
+    shown = json.loads(client.get(f"/decisions/{decision_id}").json()["proposed_payload_json"])
+    assert shown["held_step"] is True and shown["allow"]["label"]
+    # "On its own next time" is offered only where the server would take it.
+    assert shown["may_allow"] is True
+
+
+def test_on_its_own_next_time_is_offered_only_to_whom_it_is_taken_from(
+    client: TestClient, owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openexecutive.api.routes import decisions
+
+    decision_id, _ = _training_card(owner)
+    monkeypatch.setattr(decisions, "_approver_is_principal", lambda request: False)
+    shown = json.loads(client.get(f"/decisions/{decision_id}").json()["proposed_payload_json"])
+    assert shown["may_allow"] is False
+
+
+def test_one_card_holds_several_calls_of_one_tool(
+    client: TestClient, owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Six renames held in one round are one card: it lists them all, and
+    one tap carries out each."""
+    from openexecutive.orchestrator import card_details
+
+    done: list[dict[str, Any]] = []
+    _carry_out_into(done, monkeypatch)
+    _training()
+    rename = "google_workspace__update_drive_file"
+    steps = [{"file_id": f"f{n}", "name": f"Notice {n}.pdf"} for n in range(3)]
+    decision_id = ttl.hold(rename, steps[0], ttl.Hit(ttl.TRAINING, "it's in training"),
+                           source="chat", mcp=True, more=steps[1:])
+    card = ledger.get_decision_instance(decision_id)
+    assert card is not None and card.decision_class == ttl.DECISION_CLASS
+    payload = json.loads(card.proposed_payload_json)
+    assert card_details.held_steps(payload) == steps and payload["fields"] == []
+    assert payload["summary"].endswith("and 2 more like it") and payload["allow"]["label"]
+    # The same calls held again are that card, not a new one.
+    assert ttl.hold(rename, steps[0], ttl.Hit(ttl.TRAINING, "it's in training"),
+                    source="chat", mcp=True, more=steps[1:]) == decision_id
+    response = client.post(f"/decisions/{decision_id}/approve", json={})
+    assert response.status_code == 200, response.text
+    assert [card_details.held_steps(p) for p in done] == [steps]
+
+
+def test_yes_in_the_chat_can_also_allow_it_next_time(
+    client: TestClient, owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An In training card under a reply has Today's "on its own next time":
+    the chat's yes carries it (``approve_in_chat``)."""
+    from starlette.requests import Request
+
+    done: list[dict[str, Any]] = []
+    _carry_out_into(done, monkeypatch)
+    decision_id, _ = _training_card(owner)
+    seen: list[Any] = []
+    real = decisions_route.approve_decision
+
+    async def approve(instance_id: int, body: Any, request: Any) -> Any:
+        seen.append(body.edits)
+        return await real(instance_id, body, request)
+
+    monkeypatch.setattr(decisions_route, "approve_decision", approve)
+    monkeypatch.setattr(decisions_route, "_approver_is_principal", lambda request: True)
+    monkeypatch.setattr(decisions_route, "_provably_principal", lambda request: True)
+    monkeypatch.setattr(decisions_route, "_resolver", lambda instance, request: owner.id)
+    request = Request({"type": "http", "headers": [], "method": "POST", "path": "/chat"})
+    note = asyncio.run(decisions_route.approve_in_chat(decision_id, request, allow=True))
+    assert note.done is True, note
+    assert seen == [{"allow": True}] and len(done) == 1
+    assert [a.label for a in ttl.list_allowed()] == ["Send messages and emails"]
+
+
+def test_asked_wait_is_the_check_a_turn_asks_before_a_round_runs(
+    owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``asked_wait``: In training holds an acting step; a read, a step that
+    acts on nothing, and mail only to the owner run."""
+    send = "google_workspace__send_gmail_message"
+    monkeypatch.setattr(ttl, "_careful_turn", lambda: None)
+    _training()
+    hit = ttl.asked_wait(send, {"to": "x@far.example", "body": "Hi"}, mcp=True)
+    assert hit is not None and hit.kind == ttl.TRAINING
+    assert ttl.asked_wait(send, {"to": OWNER, "body": "Hi"}, mcp=True) is None
+    assert ttl.asked_wait("google_workspace__search_gmail_messages", {"q": "x"}, mcp=True) is None
+    assert ttl.asked_wait("lookup_person", {"name": "Dana"}, mcp=False) is None
+    assert ttl.asked_wait("", {}, mcp=True) is None
+
+
+def test_a_card_for_several_steps_is_the_owners_unless_each_would_be_the_same_persons(
+    owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One tap carries out every step on a card: steps whose cards would be
+    different people's go on the owner's, never on the first step's
+    approver's. A text from someone's phone is never joined."""
+    sam = _teammate()
+    monkeypatch.setattr(ttl, "card_of", lambda tool, step, hit, *, source: sam if step["text"] == "team" else owner.id)
+    hit = ttl.Hit("rule", "a rule of yours says to wait")
+    same = ttl.hold("message_person", {"person_id": 1, "text": "team"}, hit, source="chat", mcp=False,
+                    more=[{"person_id": 2, "text": "team"}])
+    assert ledger.get_decision_instance(same).approver_person_id == sam  # type: ignore[union-attr]
+    mixed = ttl.hold("message_person", {"person_id": 1, "text": "team"}, hit, source="chat", mcp=False,
+                     more=[{"person_id": 3, "text": "outside"}])
+    assert ledger.get_decision_instance(mixed).approver_person_id == owner.id  # type: ignore[union-attr]
+    with pytest.raises(ValueError):
+        ttl.hold("send_text", {"conversation_id": "a", "text": "Hi"}, hit, source="chat", mcp=False,
+                 more=[{"conversation_id": "b", "text": "Hi"}])
+
+
+def test_undo_puts_a_cards_words_back(client: TestClient, owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Undo of a change said on a card (PUT /decisions/{id}/said) keeps the
+    fields as given, under the same rules as a change said there, and says
+    so in the card's talk."""
+    from types import SimpleNamespace
+
+    from openexecutive.alerts import card_talk, store
+
+    decision_id = _held(owner)
+    talk: list[tuple[int, str, str]] = []
+    monkeypatch.setattr(store, "get_alert_by_external", lambda source, external: SimpleNamespace(id=77))
+    monkeypatch.setattr(card_talk, "add_turn", lambda alert_id, who, text, **_: talk.append((alert_id, who, text)))
+
+    def said() -> Any:
+        instance = ledger.get_decision_instance(decision_id)
+        assert instance is not None
+        return json.loads(instance.proposed_payload_json).get("said_input")
+
+    response = client.put(f"/decisions/{decision_id}/said", json={"said": {"text": "Pay it Friday"}})
+    assert response.status_code == 200, response.text
+    assert said() == {"text": "Pay it Friday"}
+    assert [f["value"] for f in response.json()["fields"]] == ["Pay it Friday"]
+    assert talk == [(77, "me", "Put it back the way it was.")]
+    # Back as filed: words equal to the step's own are no change.
+    assert client.put(f"/decisions/{decision_id}/said", json={"said": {"text": "Pay the invoice"}}).status_code == 200
+    assert said() == {}
+    # Only the card's own fields, as its Approve edits take them.
+    assert client.put(f"/decisions/{decision_id}/said", json={"said": {"person_id": "9"}}).status_code == 422
+    assert said() == {}
+    # A change made since the page loaded (in a chat app) is not put back over.
+    client.put(f"/decisions/{decision_id}/said", json={"said": {"text": "Pay it Monday"}})
+    stale = client.put(f"/decisions/{decision_id}/said", json={"said": {}, "seen": {"text": "Pay it Friday"}})
+    assert stale.status_code == 409 and said() == {"text": "Pay it Monday"}
+    fresh = client.put(f"/decisions/{decision_id}/said", json={"said": {}, "seen": {"text": "Pay it Monday"}})
+    assert fresh.status_code == 200 and said() == {}
+
+
+def test_only_who_may_change_a_card_undoes_on_it(
+    client: TestClient, owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    decision_id = _held(owner)
+    monkeypatch.setattr(decisions_route, "_approver_is_principal", lambda request: False)
+    monkeypatch.setattr(decisions_route, "_resolver", lambda instance, request: owner.id)
+    response = client.put(f"/decisions/{decision_id}/said", json={"said": {"text": "Pay it elsewhere"}})
+    assert response.status_code == 409
+
+
+def test_a_text_written_twice_to_one_person_is_one_card_of_its_last_version() -> None:
+    first = {"conversation_id": "c1", "text": "Just saw it. No fix until next summer, letters go out Dec 11-15."}
+    rewrite = {"conversation_id": "c1", "text": "Just saw it. Ford doesn't expect a fix until Aug 2027, letters go out Dec 11-15."}
+    seen: dict[str, list[tuple[str, str]]] = {}
+    slot = ttl.own_device_slot("send_text", first, mcp=False, step_id="a", seen=seen)
+    assert ttl.own_device_slot("send_text", rewrite, mcp=False, step_id="b", seen=seen) == slot
+    # A different text to the same person, or one for later, is a card of its own.
+    other = {"conversation_id": "c1", "text": "Also, are we still on for lunch?"}
+    assert ttl.own_device_slot("send_text", other, mcp=False, step_id="c", seen=seen) != slot
+    later = {**rewrite, "at": "2026-12-04T09:00:00-05:00"}
+    assert ttl.own_device_slot("send_text", later, mcp=False, step_id="d", seen=seen) != slot
+    # Someone else, or a number, is a card of its own.
+    assert ttl.own_device_slot("send_text", {"conversation_id": "c2", "text": "x"}, mcp=False, step_id="c") != slot
+    assert ttl.own_device_slot("send_text", {"to": "+1 (555) 010-0100"}, mcp=False, step_id="d") == (
+        ttl.own_device_slot("send_text", {"to": "+15550100100"}, mcp=False, step_id="e"))
+    # Numbers that only share their last ten digits are different people.
+    assert ttl.own_device_slot("send_text", {"to": "+44 20 7946 0958"}, mcp=False, step_id="d") != (
+        ttl.own_device_slot("send_text", {"to": "+1 207 946 0958"}, mcp=False, step_id="e"))
+    assert ttl.own_device_slot("send_text", {"text": "x"}, mcp=False, step_id="f") == "step:f"
+    # Only punctuation changed: the same text written twice.
+    short: dict[str, list[tuple[str, str]]] = {}
+    sure = ttl.own_device_slot("send_text", {"conversation_id": "c9", "text": "Sure"}, mcp=False, step_id="g", seen=short)
+    assert ttl.own_device_slot(
+        "send_text", {"conversation_id": "c9", "text": "Sure!"}, mcp=False, step_id="h", seen=short,
+    ) == sure
+    # Only the last one goes on the card; any other tool keeps every step.
+    assert ttl.latest_text_only("send_text", [first, rewrite], mcp=False) == [rewrite]
+    assert ttl.latest_text_only("rename_file", [first, rewrite], mcp=False) == [first, rewrite]
+    assert ttl.own_device_slot("rename_file", first, mcp=False, step_id="a") == ""
+
+
+def test_a_replaced_text_says_it_did_not_go_and_names_the_card() -> None:
+    result = json.loads(ttl.replaced_text_result(json.dumps({"decision_instance_id": 42, "status": "waiting"})))
+    assert result["status"] == "replaced" and "card 42" in result["note"] and "did not go" in result["note"]
+    for failed in ("not json", json.dumps({"error": "send_text was not done"})):
+        result = json.loads(ttl.replaced_text_result(failed))
+        assert result["status"] == "replaced" and "on the card" not in result["note"]

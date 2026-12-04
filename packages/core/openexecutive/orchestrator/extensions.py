@@ -9,7 +9,11 @@ An extension tool is offered only on a turn someone is in:
 
 - never on an unattended run: the scheduler's proactive trigger is refused
   here, and reflection and research build their toolkits from
-  ``_ALL_SKILL_TOOLS``, which never holds these;
+  ``_ALL_SKILL_TOOLS``, which never holds these. The one exception is a tool
+  registered ``unattended_read=True`` (it must be ``read_only``): it is
+  offered on an unattended run a team person set up themselves
+  (``Session.set_by_person_id``: a follow-up they scheduled), where its own
+  ``offered`` agrees (``offered_unattended_tools``);
 - never on a turn private to the principal (mail from one of their contacts);
 - never to a speaker who isn't on the People list (mail from a stranger, an
   unknown chat user), so text from outside the team can't reach these tools.
@@ -131,6 +135,9 @@ class ExtraTool:
     # handler runs again inside ``levels.approved()`` and must take that tap
     # as the OK it was waiting for.
     card: bool = False
+    # Also offered on an unattended run a team person set up themselves (see
+    # module doc); it must be read_only.
+    unattended_read: bool = False
     # Asked on a turn with no verified caller too (see module doc); needs
     # ``offered``.
     known_caller: bool = True
@@ -174,8 +181,9 @@ class Collection:
 
 
 # Built in: loaded whatever ``OPENEXECUTIVE_EXTENSIONS`` says. The browser
-# (``openexecutive.browser``) turns itself off with ``OE_BROWSER_OFF=1``.
-BUILTIN: tuple[str, ...] = ("openexecutive.browser.tools",)
+# (``openexecutive.browser``) turns itself off with ``OE_BROWSER_OFF=1``; the
+# page reader (``orchestrator.web_page_tool``) is offered while web search is on.
+BUILTIN: tuple[str, ...] = ("openexecutive.browser.tools", "openexecutive.orchestrator.web_page_tool")
 
 _tools: dict[str, ExtraTool] = {}
 _collections: dict[str, Collection] = {}
@@ -208,6 +216,8 @@ def register_tool(tool: ExtraTool) -> None:
         raise ExtensionError(f"workflow tool name {name!r} must be at most {_MAX_WORKFLOW_NAME} characters")
     if tool.after_mail_read and tool.read_only is not True:
         raise ExtensionError(f"tool {name!r} may run after a mail read only if it is read_only")
+    if tool.unattended_read and tool.read_only is not True:
+        raise ExtensionError(f"tool {name!r} may run unattended only if it is read_only")
     if not tool.known_caller and tool.offered is None:
         raise ExtensionError(f"tool {name!r} asked without a known caller needs its own offered()")
     if tool.group is not None:
@@ -293,6 +303,29 @@ def offered_tools(session: Any) -> list[ExtraTool]:
     offered: list[ExtraTool] = []
     for tool in _tools.values():
         if not known and tool.known_caller:
+            continue
+        if tool.offered is not None:
+            try:
+                if not tool.offered(session):
+                    continue
+            except Exception:
+                logger.exception("extension tool %s: offered() failed", tool.name)
+                continue
+        offered.append(tool)
+    return offered
+
+
+def offered_unattended_tools(session: Any) -> list[ExtraTool]:
+    """The extension tools an unattended run on ``session`` is offered: none
+    unless a team person set the run up (``set_by_person_id``), then each
+    registered ``unattended_read`` whose ``offered`` agrees. A failing
+    ``offered`` counts as not offered."""
+    if not isinstance(getattr(session, "set_by_person_id", None), int):
+        return []
+    load()
+    offered: list[ExtraTool] = []
+    for tool in _tools.values():
+        if not tool.unattended_read or tool.read_only is not True:
             continue
         if tool.offered is not None:
             try:
@@ -621,6 +654,7 @@ __all__ = [
     "load",
     "notify",
     "offered_tools",
+    "offered_unattended_tools",
     "private_row",
     "register_collection",
     "register_tool",

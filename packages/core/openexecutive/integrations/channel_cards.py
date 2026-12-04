@@ -50,6 +50,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from openexecutive.memory.decision_ledger import HELD_STEP_CLASSES
+
 logger = logging.getLogger(__name__)
 
 # A button's data (Telegram callback_data, a Slack button value, a Discord
@@ -89,10 +91,10 @@ _CLASS_LABEL = {
     "take_the_lead_action": "Waiting for your OK",
     "department_action": "Waiting for your approval",
 }
-# The approve button's label and what the card says once it is done, where
-# they aren't Approve and Approved.
+# The yes button's label where it isn't Do it or the step's own verb, and
+# what the card says once it is done, where that isn't Approved.
 _APPROVE_LABEL = {
-    "delegation_invite": "Accept", "take_the_lead_action": "Do it", "department_action": "Do it",
+    "delegation_invite": "Accept", "meeting_scheduling": "Book it",
 }
 _DONE_TEXT = {"delegation_reply": "Sent.", "delegation_invite": "Accepted."}
 # A card waiting outside any chat is shown whole or not at all: its tap
@@ -100,7 +102,7 @@ _DONE_TEXT = {"delegation_reply": "Sent.", "delegation_invite": "Accepted."}
 # what it never showed. This fits every chat app's message (Discord's 2000
 # is the smallest).
 CARD_MAX = 1800
-_WHOLE_CLASSES = frozenset({"delegation_reply", "take_the_lead_action", "department_action"})
+_WHOLE_CLASSES = frozenset({"delegation_reply", *HELD_STEP_CLASSES})
 
 
 def telegram_proves_taps() -> bool:
@@ -177,7 +179,27 @@ def version(decision_id: int, text: str, instance: Any = None) -> str:
     except ValueError:
         payload = {}
     whole = {k: payload.get(k) for k in _SHOWN_IN_PART} if isinstance(payload, dict) else {}
-    return hashlib.sha256(json.dumps([text, whole], sort_keys=True, default=str).encode()).hexdigest()[:8]
+    step = _without_quote(text)
+    return hashlib.sha256(json.dumps([step, whole], sort_keys=True, default=str).encode()).hexdigest()[:8]
+
+
+def _without_quote(text: str) -> str:
+    """A held step's card without the lines quoting what the other side
+    wrote (they open "What I'll do": ``card_text``): read from the kept
+    texts when the card is drawn, they go as those do, so they aren't part
+    of the card's version. What came in after it was held (Since then) is:
+    a card drawn before a new text came in is shown again with it, not
+    carried out, so a tap never sends a reply that text has overtaken."""
+    from openexecutive.orchestrator.card_details import THEY_WROTE
+
+    lines = text.split("\n")
+    for i in range(len(lines) - 1):
+        if lines[i] == WILL_DO and lines[i + 1] == f"{THEY_WROTE}:":
+            end = i + 2
+            while end < len(lines) and lines[end].startswith("> "):
+                end += 1
+            return "\n".join(lines[: i + 1] + lines[end:])
+    return text
 
 
 def shows(instance: Any, shown: str) -> bool:
@@ -246,6 +268,9 @@ def card_text(decision_id: int, instance: Any = None) -> str | None:
     if not isinstance(payload, dict):
         payload = {}
     lines = [_CLASS_LABEL[instance.decision_class]]
+    # Where each quote block is (start, count, whether it is Since then):
+    # cut first when the card is long.
+    quoted: list[tuple[int, int, bool]] = []
     if instance.decision_class == "meeting_scheduling":
         title = str(payload.get("title") or "Meeting").strip()[:200]
         lines.append(title)
@@ -285,7 +310,7 @@ def card_text(decision_id: int, instance: Any = None) -> str | None:
             lines.append(f"From {sender}")
         if payload.get("clashes"):
             lines.append("It clashes with something on your calendar.")
-    elif instance.decision_class in ("take_the_lead_action", "department_action"):
+    elif instance.decision_class in HELD_STEP_CLASSES:
         # Everything the call says, as the web card shows it before Approve
         # (``card_details.served``: the file by name, rows as lines), with
         # what was said on it put in: what a tap here carries out.
@@ -294,7 +319,8 @@ def card_text(decision_id: int, instance: Any = None) -> str | None:
 
         if not card_details.held_steps(payload):
             return None
-        shown = card_details.served(as_said(payload))
+        # The card goes to the person it waits on: they are its reader.
+        shown = card_details.served(as_said(payload), reader_id=instance.approver_person_id)
         # It opens as on every app (``card_details.top``), read by the
         # person it waits on: who started it and why it waits.
         top = card_details.top(
@@ -305,6 +331,16 @@ def card_text(decision_id: int, instance: Any = None) -> str | None:
         lines += ["", WHY_IT_WAITS, top["waits"][:300], "", WILL_DO]
         for detail in shown.get("details") or []:
             value = str(detail.get("value") or "")
+            if detail.get("quote") is True and detail.get("field") in (card_details.THEY_WROTE, card_details.SINCE_THEN):
+                # Texts' words (theirs, and what came after it was held),
+                # each line marked as a quote, so a line of theirs ("To: …")
+                # never reads as one of the step's. Only the blocks served
+                # puts first (``quote``): a step's own field that happens to
+                # be named "Since then" is one of its lines like any other.
+                quote = [f"{detail['field']}:", *(f"> {line}" for line in value.splitlines() if line.strip())]
+                quoted.append((len(lines), len(quote), detail["field"] == card_details.SINCE_THEN))
+                lines += quote
+                continue
             if detail.get("href"):
                 value = f"{value} ({detail['href']})"
             lines.append(f"{detail['field']}: {value}")
@@ -320,6 +356,21 @@ def card_text(decision_id: int, instance: Any = None) -> str | None:
             if isinstance(action, dict) and action.get("summary"):
                 lines.append(f"- {str(action['summary'])[:400]}")
     text = "\n".join(lines)
+    # The step itself comes first: the quoted texts are cut, in the order
+    # served puts them (They wrote first), before the card is too long to
+    # show here at all. Only their own lines go. Since then keeps its head
+    # and its newest text, cut short, with a pointer to the app: what came
+    # last is still part of the card, so a newer text still changes it.
+    cut: dict[int, list[str]] = {}
+    for start, count, since in quoted:
+        if len(text) <= CARD_MAX:
+            break
+        for i in range(start, start + count):
+            cut[i] = []
+        if since:
+            newest = lines[start + count - 1].removeprefix("> ")
+            cut[start] = [lines[start], f"> {newest[:80]}{'…' if len(newest) > 80 else ''} (more in the app)"]
+        text = "\n".join(kept for i, line in enumerate(lines) for kept in cut.get(i, [line]))
     if instance.decision_class in _WHOLE_CLASSES and len(text) > CARD_MAX:
         # Too long to show whole: it waits in the app instead.
         return None
@@ -333,16 +384,37 @@ LABEL_MAX = 75
 def card_options(decision_id: int, shown: str) -> tuple[tuple[str, str], ...]:
     """A card's buttons as (label, callback data) for the card's words
     ``shown`` (``card_text``), the Executive's pick first and
-    Skip last, as on the app's card: Do it on a held step, Send from me or
+    Skip last, as on the app's card: the step's own verb on a held step
+    (``card_details.yes_word``: Send, Call, else Do it), Send from me or
     from the Executive (and the other sender, ``SWITCH``) on a reply,
-    Accept on an invite, Approve on the rest; and, on a card that can teach
+    Accept on an invite, Do all 3 on a card of several actions, Do it on
+    the rest; and, on a card that can teach
     (In training, ``allow_label``), the pick and on its own next time."""
     from openexecutive.delegation import send_from
     from openexecutive.memory.decision_ledger import get_decision_instance
+    from openexecutive.orchestrator import card_details
 
     instance = get_decision_instance(decision_id)
     kind = instance.decision_class if instance is not None else ""
-    label = _APPROVE_LABEL.get(kind, "Approve")
+    label = _APPROVE_LABEL.get(kind, card_details.YES)
+    if instance is not None and kind in HELD_STEP_CLASSES:
+        # The step's own verb, as on the app's card ("Send", "Call").
+        try:
+            payload = json.loads(instance.proposed_payload_json or "{}")
+            label = card_details.yes_word(
+                str(payload.get("headline") or payload.get("summary") or ""),
+                steps=len(card_details.held_steps(payload)) or 1,
+                tool=str(payload.get("tool") or ""),
+            )
+        except Exception:
+            label = card_details.YES
+    if instance is not None and kind == "delegation_actions":
+        # A card of several actions says how many, as on the app's card.
+        try:
+            listed = json.loads(instance.proposed_payload_json or "{}").get("actions")
+            label = card_details.yes_for(len([a for a in listed or [] if isinstance(a, dict)]))
+        except Exception:
+            label = card_details.YES
     other: tuple[str, str] | None = None
     if kind == "delegation_reply" and instance is not None:
         from openexecutive.delegation.inbox import card_payload
@@ -358,7 +430,7 @@ def card_options(decision_id: int, shown: str) -> tuple[tuple[str, str], ...]:
         options.append((f"{label}, and do this on its own next time", ALLOW))
     if other is not None:
         options.append(other)
-    options.append(("Skip", SKIP))
+    options.append((card_details.NO, SKIP))
     return tuple((text[:LABEL_MAX], callback_data(decision_id, choice, shown)) for text, choice in options)
 
 
@@ -521,7 +593,7 @@ def _look(tapped: Choice, person: Any) -> tuple[Tapped | None, bool, bool | None
 
 # Under a card that takes words, where a chat app shows it: how to say them.
 TELL_ME = "Or tell me what to change: reply to this card."
-_TALKS = frozenset({"delegation_reply", "take_the_lead_action", "department_action"})
+_TALKS = frozenset({"delegation_reply", *HELD_STEP_CLASSES})
 
 
 def takes_words(decision_id: int) -> bool:

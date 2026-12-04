@@ -84,8 +84,8 @@ _LEAD_NOTE = (
     "this deployment has connected and call_tool to use it. When something "
     "needs a step (a reply, an invite, a booking), take it: never hold one "
     "back yourself or write that it needs a yes. Each step you take is "
-    "checked as it runs, and it either goes now or waits on an Approve card "
-    "for the owner (Approvals, the owner's rules and In training decide). "
+    "checked as it runs, and it either goes now or waits on a card "
+    "for the owner's OK (Approvals, the owner's rules and In training decide). "
     "Say what you did and what is waiting."
 )
 
@@ -992,6 +992,7 @@ class ExecutiveReflectionWorkflow(Workflow):
                     actor=self.name,
                     max_rounds=_LEAD_ITERATIONS if leading else _MAX_REFLECTION_ITERATIONS,
                     on_result=grounding.read,
+                    unattended=True,
                 )
             except Exception as exc:
                 logger.exception("reflection: provider call failed")

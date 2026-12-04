@@ -53,7 +53,7 @@ const AUTHORITY_META: Record<
   },
   propose_only: {
     label: "Balanced",
-    hint: "Its work comes to its approver as an Approve card first. Approvals is set in Settings → Your Executive.",
+    hint: "Its work comes to its approver as a card for their OK first. Approvals is set in Settings → Your Executive.",
   },
   escalate: {
     label: "Careful",

@@ -153,6 +153,7 @@ _LABELS: dict[str, str] = {
     "recall_history": "Checking your notes…",
     # Earlier chats: the speaker's own
     "search_past_chats": "Checking our earlier chats…",
+    "look_up": "Looking up what I know…",
 
     # MCP gateway. `call_tool` is dynamic and handled in `_label_for`.
     "search_tools": "Looking for the right tool…",
@@ -285,8 +286,10 @@ def _app_site(tool_use: dict[str, Any]) -> str:
     if name == "call_tool":
         raw = tool_input.get("name") if isinstance(tool_input, dict) else None
         return step_icons.app_site(raw) if isinstance(raw, str) else ""
-    if not isinstance(name, str) or name in _LABELS:
+    if not isinstance(name, str):
         return ""
+    if name in _LABELS:
+        return _own_site(name)
     from openexecutive.orchestrator import extensions
 
     # An extension tool's site is only what it says, even with "__" in its
@@ -294,6 +297,71 @@ def _app_site(tool_use: dict[str, Any]) -> str:
     if extensions.registered(name):
         return extensions.site_for(name, tool_input)
     return step_icons.app_site(name) if "__" in name else ""
+
+
+# The Executive's tools on the speaker's own mailbox and calendar (Act as
+# me), which show Gmail's or Outlook's icon by the mailbox they connected.
+_OWN_MAIL = frozenset({
+    "search_my_email",
+    "read_my_email",
+    "read_my_email_attachment",
+    "save_my_email_attachment",
+    "ghostwrite_email",
+    "my_email_awaiting_reply",
+    "my_email_read_before",
+})
+_OWN_CALENDAR = frozenset({"my_calendar"})
+# The company calendar the Executive books on (``CALENDAR_PROVIDER``).
+_COMPANY_CALENDAR = frozenset({"create_calendar_event", "cancel_calendar_event", "create_instant_meeting"})
+# Messages sent through a chat app.
+_CHAT_SITES = {
+    "send_slack_dm": "slack.com",
+    "send_discord_dm": "discord.com",
+    "send_telegram_message": "telegram.org",
+}
+
+
+def _own_site(name: str) -> str:
+    """The site whose icon an Executive tool's step shows: Gmail or Outlook
+    for the speaker's own mail and calendar, the company calendar's
+    service, or the chat app a message went through; ``""`` when it
+    reaches none or which one can't be told."""
+    if name in _CHAT_SITES:
+        return _CHAT_SITES[name]
+    if name in _COMPANY_CALENDAR:
+        from openexecutive.config import get_settings
+
+        return step_icons.calendar_site(str(getattr(get_settings(), "calendar_provider", "") or ""))
+    if name in _OWN_MAIL or name in _OWN_CALENDAR:
+        provider = _speakers_mailbox()
+        return step_icons.mail_site(provider) if name in _OWN_MAIL else step_icons.calendar_site(provider)
+    return ""
+
+
+def _speakers_mailbox() -> str:
+    """Which mailbox the turn's speaker connected (``google`` or
+    ``microsoft``), or ``""`` when they have connected none."""
+    try:
+        from openexecutive.delegation.gmail import credential_path, credential_provider
+        from openexecutive.delegation.settings import DelegationOverride, turn_delegation
+        from openexecutive.orchestrator.schedule_tools import current_session
+        from openexecutive.people.store import get_person
+
+        session = current_session.get()
+        override = getattr(session, "delegation_override", None)
+        if isinstance(override, DelegationOverride):
+            person = override.person
+        else:
+            pinned = turn_delegation(session)
+            person_id = getattr(pinned, "person_id", None)
+            person = get_person(person_id) if person_id is not None else None
+        email = getattr(person, "email", "") or ""
+        if not email or not credential_path(email).exists():
+            return ""
+        return credential_provider(email)
+    except Exception:
+        # An icon is never worth failing the step's line over.
+        return ""
 
 
 def _is_nameable(tool_use: dict[str, Any]) -> bool:

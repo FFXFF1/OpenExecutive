@@ -42,6 +42,12 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
         "openexecutive.alerts.pipeline.schedule_evaluation",
         lambda *a, **k: None,
     )
+    # Uploads note who made them (knowledge.doc_record) and log an Activity
+    # row: keep both off the real roster and audit DB.
+    monkeypatch.setattr(
+        "openexecutive.api.routes.chat._resolve_caller_person_id", lambda request: None
+    )
+    monkeypatch.setattr("openexecutive.audit.log_event", lambda *a, **k: None)
 
     app = FastAPI()
     app.include_router(documents.router)
@@ -213,7 +219,7 @@ def test_delete_removes_chunks_from_the_index(client: TestClient) -> None:
     resp = client.delete("/documents/plan.md")
 
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"deleted": "plan.md"}
+    assert resp.json()["deleted"] == "plan.md"
     assert store.rows == {}, "DELETE must drop the document's chunks, not just the file"
 
 

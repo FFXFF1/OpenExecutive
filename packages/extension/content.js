@@ -4,13 +4,22 @@
 // next step the Executive wants done (signed in as the person, same origin),
 // hands it to the background, and posts back what happened. On any page it
 // does the steps the background sends it (look, click, type, pick, key,
-// scroll) and shows the Stop bar while it works. A step handed over to the
-// person shows the "Waiting on you" bar until they press Done or Stop.
+// scroll). A step handed over to the person shows the "Waiting on you" bar
+// until they press Done or Stop.
 
 (function () {
   if (window.top !== window) return;
-  if (globalThis.__oeLoaded) return;
+  // A copy from before an update is cut off from the extension and does
+  // nothing any more: the new one (injected on update) takes over.
+  if (globalThis.__oeLoaded && globalThis.__oeAlive?.()) return;
   globalThis.__oeLoaded = true;
+  globalThis.__oeAlive = () => {
+    try {
+      return Boolean(chrome.runtime?.id);
+    } catch {
+      return false;
+    }
+  };
   const OE = globalThis.OE;
 
   // ---- The relay (connected Open Executive sites only) ----
@@ -18,14 +27,8 @@
   const API = "/api/backend/browser";
   let relaying = false;
 
-  async function connectedOrigins() {
-    try {
-      const { origins } = await chrome.storage.local.get("origins");
-      return Array.isArray(origins) ? origins : [];
-    } catch {
-      return [];
-    }
-  }
+  // The popup's sites and any set by the browser's administrator.
+  const connectedOrigins = () => OE.connectedOrigins();
 
   const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -324,6 +327,56 @@
     };
   }
 
+  // A page's sign-in fields: each one's number (a click on it puts the
+  // cursor there), its label and its kind, never what is in it. Only the
+  // fields of the form that holds a password or a sign-in code (OE.
+  // signInFieldKind: a card or bank field is never one); for a password
+  // outside any form, the fields around it. A server can then ask the person
+  // for each one in its own form and type it in for them. Numbers a look
+  // gave stay as they were: a field the last look didn't number gets the
+  // next free one. `focused` is the number of the listed field the keyboard
+  // types into now, null when it is elsewhere (another field, the address
+  // bar), so a server types only once the cursor is really there.
+  const TEXTLIKE = new Set(["", "text", "email", "tel", "password", "number"]);
+  const MAX_FIELDS = 6;
+
+  function refOf(el) {
+    let last = 0;
+    for (const [n, known] of refs) {
+      if (known === el) return n;
+      if (n > last) last = n;
+    }
+    refs.set(last + 1, el);
+    return last + 1;
+  }
+
+  function signInFields() {
+    const inputs = [];
+    for (const el of document.querySelectorAll("input")) {
+      if (el.disabled || el.readOnly || !visible(el)) continue;
+      if (!TEXTLIKE.has(String(el.getAttribute("type") || "").toLowerCase())) continue;
+      const kind = OE.signInFieldKind(attrs(el));
+      if (kind) inputs.push({ el, kind });
+    }
+    const secrets = inputs.filter((f) => f.kind === "password" || f.kind === "code");
+    if (!secrets.length) return { fields: [], focused: null };
+    // Its form, or for one outside any form the fields right around it.
+    const all = inputs.map((f) => f.el);
+    const areas = secrets.map((f) => f.el.form || OE.signInAreaOf(f.el, all, document.body)).filter(Boolean);
+    const inArea = (el) => (el.form ? areas.includes(el.form) : areas.some((a) => a.tagName !== "FORM" && a.contains(el)));
+    const picked = OE.pickSignInFields(inputs.filter((f) => inArea(f.el)), MAX_FIELDS);
+    const typingIn = document.hasFocus() ? document.activeElement : null;
+    const here = picked.find((f) => f.el === typingIn);
+    return {
+      fields: picked.map((f) => ({
+        ref: refOf(f.el),
+        label: OE.squeeze(labelOf(f.el), 60).replace(/\n/g, " "),
+        kind: f.kind,
+      })),
+      focused: here ? refOf(here.el) : null,
+    };
+  }
+
   // What a step acts on: the focused element for a key, the element at a
   // point of the screenshot for click_at, else the one with that number.
   function targetOf(action, args) {
@@ -337,16 +390,19 @@
     return { width: innerWidth, height: innerHeight, x: Math.round(scrollX), y: Math.round(scrollY) };
   }
 
-  // The page's element at a point, looking past the Stop bar.
+  // The page's element at a point.
   function elementAt(x, y) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-    const shown = bar && bar.isConnected;
-    if (shown) bar.remove();
-    try {
-      return document.elementFromPoint(x, y);
-    } finally {
-      if (shown) document.documentElement.appendChild(bar);
+    // A page built of components keeps its controls inside their shadow
+    // roots: the document only names the component, and a click on it
+    // never reaches the button inside. Go down to the element itself.
+    let el = document.elementFromPoint(x, y);
+    while (el && el.shadowRoot) {
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
     }
+    return el;
   }
 
   function element(ref) {
@@ -377,7 +433,7 @@
   function click(el) {
     el.scrollIntoView({ block: "center", inline: "center" });
     const r = el.getBoundingClientRect();
-    const at = { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, view: window };
+    const at = { bubbles: true, cancelable: true, composed: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, view: window };
     el.dispatchEvent(new PointerEvent("pointerdown", at));
     el.dispatchEvent(new MouseEvent("mousedown", at));
     if (typeof el.focus === "function") el.focus({ preventScroll: true });
@@ -388,7 +444,8 @@
 
   // A click at a point of the page, on the element there.
   function clickAt(el, x, y) {
-    const at = { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window };
+    // composed: the click is heard outside the component it lands in, as a person's is.
+    const at = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: window };
     el.dispatchEvent(new PointerEvent("pointerdown", at));
     el.dispatchEvent(new MouseEvent("mousedown", at));
     if (typeof el.focus === "function") el.focus({ preventScroll: true });
@@ -402,6 +459,7 @@
   function act(msg) {
     const { action, args = {} } = msg;
     if (action === "look") return { now: look() };
+    if (action === "fields") return { now: { ok: true, url: location.href, ...signInFields() } };
     if (action === "scroll") {
       if (args.ref != null) {
         const el = element(args.ref);
@@ -548,41 +606,6 @@
     });
   }
 
-  // ---- The Stop bar ----
-
-  let bar = null;
-  let barTimer = 0;
-  // The bar was showing when a screenshot hid it.
-  let snapped = false;
-
-  function showBar() {
-    if (!bar) {
-      const host = document.createElement("div");
-      host.style.cssText = "all:initial;position:fixed;top:0;left:0;right:0;z-index:2147483647;";
-      const root = host.attachShadow({ mode: "closed" });
-      root.innerHTML = `
-        <style>
-          .b{display:flex;align-items:center;justify-content:center;gap:12px;padding:6px 12px;
-             background:#4f46e5;color:#fff;font:600 13px/1.4 system-ui,sans-serif;}
-          button{all:unset;cursor:pointer;background:#dc2626;color:#fff;border-radius:999px;padding:4px 14px;font:600 13px system-ui,sans-serif;}
-        </style>
-        <div class="b" role="status"><span>Open Executive is working in this tab</span><button type="button">Stop</button></div>`;
-      root.querySelector("button").addEventListener("click", () => {
-        void chrome.runtime.sendMessage({ type: "stop" }).catch(() => undefined);
-        hideBar();
-      });
-      bar = host;
-    }
-    if (!bar.isConnected) document.documentElement.appendChild(bar);
-    clearTimeout(barTimer);
-    barTimer = setTimeout(hideBar, 10000);
-  }
-
-  function hideBar() {
-    clearTimeout(barTimer);
-    bar?.remove();
-  }
-
   /** Where the password, card and code fields (and payment providers'
    * frames) are on screen, in CSS pixels: never shown in a screenshot. */
   function masks() {
@@ -715,10 +738,6 @@
       void hello().then(reply);
       return true;
     }
-    if (msg.type === "stopped") {
-      hideBar();
-      return false;
-    }
     if (msg.type === "signin") {
       // Only the background asks: whether a sign-in form is on the page.
       if (_sender.id !== chrome.runtime.id || _sender.tab) return false;
@@ -753,16 +772,9 @@
       return true;
     }
     if (msg.type === "snap") {
-      // Only the background asks: the Stop bar out of its screenshot.
+      // Only the background asks, before a screenshot.
       if (_sender.id !== chrome.runtime.id || _sender.tab) return false;
-      if (msg.hide) {
-        snapped = Boolean(bar && bar.isConnected);
-        bar?.remove();
-      } else if (snapped && bar) {
-        snapped = false;
-        document.documentElement.appendChild(bar);
-      }
-      // A frame for the page to draw without it before the screenshot, and
+      // A frame for the page to settle before the screenshot, and
       // where its password, card and code fields are, for the background to
       // black out in the picture. A page Chrome isn't drawing (a window
       // behind others, a locked screen) gets no frame: it answers anyway.
@@ -770,7 +782,7 @@
       const answer = () => {
         if (answered) return;
         answered = true;
-        reply({ ok: true, view: viewNow(), masks: msg.hide ? masks() : [] });
+        reply({ ok: true, view: viewNow(), masks: msg.masks ? masks() : [] });
       };
       requestAnimationFrame(() => setTimeout(answer, 30));
       setTimeout(answer, 300);
@@ -796,7 +808,7 @@
     void (async () => {
       // Checked again here: the tab may have moved on since the background looked.
       const here = location.href;
-      const shows = msg.action === "look" || msg.action === "scroll" || msg.action === "point";
+      const shows = msg.action === "look" || msg.action === "scroll" || msg.action === "point" || msg.action === "fields";
       if (!shows && OE.onConnected(here, await connectedOrigins())) {
         return { now: { ok: false, error: "That's Open Executive itself: point to what to press, and they press it." } };
       }
@@ -814,7 +826,6 @@
         }
       }
       try {
-        showBar();
         return act(msg);
       } catch (e) {
         return { now: { ok: false, error: `That didn't work on this page (${String(e && e.message ? e.message : e).slice(0, 120)}).` } };

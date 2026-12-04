@@ -39,11 +39,12 @@ const PICTURES: Record<StepIcon, IconName> = {
 };
 const BY_KIND: Record<TimelineStep["kind"], IconName> = { look: "search", work: "sparkles", do: "check-circle" };
 
-// The site whose own icon a step shows: the site it opened, or the connected
-// app it reached (Stripe, HubSpot). A step on a page shows what it did there
-// (an eye, a pointer) instead.
+// The site whose own icon a step shows: the site it opened, or the app it
+// reached (Gmail, Outlook, Stripe), with the step's picture when that icon
+// won't load. A step on a page shows what it did there (an eye, a pointer)
+// instead.
 function siteShown(step: TimelineStep): string {
-  return step.site && (!step.icon || step.icon === "web" || step.icon === "app") ? step.site : "";
+  return step.site && step.icon !== "page" && step.icon !== "click" ? step.site : "";
 }
 
 // A website's own icon, fetched by the server; the step's picture if it has none.

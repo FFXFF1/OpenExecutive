@@ -334,6 +334,10 @@ class MorningBriefWorkflow(Workflow):
         try:
             activity_response = today_route._build_activity(
                 20, since=since, exclude_workflows=today_route.RHYTHM_WORKFLOWS,
+                # Cards are in the proposals already, and a closed one read
+                # as live ("I'm waiting to be let in" the morning after),
+                # as for the header and the teammate brief.
+                include_alert_raised=False,
                 # The principal's own items only where they alone read it.
                 viewer=today_route.principal_id() if _private_ok() else None,
             )
@@ -347,14 +351,21 @@ class MorningBriefWorkflow(Workflow):
         # What the last delivered brief told the principal, item by item, and
         # what this one would: an item told before and unchanged is one
         # closing "Still open" line, not a sentence again (briefing.brief_items).
-        from openexecutive.briefing import brief_items
+        from openexecutive.briefing import brief_items, brief_requests
 
         told = await asyncio.to_thread(brief_items.told, BRIEF_KIND)
+        # The newest raised line, as the teammate brief does: a line filed on
+        # a day nothing else changed is news; one told or expiring is not.
+        raised_lines = (
+            await asyncio.to_thread(brief_requests.in_force_key, today_route.principal_id())
+            if _private_ok() else ""
+        )
         fingerprint = brief_state.build_brief_fingerprint(
             today_data=today_data, activity=activity, handled=handled, since=since,
             pending_watch_suggestions=pending_suggestions, mode=mode,
             live_keys=live.keys, reflection_flags=reflection_flags,
-            teammate_changes=teammate_changes, owner_notes=owner_notes.keys,
+            teammate_changes="\n\n".join(b for b in (teammate_changes, raised_lines) if b),
+            owner_notes=owner_notes.keys,
             getting_started=first_week.keys,
         )
         previous = brief_state.last_delivered(BRIEF_KIND)
@@ -436,7 +447,8 @@ class MorningBriefWorkflow(Workflow):
             # is: without them yesterday's "call tomorrow" read as today's
             # and the brief named its own reader.
             now_label, reader = _now_and_reader(now)
-            rendered = render_briefing_context(
+            # Off the event loop: it reads People and the requests table.
+            rendered = await asyncio.to_thread(lambda: render_briefing_context(
                 period_label=period, today_data=today_data, activity=activity,
                 since=since, handled=handled,
                 pending_watch_suggestions=pending_suggestions, mode=mode,
@@ -448,7 +460,7 @@ class MorningBriefWorkflow(Workflow):
                 # them alone, never a brief someone else started.
                 requests_of=today_route.principal_id() if private_ok else None,
                 told=told,
-            )
+            ))
             # standalone=True → the enumerated DM brief (no cards beside it),
             # not the /today header synthesis.
             artifact_text = await synthesize_briefing_narrative(
@@ -488,12 +500,23 @@ class MorningBriefWorkflow(Workflow):
             name_cards_for, artifact_text, card_reader,
             principal=for_principal, include_private=private_used,
         )
-        from openexecutive.alerts.card_refs import keep_app_links
+        from openexecutive.alerts.card_refs import (
+            card_words,
+            drop_misplaced_card_links,
+            keep_app_links,
+        )
 
-        artifact_text = keep_app_links(artifact_text)
+        artifact_text = drop_misplaced_card_links(
+            keep_app_links(artifact_text), card_words(today_data["proposals"]),
+        )
         # What this brief told: what its context showed and the brief itself
         # mentions, so an item cut by a list's limit, the word limit or
-        # grounding stays news for the next one.
+        # grounding stays news for the next one. The lines raised from their
+        # chats it told: said once.
+        asks = await asyncio.to_thread(
+            brief_requests.told_states,
+            today_route.principal_id() if private_ok else None, told, artifact_text, rendered=rendered,
+        )
         yield WorkflowEvent(
             type="result",
             data={
@@ -501,7 +524,10 @@ class MorningBriefWorkflow(Workflow):
                 "suppressed": False,
                 "since": since.isoformat(),
                 "private_to_principal": private_used,
-                "brief_items": brief_items.item_states(today_data, rendered, told, artifact_text),
+                "brief_items": {
+                    **brief_items.item_states(today_data, rendered, told, artifact_text),
+                    **asks,
+                },
             },
         )
 

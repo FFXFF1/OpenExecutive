@@ -23,6 +23,7 @@ from openexecutive.memory import episodic
 from openexecutive.orchestrator import department_gate as gate
 from openexecutive.orchestrator import levels
 from openexecutive.orchestrator import take_the_lead as ttl
+from openexecutive.orchestrator.schedule_tools import current_session
 from openexecutive.orchestrator.session import Session
 from openexecutive.people import registry as people_registry
 from openexecutive.people import store as people_store
@@ -200,13 +201,15 @@ def test_what_only_the_owner_may_allow_goes_to_the_owner(team: dict[str, Person]
     assert instance is not None and instance.approver_person_id == team["owner"].id
 
 
-def test_a_step_reaching_outside_the_team_goes_to_the_owner(team: dict[str, Person]) -> None:
+def test_a_step_reaching_outside_the_team_is_still_their_own_card(team: dict[str, Person]) -> None:
+    """Rufus (2026-12-03): a waiting step goes to the person who asked,
+    whoever it reaches, never to the owner because a teammate asked."""
     held = levels.hold(
         "google_workspace__send_gmail_message", {"to": "dana@else.example", "subject": "Hi", "body": "Hi"},
         mcp=True, reason=levels.OWN_MAIL, session=_ask_as(team["sam"]),
     )
     instance = ledger.get_decision_instance(json.loads(held)["decision_instance_id"])
-    assert instance is not None and instance.approver_person_id == team["owner"].id
+    assert instance is not None and instance.approver_person_id == team["sam"].id
 
 
 # ── approving it ──────────────────────────────────────────────────────────────
@@ -229,7 +232,7 @@ def test_approving_does_the_exact_call_once(
 ) -> None:
     done: list[dict[str, Any]] = []
 
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         done.append({**payload, "own_card": own_card})
         return json.dumps({"status": "sent"})
 
@@ -271,7 +274,7 @@ def test_an_email_card_can_be_changed_before_approving(
 ) -> None:
     done: list[dict[str, Any]] = []
 
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         done.append(payload)
         return json.dumps({"status": "sent"})
 
@@ -505,7 +508,7 @@ def _mail_card(team: dict[str, Person]) -> int:
 def _carry_out(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     done: list[dict[str, Any]] = []
 
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         done.append(payload)
         return json.dumps({"status": "sent"})
 
@@ -678,7 +681,7 @@ def test_a_go_said_on_a_held_steps_chat_card_carries_it_out(
 def test_a_go_that_fails_once_tried_says_so_and_closes_the_card(
     client: TestClient, team: dict[str, Person], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False) -> str:
+    async def carry_out(payload: dict[str, Any], *, by_principal: bool, own_card: bool = False, own_ask: bool = False) -> str:
         raise TimeoutError
 
     monkeypatch.setattr(ttl, "carry_out", carry_out)
@@ -845,3 +848,270 @@ def test_a_card_for_several_calls_takes_no_words(
     )
     res = client.post(f"/decisions/{decision_id}/say", json={"text": "rename it"}, headers=OWNER)
     assert res.status_code == 409 and turns == []
+
+
+# ── a held note ───────────────────────────────────────────────────────────────
+
+
+_NOTE = {
+    "subject": "Invoice 4417 is overdue", "body": "Acme says it was due Friday.",
+    "source": "email", "external_id": "m-1",
+}
+
+
+def _raise_from_card(payload: dict[str, Any], *, by_principal: bool) -> Any:
+    from unittest.mock import patch
+
+    scheduled: list[Any] = []
+    with (
+        patch("openexecutive.alerts.pipeline.schedule_evaluation", scheduled.append),
+        patch("openexecutive.audit.log_event"),
+    ):
+        out = json.loads(asyncio.run(ttl.carry_out(payload, by_principal=by_principal)))
+    assert out["status"] == "alert_scheduled"
+    (event,) = scheduled
+    return event
+
+
+def test_a_teammates_held_note_is_their_card_and_their_tap_raises_it_as_theirs(team: dict[str, Person]) -> None:
+    from openexecutive.alerts.models import TEAM_RAISED_SOURCE
+
+    sam = team["sam"]
+    held = json.loads(levels.hold("create_alert", dict(_NOTE), mcp=False, reason=levels.OWN_MAIL,
+                                  session=_ask_as(sam)))
+    instance = ledger.get_decision_instance(held["decision_instance_id"])
+    assert instance is not None and instance.approver_person_id == sam.id
+    payload = json.loads(instance.proposed_payload_json)
+    # The card says what the note says before it reaches anyone.
+    assert payload["summary"] == "Flag for review: Invoice 4417 is overdue"
+    assert "private_turn" not in payload
+    # Their tap runs with nobody speaking: the note is still theirs, and
+    # claims no source or message id a real alert could arrive with.
+    event = _raise_from_card(payload, by_principal=False)
+    assert event.raised_by_person_id == sam.id and event.source == TEAM_RAISED_SOURCE
+    assert event.external_id != "m-1" and event.private is not True
+    assert not ttl.carrying_out() and ttl.carried_for() is None
+    # Archived before anyone taps: no longer a team member raising it.
+    people_store.archive_person(sam.id)
+    people_registry.invalidate()
+    later = _raise_from_card(payload, by_principal=True)
+    assert later.raised_by_person_id is None and later.source != TEAM_RAISED_SOURCE
+
+
+def test_a_note_held_on_a_private_turn_stays_the_owners_alone(team: dict[str, Person]) -> None:
+    owner = team["owner"]
+    session = _ask_as(owner)
+    session.private_to_principal = True
+    token = current_session.set(session)
+    try:
+        held = json.loads(levels.hold("create_alert", {**_NOTE, "department": "sales"}, mcp=False,
+                                      reason=levels.OWN_MAIL, session=session))
+    finally:
+        current_session.reset(token)
+    instance = ledger.get_decision_instance(held["decision_instance_id"])
+    assert instance is not None and instance.approver_person_id == owner.id
+    payload = json.loads(instance.proposed_payload_json)
+    assert payload["private_turn"] is True
+    # A private note reaches the owner alone, so the card names no one else.
+    assert payload["summary"] == "Flag for review: Invoice 4417 is overdue"
+    assert "department" not in payload["input"]
+    assert not [d for d in payload["details"] if d["field"] in ("Department", "Assigned to")]
+    event = _raise_from_card(payload, by_principal=True)
+    # The owner's own note: no one else is named as raising it, and it is
+    # private as it would have been raised on that turn.
+    assert event.private is True and event.raised_by_person_id is None
+    assert not ttl.carried_private()
+
+
+def test_a_note_raised_from_its_card_is_never_asked_which_card_it_joins(
+    team: dict[str, Person], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No turn is there to answer: with the person's other cards open, the
+    # tap still raises it.
+    from openexecutive.alerts import one_card
+
+    monkeypatch.setattr(one_card, "open_cards_from", lambda *a, **k: [(7, "Invoice 4417", "")])
+    held = json.loads(levels.hold("create_alert", dict(_NOTE), mcp=False, reason=levels.OWN_MAIL,
+                                  session=_ask_as(team["owner"])))
+    instance = ledger.get_decision_instance(held["decision_instance_id"])
+    assert instance is not None
+    event = _raise_from_card(json.loads(instance.proposed_payload_json), by_principal=True)
+    assert event.joins_alert_id is None
+
+
+def test_a_note_held_on_mail_from_someone_not_in_people_is_raised_as_on_that_turn(team: dict[str, Person]) -> None:
+    from openexecutive.orchestrator import outside_content as oc
+
+    session = Session(
+        session_id="s-mail", origin_channel="email", email_from="casey@else.example", sender_off_team=True,
+    )
+    token = current_session.set(session)
+    state = oc.begin_turn(session)
+    try:
+        assert oc.answers_off_team_mail()
+        held = json.loads(levels.hold(
+            "create_alert",
+            {**_NOTE, "department": "finance", "assigned_to_person_id": team["sam"].id,
+             "source": "slack", "from_address": "ceo@co.example"},
+            mcp=False, reason=levels.STRANGER, session=session,
+        ))
+    finally:
+        oc.end_turn(state)
+        current_session.reset(token)
+    instance = ledger.get_decision_instance(held["decision_instance_id"])
+    assert instance is not None and instance.approver_person_id == team["owner"].id
+    payload = json.loads(instance.proposed_payload_json)
+    assert payload["private_turn"] is True and payload["off_team_from"] == "casey@else.example"
+    # It reaches the owner alone, so the card names no one else.
+    assert payload["summary"] == "Flag for review: Invoice 4417 is overdue"
+    assert not {"department", "assigned_to_person_id"} & set(payload["input"])
+    # Approved with no turn: still the principal's alone, routed to no one,
+    # and from the mail's real sender, whatever the mail asked it to say.
+    event = _raise_from_card(payload, by_principal=True)
+    assert event.private is True
+    assert not (event.channel or "").startswith("department:") and event.routed_to_person_id is None
+    assert event.source == "email" and event.from_ == "casey@else.example"
+    assert ttl.carried_off_team_from() is None
+
+
+def test_a_held_notes_card_says_who_it_goes_to(team: dict[str, Person]) -> None:
+    # Who it goes to is the first thing the card says, with or without what
+    # the note says, and the tap sends it there.
+    held = json.loads(levels.hold("create_alert", {**_NOTE, "department": "sales"}, mcp=False,
+                                  reason=levels.OWN_MAIL, session=_ask_as(team["owner"])))
+    instance = ledger.get_decision_instance(held["decision_instance_id"])
+    assert instance is not None
+    payload = json.loads(instance.proposed_payload_json)
+    assert payload["summary"] == "Flag for the sales department to review: Invoice 4417 is overdue"
+    assert {"field": "Department", "value": "sales"} in payload["details"]
+    assert ttl.title("create_alert", {**_NOTE, "department": "sales"}, private=True) == (
+        "Flag something for the sales department to review"
+    )
+    assert ttl.summarize("create_alert", {**_NOTE, "assigned_to_person_id": team["sam"].id}) == (
+        "Flag for Sam Seller to review: Invoice 4417 is overdue"
+    )
+    event = _raise_from_card(payload, by_principal=True)
+    assert event.channel == "department:sales" and event.private is not True
+
+
+def test_a_teammates_card_keeps_who_its_result_is_private_to(
+    team: dict[str, Person], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A step held in someone's own chat makes something private to them when
+    # it is approved later, as on the Executive's own cards.
+    from openexecutive.orchestrator.schedule_tools import current_session
+
+    monkeypatch.setattr("openexecutive.orchestrator.fact_tools.private_owner", lambda _s: team["sam"].id)
+    session = _ask_as(team["sam"])
+    token = current_session.set(session)
+    try:
+        held = json.loads(levels.hold("send_slack_dm", _send(), mcp=False, reason=levels.OWN_MAIL, session=session))
+    finally:
+        current_session.reset(token)
+    instance = ledger.get_decision_instance(held["decision_instance_id"])
+    assert instance is not None and instance.decision_class == gate.DECISION_CLASS
+    assert json.loads(instance.proposed_payload_json)["private_to"] == team["sam"].id
+
+
+def test_a_teammate_approves_their_own_email_to_a_contact(
+    client: TestClient, team: dict[str, Person], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real ``carry_out``: Sam's tap on Sam's own card is the OK for the
+    send, so it reaches the gateway approved (``levels.relaxed``), whoever
+    it goes to."""
+    from openexecutive.orchestrator import mcp_gateway
+
+    sent: list[tuple[dict[str, Any], bool]] = []
+
+    class Gateway:
+        async def call_tool(self, call: dict[str, Any]) -> str:
+            sent.append((call["arguments"], levels.relaxed()))
+            return json.dumps({"status": "sent"})
+
+    monkeypatch.setattr(mcp_gateway, "get_active_gateway", lambda: Gateway())
+    mail = {"to": "dana@else.example", "subject": "Hi", "body": "Hi"}
+    held = levels.hold("google_workspace__send_gmail_message", mail, mcp=True, reason=levels.OWN_MAIL,
+                       session=_ask_as(team["sam"]))
+    decision_id = json.loads(held)["decision_instance_id"]
+    response = client.post(f"/decisions/{decision_id}/approve", json={}, headers={"x-caller-email": SAM})
+    assert response.status_code == 200, response.text
+    assert sent == [(mail, True)]
+
+
+@pytest.mark.parametrize(("make", "theirs"), [
+    # A From header naming Sam proves nothing: anyone can write it.
+    (lambda sam: Session(session_id="e", origin_channel="email", caller_person_id=sam), False),
+    (lambda sam: Session(session_id="e", origin_channel="email", caller_person_id=sam,
+                         email_sender_authenticated=True), True),
+    # No run is sure: what queued it isn't recorded as proven.
+    (lambda sam: Session(session_id="u", unattended=True, caller_person_id=sam, run_for_person_id=sam,
+                         set_by_person_id=sam), False),
+    (lambda sam: Session(session_id="u", unattended=True, caller_person_id=sam, run_for_person_id=sam,
+                         sender_off_team=True), False),
+    (lambda sam: Session(session_id="u", unattended=True, caller_person_id=sam, run_for_person_id=sam,
+                         answers_a_text=True), False),
+])
+def test_an_outside_step_is_their_card_only_when_sure_they_asked(
+    team: dict[str, Person], make: Any, theirs: bool,
+) -> None:
+    mail = {"to": "dana@else.example", "subject": "Hi", "body": "Hi"}
+    held = levels.hold("google_workspace__send_gmail_message", mail, mcp=True, reason=levels.OWN_MAIL,
+                       session=make(team["sam"].id))
+    instance = ledger.get_decision_instance(json.loads(held)["decision_instance_id"])
+    assert instance is not None
+    assert instance.approver_person_id == (team["sam"].id if theirs else team["owner"].id)
+
+
+def test_every_call_on_one_card_counts_for_whose_card_it_is(team: dict[str, Person]) -> None:
+    """A card holding several calls: one reaching outside the team, on a
+    turn not sure Sam asked, is the owner's card, even when the first call
+    stays inside."""
+    steps = [
+        {"to": "ria@co.example", "subject": "Hi", "body": "Hi"},
+        {"to": "dana@else.example", "subject": "Hi", "body": "Hi"},
+    ]
+    unproven = Session(session_id="e", origin_channel="email", caller_person_id=team["sam"].id)
+    held = levels.hold_many("google_workspace__send_gmail_message", steps, mcp=True, reason=levels.OWN_MAIL,
+                            session=unproven)
+    instance = ledger.get_decision_instance(json.loads(held)["decision_instance_id"])
+    assert instance is not None and instance.approver_person_id == team["owner"].id
+
+
+def test_a_tap_on_a_card_from_an_unproven_turn_keeps_every_check(
+    client: TestClient, team: dict[str, Person], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A From header naming Sam: a step inside the team is still Sam's card,
+    but his tap runs it with every check, since the turn wasn't sure he
+    asked."""
+    from openexecutive.orchestrator import mcp_gateway
+
+    sent: list[bool] = []
+
+    class Gateway:
+        async def call_tool(self, call: dict[str, Any]) -> str:
+            sent.append(levels.relaxed())
+            return json.dumps({"status": "sent"})
+
+    monkeypatch.setattr(mcp_gateway, "get_active_gateway", lambda: Gateway())
+    mail = {"to": "ria@co.example", "subject": "Hi", "body": "Hi"}
+    unproven = Session(session_id="e", origin_channel="email", caller_person_id=team["sam"].id)
+    held = levels.hold("google_workspace__send_gmail_message", mail, mcp=True, reason=levels.OWN_MAIL,
+                       session=unproven)
+    decision_id = json.loads(held)["decision_instance_id"]
+    instance = ledger.get_decision_instance(decision_id)
+    assert instance is not None and instance.approver_person_id == team["sam"].id
+    response = client.post(f"/decisions/{decision_id}/approve", json={}, headers={"x-caller-email": SAM})
+    assert response.status_code == 200, response.text
+    assert sent == [False]
+
+
+def test_a_proven_ask_is_not_merged_into_an_unproven_card(team: dict[str, Person]) -> None:
+    mail = {"to": "dana@else.example", "subject": "Hi", "body": "Hi"}
+    unproven = Session(session_id="e", origin_channel="email", caller_person_id=team["sam"].id)
+    first = json.loads(levels.hold("google_workspace__send_gmail_message", dict(mail), mcp=True,
+                                   reason=levels.OWN_MAIL, session=unproven))["decision_instance_id"]
+    second = json.loads(levels.hold("google_workspace__send_gmail_message", dict(mail), mcp=True,
+                                    reason=levels.OWN_MAIL, session=_ask_as(team["sam"])))["decision_instance_id"]
+    assert first != second
+    instance = ledger.get_decision_instance(second)
+    assert instance is not None and instance.approver_person_id == team["sam"].id

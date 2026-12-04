@@ -160,6 +160,54 @@ class ChatTopic(BaseModel):
     area: str | None = None
     # When its newest chat was last active.
     updated_at: str | None = None
+    # The caller made it a focus area: it stays with no chat in it, and its
+    # chats read its notes, documents and people.
+    focus: bool = False
+
+
+class FocusFile(BaseModel):
+    filename: str
+    # The document is no longer in the company's documents: the chats can't
+    # read it, so the page says so.
+    missing: bool = False
+
+
+class FocusPerson(BaseModel):
+    id: int
+    name: str
+    role: str | None = None
+
+
+class FocusArea(BaseModel):
+    """One of the caller's focus areas, as its page shows it."""
+
+    id: int
+    name: str
+    focus: bool
+    notes: str
+    files: list[FocusFile]
+    people: list[FocusPerson]
+    chat_count: int
+
+
+class FocusAreaCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=chat_topics.MAX_TOPIC_CHARS)
+    notes: str = Field(default="", max_length=chat_topics.MAX_NOTES_CHARS)
+
+
+class FocusAreaUpdate(BaseModel):
+    """Change one of the caller's focus areas. A field left out is left as
+    it is; ``files`` and ``people`` replace the whole list. ``focus`` false
+    makes it a plain topic again (its chats stay under it), true makes one of
+    their topics a focus area."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=chat_topics.MAX_TOPIC_CHARS)
+    # No length check here: notes joined in a merge can run over the limit,
+    # and a save that shortens them must go through (set_notes caps it).
+    notes: str | None = None
+    files: list[str] | None = None
+    people: list[int] | None = None
+    focus: bool | None = None
 
 
 class ChatTopics(BaseModel):
@@ -220,92 +268,6 @@ def get_unread(request: Request) -> UnreadChats:
     return UnreadChats(chats=unread_chat_count(caller))
 
 
-class SideChat(BaseModel):
-    """One side chat of the caller's main chat (``memory.side_chats``)."""
-
-    session_id: str
-    title: str
-    # The specialist leading it (``lead``, its registry name) and its plain
-    # name; both "" for a regular chat with the Executive.
-    lead: str
-    lead_name: str
-    status: Literal["working", "needs_you", "done"]
-    line: str
-    report: str
-    created_at: str
-    updated_at: str
-    done_at: str | None = None
-
-
-class MainChat(BaseModel):
-    """The caller's main chat: where they talk to the Executive, the side
-    chats it started there still shown (every one not done, then the ones
-    done this week), and its summary of older talk (``so_far``)."""
-
-    session_id: str
-    title: str
-    so_far: str
-    side_chats: list[SideChat]
-
-
-def _main_chat(caller: int) -> MainChat:
-    import uuid
-
-    from openexecutive.delegation.send_from import executive_name
-    from openexecutive.memory import side_chats
-
-    main_id = side_chats.ensure_main_chat(caller, executive_name(), str(uuid.uuid4()))
-    meta = get_session_metadata(main_id) or {}
-    so_far, _ = side_chats.summary_of(main_id)
-    rows = side_chats.side_chats_of(main_id)
-    return MainChat(
-        session_id=main_id,
-        title=str(meta.get("title") or executive_name()),
-        so_far=so_far,
-        side_chats=[
-            SideChat(
-                session_id=r["session_id"], title=r["title"], lead=r["lead"],
-                lead_name=side_chats.lead_name(r["lead"]), status=r["status"], line=r["line"],
-                report=r["report"], created_at=r["created_at"], updated_at=r["updated_at"],
-                done_at=r["done_at"],
-            )
-            for r in rows
-        ],
-    )
-
-
-@router.get("/sessions/main", response_model=MainChat)
-async def get_main_chat(request: Request) -> MainChat:
-    """The caller's main chat, made the first time they ask for it, named
-    after the Executive. 404 for a caller the roster doesn't know (they have
-    no chats to keep)."""
-    caller = _resolve_caller_person_id(request)
-    if caller is None:
-        raise HTTPException(status_code=404, detail="Session not found")
-    return await asyncio.to_thread(_main_chat, caller)
-
-
-class SoFarRequest(BaseModel):
-    so_far: str = Field(max_length=2000)
-
-
-@router.put("/sessions/main/so-far", response_model=MainChat)
-async def put_main_chat_so_far(body: SoFarRequest, request: Request) -> MainChat:
-    """Correct the main chat's summary of older talk in the caller's own
-    words. It is what the Executive reads from then on, and later talk is
-    folded into it."""
-    from openexecutive.memory import side_chats
-
-    caller = _resolve_caller_person_id(request)
-    if caller is None:
-        raise HTTPException(status_code=404, detail="Session not found")
-    main_id = await asyncio.to_thread(side_chats.main_chat_of, caller)
-    if main_id is None:
-        raise HTTPException(status_code=404, detail="Session not found")
-    await asyncio.to_thread(side_chats.set_summary, main_id, body.so_far.strip())
-    return await asyncio.to_thread(_main_chat, caller)
-
-
 @router.get("/sessions/topics", response_model=ChatTopics, response_model_exclude_none=True)
 async def get_topics(request: Request) -> ChatTopics:
     """The caller's chat topics. The first time, and whenever chats are
@@ -343,6 +305,108 @@ def update_topic(topic_id: int, body: TopicUpdate, request: Request) -> ChatTopi
         if t["id"] == topic_id:
             return ChatTopic(**t)
     raise HTTPException(status_code=404, detail="Topic not found")
+
+
+def _company_doc_names() -> set[str]:
+    from openexecutive.config import get_settings
+    from openexecutive.knowledge.loader import list_company_docs
+
+    docs_dir = get_settings().company_profile_path.parent / "docs"
+    return {str(d["filename"]) for d in list_company_docs(docs_dir)}
+
+
+def _focus_area_out(caller: int, topic_id: int) -> FocusArea:
+    area = chat_topics.focus_area(caller, topic_id)
+    if area is None:
+        raise HTTPException(status_code=404, detail="Focus area not found")
+    docs = _company_doc_names() if area["files"] else set()
+    people: list[FocusPerson] = []
+    for pid in area["people"]:
+        person = chat_topics.person_for(caller, pid)
+        if person is not None and person.id is not None:
+            people.append(FocusPerson(id=person.id, name=person.full_name, role=person.role or None))
+    return FocusArea(
+        id=area["id"],
+        name=area["name"],
+        focus=area["focus"],
+        notes=area["notes"],
+        files=[FocusFile(filename=f, missing=f not in docs) for f in area["files"]],
+        people=people,
+        chat_count=area["chat_count"],
+    )
+
+
+class FocusAreas(BaseModel):
+    areas: list[ChatTopic]
+
+
+@router.get("/sessions/focus-areas", response_model=FocusAreas, response_model_exclude_none=True)
+def list_focus_areas(request: Request) -> FocusAreas:
+    """The caller's focus areas, in the order of their Chats page (pinned,
+    then most recently active). Reading them files no older chat."""
+    caller = _resolve_caller_person_id(request)
+    if caller is None:
+        return FocusAreas(areas=[])
+    return FocusAreas(areas=[ChatTopic(**t) for t in chat_topics.list_topics(caller) if t.get("focus")])
+
+
+@router.post(
+    "/sessions/focus-areas",
+    response_model=FocusArea,
+    response_model_exclude_none=True,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_focus_area(body: FocusAreaCreate, request: Request) -> FocusArea:
+    """Make the caller a focus area. Their topic of the same name becomes
+    one, chats and all; otherwise a new, empty one is made."""
+    caller = _require_caller(request)
+    topic_id = chat_topics.make_focus_area(caller, _topic_name(body.name), body.notes)
+    return _focus_area_out(caller, topic_id)
+
+
+@router.get("/sessions/focus-areas/{topic_id}", response_model=FocusArea, response_model_exclude_none=True)
+def get_focus_area(topic_id: int, request: Request) -> FocusArea:
+    """One of the caller's focus areas (or topics) with its notes, documents
+    and people."""
+    return _focus_area_out(_require_caller(request), topic_id)
+
+
+@router.patch("/sessions/focus-areas/{topic_id}", response_model=FocusArea, response_model_exclude_none=True)
+def update_focus_area(topic_id: int, body: FocusAreaUpdate, request: Request) -> FocusArea:
+    """Change one of the caller's focus areas: its name (a name another of
+    their topics has joins the two), notes, documents, people (the team, and
+    for the principal their contacts too), or whether it is a focus area at
+    all."""
+    caller = _require_caller(request)
+    if chat_topics.owned_topic(caller, topic_id) is None:
+        raise HTTPException(status_code=404, detail="Focus area not found")
+    if body.files is not None:
+        docs = _company_doc_names()
+        # Only names being added: one already on the area may have left the
+        # company documents since, and the page sends it back as it is.
+        area = chat_topics.focus_area(caller, topic_id)
+        current = set(area["files"]) if area else set()
+        unknown = [f for f in body.files if f not in docs and f not in current]
+        if unknown:
+            raise HTTPException(status_code=422, detail=f"No company document named {unknown[0]}")
+    if body.people is not None:
+        for pid in body.people:
+            if chat_topics.person_for(caller, pid) is None:
+                raise HTTPException(status_code=422, detail="One of those people isn't on People")
+    # Checked before any write, so a bad name changes nothing.
+    name = _topic_name(body.name) if body.name is not None else None
+    if body.focus is not None:
+        chat_topics.set_focus(caller, topic_id, body.focus)
+    if body.notes is not None:
+        chat_topics.set_notes(caller, topic_id, body.notes)
+    if body.files is not None:
+        chat_topics.set_files(caller, topic_id, body.files)
+    if body.people is not None:
+        chat_topics.set_people(caller, topic_id, body.people)
+    if name is not None:
+        moved = chat_topics.rename_topic(caller, topic_id, name)
+        topic_id = moved if moved is not None else topic_id
+    return _focus_area_out(caller, topic_id)
 
 
 @router.post("/sessions/topic-areas/rename", status_code=status.HTTP_204_NO_CONTENT)
@@ -437,20 +501,6 @@ def get_session(session_id: str, request: Request) -> SessionSummary:
     moved = [m for m in chat_branch.moves_out(session_id) if _can_open(m.get("session_id"))]
     if moved:
         summary.moved_out = [MovedOut(**m) for m in moved]
-    if not member:
-        # The owner's main chat, or a side chat it started
-        # (memory.side_chats): the page shows its lead and the way back.
-        from openexecutive.api.models import SideChatState
-        from openexecutive.memory import side_chats
-
-        if side_chats.main_chat_owner(session_id) is not None:
-            summary.main = True
-        side = side_chats.get_side_chat(session_id)
-        if side is not None:
-            summary.side = SideChatState(
-                status=side["status"], lead=side["lead"], lead_name=side_chats.lead_name(side["lead"]),
-                line=side["line"], done_at=side["done_at"], main_session_id=side["main_session_id"],
-            )
     if member:
         # Only the owner pins, so a member never sees the owner's pin.
         _, owner = get_session_owner(session_id)
@@ -479,10 +529,6 @@ def get_session_messages(
     names = {pid: name for pid, name, _ in people}
     owner_id = next((pid for pid, _, is_owner in people if is_owner), None)
     messages = load_messages(session_id, with_senders=bool(names))
-    if member:
-        # Lines about the owner's side chats are theirs alone: privacy hides
-        # them from anyone the main chat is shared with.
-        messages = [m for m in messages if not m.get("note")]
     # Reading the chat is reading what it says: what was new to the caller
     # here no longer is (``mark_seen``), up to what this read returned. A page
     # only checking on a chat (``read=false``) leaves it new; one that shows a
@@ -771,16 +817,69 @@ def leave_session(session_id: str, request: Request) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+class FocusOffer(BaseModel):
+    """An offer under a reply to make the chat's busy topic a focus area
+    (``memory.focus_offer``)."""
+
+    topic_id: int
+    name: str
+    chats: int
+    since: str
+    reply_id: int
+
+
+class FocusOfferAnswer(BaseModel):
+    topic_id: int
+
+
+@router.get("/sessions/{session_id:session}/focus-offer", response_model=FocusOffer | None)
+def get_focus_offer(session_id: str, reply_id: int, request: Request) -> FocusOffer | None:
+    """The offer to show under the latest reply in the caller's own chat, or
+    null. Only for the chat's owner: it is about their own topics."""
+    caller = _require_owner(request, session_id)
+    from openexecutive.memory import focus_offer
+
+    found = focus_offer.offer_for(session_id, caller, reply_id)
+    return FocusOffer(**found) if found else None
+
+
+class FocusOfferSeen(BaseModel):
+    topic_id: int
+    reply_id: int
+
+
+@router.post("/sessions/{session_id:session}/focus-offer/seen", status_code=status.HTTP_204_NO_CONTENT)
+def see_focus_offer(session_id: str, body: FocusOfferSeen, request: Request) -> Response:
+    """The chat showed the owner's offer: from now on it counts, and carrying
+    on past it ends it."""
+    caller = _require_owner(request, session_id)
+    from openexecutive.memory import focus_offer
+
+    if not focus_offer.seen(caller, body.topic_id, body.reply_id):
+        raise HTTPException(status_code=404, detail="Offer not found")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/sessions/{session_id:session}/focus-offer/not-now", status_code=status.HTTP_204_NO_CONTENT)
+def decline_focus_offer(session_id: str, body: FocusOfferAnswer, request: Request) -> Response:
+    """The owner said "Not now": the offer on that topic doesn't come back."""
+    caller = _require_owner(request, session_id)
+    from openexecutive.memory import focus_offer
+
+    if not focus_offer.answer(caller, body.topic_id, False):
+        raise HTTPException(status_code=404, detail="Offer not found")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get("/sessions/{session_id:session}/export")
 def export_session(session_id: str, request: Request) -> Response:
-    """The chat as a Markdown file, for anyone in it. A member's copy leaves
-    out the owner's side chat lines, as their page does."""
-    _, member = _require_chat_access(request, session_id)
+    """The chat as a Markdown file, for anyone in it."""
+    _require_chat_access(request, session_id)
     meta = get_session_metadata(session_id)
     if meta is None:
         raise HTTPException(status_code=404, detail="Session not found")
     _, owner = get_session_owner(session_id)
-    text = chat_export.to_markdown(meta, owner_person_id=owner, with_notes=not member)
+    text = chat_export.to_markdown(meta, owner_person_id=owner)
     return Response(
         content=text,
         media_type="text/markdown; charset=utf-8",
@@ -954,8 +1053,7 @@ async def get_followup_suggestion(session_id: str, request: Request) -> dict[str
     people = chat_people(session_id)
     names = {pid: name for pid, name, _ in people}
     owner_id = next((pid for pid, _, is_owner in people if is_owner), None)
-    # A side chat's line is no reply to follow up on, and its owner's alone.
-    messages = [m for m in load_messages(session_id, with_senders=bool(names)) if not m.get("note")]
+    messages = load_messages(session_id, with_senders=bool(names))
     last = messages[-1] if messages else None
     if last is None or last.get("role") != "assistant" or not last.get("id"):
         return {"suggestion": None}
@@ -979,29 +1077,11 @@ async def get_followup_suggestion(session_id: str, request: Request) -> dict[str
     return {"suggestion": suggestion}
 
 
-# A chat that changed topic can move on into a new chat (memory.chat_branch).
-# Under the latest reply the web chat asks whether to (``branch-offer``); any
-# of the owner's messages can be moved by hand (``move``).
+# A chat that changed topic can move on into a new chat (memory.chat_branch):
+# any of the owner's messages can be moved by hand (``move``).
 
 _BRANCH_MAX_EARLIER = 8
 _BRANCH_MAX_CHARS = 600
-_BRANCH_TTL_S = 3600
-# A reply is judged for a new topic only this soon after it was written.
-_BRANCH_FRESH_S = 6 * 3600
-_branch_cache: dict[tuple[str, int], tuple[float, dict[str, Any] | None]] = {}
-
-_BRANCH_OFFER_SYSTEM = """You read the end of a chat between a person and their executive assistant and decide whether the person's LATEST message started a clearly new topic, one that would be better in a chat of its own.
-
-Answer only with a JSON object: {"new_topic": true|false, "topic": "...", "from_topic": "..."}
-
-new_topic is true only when ALL of these hold:
-- The latest message is about a different subject from the EARLIER messages (a different system, matter, person or task), not another side of the same one.
-- It makes sense on its own: it does not lean on earlier answers ("that one", "the third", "it", "those", "do the same for").
-- The EARLIER messages were about one thing the person could come back to.
-
-Otherwise new_topic is false. When in doubt, false.
-topic: the new subject in one to three words, as the person would say it (e.g. "Stripe"). from_topic: what the earlier messages were about, the same way (e.g. "Sentry").
-Never answer true for a topic listed under ALREADY OFFERED."""
 
 _BRANCH_MOVE_SYSTEM = """A chat between a person and their executive assistant changed topic, and the MOVED messages are going into a new chat of their own. Write that new chat's title and the background it carries over from the EARLIER messages.
 
@@ -1029,104 +1109,6 @@ def _turn_start(messages: list[dict[str, Any]], reply_index: int) -> int:
         if messages[i].get("role") == "assistant":
             return i + 1
     return 0
-
-
-class BranchOffer(BaseModel):
-    """Start a new chat for this? ``reply_id`` is the reply it shows under,
-    and what Move takes from."""
-
-    reply_id: int
-    topic: str
-    from_topic: str
-
-
-class BranchOfferResponse(BaseModel):
-    offer: BranchOffer | None = None
-
-
-@router.get("/sessions/{session_id:session}/branch-offer", response_model=BranchOfferResponse)
-async def get_branch_offer(session_id: str, request: Request) -> BranchOfferResponse:
-    """Whether the chat's latest turn started a clearly new topic, offered
-    as a new chat under its reply. At most once per topic in a chat, never
-    on the chat's first turn, and only to the chat's owner, who is the one
-    who can move it. ``offer`` is null otherwise, and when the fast model
-    fails."""
-    _require_owner(request, session_id)
-    if _is_channel_namespaced(session_id) or chat_route.turn_running(session_id):
-        return BranchOfferResponse()
-    messages = await asyncio.to_thread(load_messages, session_id)
-    if not messages or messages[-1].get("role") != "assistant" or not messages[-1].get("id"):
-        return BranchOfferResponse()
-    reply_id = int(messages[-1]["id"])
-    start = _turn_start(messages, len(messages) - 1)
-    earlier = [m for m in messages[:start] if m.get("role") in ("user", "assistant")]
-    if not any(m.get("role") == "assistant" for m in earlier):
-        return BranchOfferResponse()
-    saved = await asyncio.to_thread(chat_branch.saved_offer, session_id, reply_id)
-    if saved is not None:
-        return BranchOfferResponse(offer=BranchOffer(**saved))
-    if await asyncio.to_thread(chat_branch.checked_reply, session_id) >= reply_id:
-        # Already judged (offered and answered, or no new topic): an old
-        # reply is never asked about again, nor offered weeks later.
-        return BranchOfferResponse()
-    written = await asyncio.to_thread(chat_branch.reply_written_at, reply_id)
-    if written is None or (datetime.now(UTC) - written).total_seconds() > _BRANCH_FRESH_S:
-        # Only a reply from just now: an old chat opened for the first time
-        # since moves existed never gets an offer under a months-old reply.
-        await asyncio.to_thread(chat_branch.note_checked, session_id, reply_id)
-        return BranchOfferResponse()
-    key = (session_id, reply_id)
-    now = time.monotonic()
-    hit = _branch_cache.get(key)
-    if hit is not None and (now - hit[0]) < _BRANCH_TTL_S:
-        return BranchOfferResponse(offer=BranchOffer(**hit[1]) if hit[1] else None)
-
-    offered = await asyncio.to_thread(chat_branch.branch_topics, session_id)
-    prompt = (
-        f"EARLIER:\n{_branch_lines(earlier[-_BRANCH_MAX_EARLIER:])}\n\n"
-        f"LATEST:\n{_branch_lines(messages[start:])}\n\n"
-        f"ALREADY OFFERED: {', '.join(offered) if offered else 'none'}"
-    )
-    data = await chat_route._fast_json_call(_BRANCH_OFFER_SYSTEM, prompt, 120, "branch_offer")
-    if data is None:
-        # Not cached: a blip shouldn't hide the offer on this reply.
-        return BranchOfferResponse()
-    offer: dict[str, Any] | None = None
-    topic = " ".join(str(data.get("topic") or "").split())[:40]
-    from_topic = " ".join(str(data.get("from_topic") or "").split())[:40]
-    if (
-        data.get("new_topic") is True
-        and topic
-        and from_topic
-        and topic.lower() not in offered
-        and topic.lower() != from_topic.lower()
-    ):
-        offer = {"reply_id": reply_id, "topic": topic, "from_topic": from_topic}
-        if not await asyncio.to_thread(chat_branch.note_offer, session_id, offer):
-            offer = None  # answered meanwhile (another tab asked too)
-    else:
-        await asyncio.to_thread(chat_branch.note_checked, session_id, reply_id)
-    if len(_branch_cache) >= 512:
-        _branch_cache.clear()
-    _branch_cache[key] = (now, offer)
-    return BranchOfferResponse(offer=BranchOffer(**offer) if offer else None)
-
-
-@router.post("/sessions/{session_id:session}/branch-offer/keep", status_code=status.HTTP_204_NO_CONTENT)
-def keep_branch_offer(session_id: str, request: Request) -> Response:
-    """Keep here: the offer goes away, and its topic isn't offered again in
-    this chat."""
-    _require_owner(request, session_id)
-    chat_branch.close_offer(session_id)
-    _drop_offer_cache(session_id)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-def _drop_offer_cache(session_id: str) -> None:
-    """Forget the chat's cached offers, once it was answered (kept, moved,
-    or a move taken back), so a closed offer never comes back from it."""
-    for key in [k for k in _branch_cache if k[0] == session_id]:
-        _branch_cache.pop(key, None)
 
 
 def _carry_turn_marks(from_id: str, to_id: str | None) -> None:
@@ -1157,9 +1139,7 @@ class MoveResponse(BaseModel):
     message_count: int
 
 
-def _fallback_title(messages: list[dict[str, Any]], topic: str | None) -> str:
-    if topic:
-        return topic[:1].upper() + topic[1:]
+def _fallback_title(messages: list[dict[str, Any]]) -> str:
     first = next((m for m in messages if m.get("role") == "user"), None)
     words = " ".join(str((first or {}).get("content") or "").split()).split(" ")
     title = " ".join(words[:6]).strip(" ?.!,")
@@ -1194,20 +1174,13 @@ async def move_to_new_chat(session_id: str, body: MoveRequest, request: Request)
     if chat_route.turn_running(session_id):
         # Checked again under the lock; this only spares the model call.
         raise HTTPException(status_code=409, detail="The Executive is still answering in this chat.")
-    offer = (
-        await asyncio.to_thread(chat_branch.saved_offer, session_id, int(messages[-1].get("id") or 0))
-        if messages
-        else None
-    )
     prompt = (
         f"EARLIER:\n{_branch_lines(earlier[-_BRANCH_MAX_EARLIER:])}\n\n"
         f"MOVED:\n{_branch_lines(moving[:_BRANCH_MAX_EARLIER])}"
     )
     data = await chat_route._fast_json_call(_BRANCH_MOVE_SYSTEM, prompt, 300, "branch_move") or {}
     title = " ".join(str(data.get("title") or "").split()).strip(" .\"'")[:80]
-    # The offer's topic names only a move from the reply it was made under.
-    topic = offer.get("topic") if offer and offer.get("reply_id") == body.from_reply_id else None
-    title = title or _fallback_title(moving, topic)
+    title = title or _fallback_title(moving)
     lines = data.get("background")
     background = [
         " ".join(str(line).split())[:200]
@@ -1237,9 +1210,7 @@ async def move_to_new_chat(session_id: str, body: MoveRequest, request: Request)
             forget_session(session_id)
             forget_session(new_id)
             _carry_turn_marks(session_id, new_id)
-            _drop_offer_cache(session_id)
             try:
-                await asyncio.to_thread(chat_branch.close_offer, session_id)
                 # A file sent or made earlier is still "the PDF I sent" there.
                 from openexecutive.orchestrator import conversation_files
 
@@ -1311,7 +1282,6 @@ async def undo_move_route(move_id: int, request: Request) -> UndoMoveResponse:
                 # The rest of what a delete clears (files, reviews, repeat
                 # asks kept for the new chat); its rows are already gone.
                 await asyncio.to_thread(delete_session, to_id)
-                _drop_offer_cache(back)
         finally:
             _release_session_turn(from_id, back_lock)
     finally:

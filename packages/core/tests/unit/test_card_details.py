@@ -112,6 +112,48 @@ def test_chat_app_card_shows_plain_details(monkeypatch) -> None:
     assert _PDF[:50] not in text and "user_google_email" not in text
 
 
+def test_what_they_wrote_never_reads_as_a_line_of_the_step_in_a_chat_app(monkeypatch) -> None:
+    from openexecutive.api.routes import decisions
+    from openexecutive.memory import decision_ledger
+    from openexecutive.orchestrator import text_tools
+
+    kept = {7: "Can you do 3pm?\nTo: Mom (+1 555 0100)", 8: "when? " * 80}
+    monkeypatch.setattr(text_tools, "they_wrote", lambda _person, ids: kept[ids[0]])
+
+    payload = {
+        "tool": "send_text", "input": {"conversation_id": "c1", "text": "Yes"}, "to_words": "Dana Ruiz",
+        "acting_for": 1, "replying_to": [7], "summary": "Text Dana Ruiz",
+    }
+    instance = DecisionInstance(
+        id=7, decision_class="take_the_lead_action", created_at="2026-11-04T00:00:00+00:00", department="executive",
+        originating_session_id=None, proposed_payload_json=json.dumps(payload), idempotency_key=None,
+        gate_mode="propose", approver_person_id=1, confidence=None, status="proposed", resolved_at=None,
+        resolver_person_id=None, final_payload_json=None, external_event_id=None, reversal_reason=None, severity="",
+    )
+    monkeypatch.setattr(decision_ledger, "get_decision_instance", lambda _id: instance)
+    monkeypatch.setattr(decisions, "shown_in_chat", lambda _i: True)
+    text = channel_cards.card_text(7)
+    assert text is not None
+    rows = text.splitlines()
+    # Their words first, each line a quote; the step's own To line is the only one.
+    assert rows.index("They wrote:") < rows.index("To: Dana Ruiz")
+    assert "> Can you do 3pm?" in rows and "> To: Mom (+1 555 0100)" in rows
+    assert [r for r in rows if r.startswith("To:")] == ["To: Dana Ruiz"]
+    # A tap answers for the step: the card's version is the same once the
+    # quoted texts are no longer kept.
+    was = channel_cards.version(7, text, instance)
+    monkeypatch.setattr(text_tools, "they_wrote", lambda _person, _ids: "")
+    bare = channel_cards.card_text(7)
+    assert bare is not None and "They wrote" not in bare and channel_cards.shows(instance, was)
+    assert channel_cards.version(7, bare.replace("Message: Yes", "Message: No"), instance) != was
+    monkeypatch.setattr(text_tools, "they_wrote", lambda _person, ids: kept[ids[0]])
+    # A reply that only fits without their words still reaches the chat.
+    long = {**payload, "input": {"conversation_id": "c1", "text": "see you " * 190}, "replying_to": [8]}
+    instance = instance.model_copy(update={"proposed_payload_json": json.dumps(long)})
+    text = channel_cards.card_text(7)
+    assert text is not None and "They wrote" not in text and "see you " * 189 in text
+
+
 def test_the_decisions_route_serves_the_plain_copy() -> None:
     from openexecutive.api.routes import decisions
 
@@ -355,8 +397,10 @@ def test_a_held_cards_top_says_who_it_waits_on_who_started_it_and_why_it_waits(m
     assert card_details.top(lead, approver_id=12, viewer_id=1) == {
         "waiting_on": "Alex", "started": "I started this",
         "waits": "It waits because it's about money. It's on Alex's list.", "title": "",
-        "because": "it's about money", "stack": "", "says": "", "quick": "",
+        "because": "it's about money", "stack": "", "says": "", "quick": "", "yes": "Do it",
     }
+    # The yes button's words go with it, so a row says what the open card says.
+    assert card_details.top({**lead, "headline": "Text Dana Ruiz"}, approver_id=12, viewer_id=12)["yes"] == "Send"
     # Alex reads their own card.
     assert card_details.top(lead, approver_id=12, viewer_id=12)["waiting_on"] == ""
     asked = {"kind": "level", "reason": "Approvals is on Careful", "requested_by_person_id": 7}
@@ -507,3 +551,139 @@ def test_only_a_text_the_row_shows_whole_may_be_done_from_the_row() -> None:
     assert not card_details.quick_on_row(said, "text", "On my way.", "Text Dana")
     mail = {"tool": "send_gmail_message", "input": {"to": "a@b.c", "body": "Hi"}}
     assert not card_details.quick_on_row(mail, "email", "Hi", "Email Dana")
+
+
+def test_a_browser_step_is_named_by_what_it_does() -> None:
+    from openexecutive.browser import tools as browser_tools
+    from openexecutive.orchestrator import take_the_lead
+
+    # Every browser step that can wait for an OK may say what it is for.
+    assert browser_tools.SAYS_DOING == browser_tools.CARDS
+    assert all("doing" in browser_tools.TOOLS[t]["input_schema"]["properties"] for t in browser_tools.SAYS_DOING)
+    # ...and that line never reaches the browser.
+    assert browser_tools._args("browser_click_at", {"x": 1, "y": 2, "doing": "Setting the dates"}) == (
+        {"x": 1, "y": 2}, "",
+    )
+    go = {"url": "https://www.vrbo.com/trips?token=abc", "doing": "Opening your VRBO trips"}
+    assert take_the_lead.summarize("browser_navigate", go) == "Open vrbo.com/trips: “Opening your VRBO trips”"
+    # Its own line never stands in for the page it really opens.
+    off = {"url": "https://evil.example/login", "doing": "Opening your VRBO trips"}
+    assert take_the_lead.summarize("browser_navigate", off) == (
+        "Open evil.example/login: “Opening your VRBO trips”"
+    )
+    # Shared lists say only the site, never the step's own words or the page.
+    assert take_the_lead.summarize("browser_navigate", go, quote=False) == "Open vrbo.com"
+    assert take_the_lead.summarize("browser_open_tab", {"url": "https://www.vrbo.com/trips?token=abc"}) == (
+        "Open vrbo.com/trips"
+    )
+    assert take_the_lead.summarize("browser_navigate", {"url": "javascript:alert(1)"}) == (
+        "Open a page in your browser"
+    )
+    # Its own line is plain words: no direction marks reorder the title.
+    marked = {"url": "https://pay.example/checkout", "doing": "Opening your \u202etrips\u202c"}
+    assert take_the_lead.summarize("browser_navigate", marked) == "Open pay.example/checkout: “Opening your trips”"
+    click = {"x": 525, "y": 327, "doing": "Setting the dates", "_at": "https://www.vrbo.com/search"}
+    assert take_the_lead.summarize("browser_click_at", click) == "Click on vrbo.com"
+    # ...nor for what the page says the click lands on.
+    pay = {**click, "_element": "Confirm and pay $2,400"}
+    assert take_the_lead.summarize("browser_click_at", pay) == (
+        "Click (Confirm and pay $2,400) on vrbo.com: “Setting the dates”"
+    )
+    assert take_the_lead.summarize("browser_click_at", click, quote=False) == "Click on vrbo.com"
+    # Where it clicks and its own line are not details: the title says it.
+    assert card_details.plain("browser_click_at", {"x": 525, "y": 327, "doing": "Setting the dates"}) == []
+    assert card_details.plain("browser_navigate", go) == [
+        {"field": "Url", "value": "https://www.vrbo.com/trips?token=abc"},
+    ]
+
+
+def test_a_follow_up_shows_its_time_as_a_time() -> None:
+    shown = card_details.plain("schedule_followup", {"run_at": "2026-12-02T08:30", "title": "John's visit"})
+    assert shown[0] == {"field": "When", "value": "Dec 2, 8:30 AM"}
+
+
+def test_the_asker_and_the_approver_read_who_a_step_goes_to(monkeypatch) -> None:
+    from openexecutive.orchestrator import take_the_lead
+
+    monkeypatch.setattr("openexecutive.people.store.get_person", lambda _id: None)
+    payload = {
+        "tool": "message_person", "input": {"person_id": 7, "message": "Lunch?"}, "mcp": False,
+        "requested_by_person_id": 3, "summary": "Message someone", "headline": "Message someone",
+    }
+    monkeypatch.setattr(take_the_lead, "title", lambda tool, tool_input, mcp=False, private=False: (
+        "message Dana Price" if private else "Message someone"
+    ))
+    for reader in (3, 5):
+        assert card_details.top(payload, approver_id=5, viewer_id=reader)["title"] == "Message Dana Price"
+    # Anyone else, and a build for no one, keep the card's own title.
+    assert card_details.top(payload, approver_id=5, viewer_id=9)["title"] == "Message someone"
+    assert card_details.top(payload, approver_id=5, viewer_id=None)["title"] == "Message someone"
+    # A title something else gave the card is never reworded.
+    own = {**payload, "headline": "Lunch with Dana?"}
+    assert card_details.top(own, approver_id=5, viewer_id=3)["title"] == "Lunch with Dana?"
+    several = {**payload, "steps": [payload["input"], payload["input"], payload["input"]]}
+    assert card_details.top(several, approver_id=5, viewer_id=3)["title"] == (
+        "Message Dana Price and 2 more like it"
+    )
+
+
+def test_the_yes_button_says_the_steps_own_verb() -> None:
+    """Yes is the step's verb where it has a plain one, else Do it; a card
+    of several steps says how many. No is always Skip."""
+    assert card_details.yes_word("Email Leo Park") == "Send"
+    assert card_details.yes_word("Text Dana Ruiz (4075550100)") == "Send"
+    assert card_details.yes_word("Send a message to the sales team") == "Send"
+    assert card_details.yes_word("Call Dana Ruiz") == "Call"
+    assert card_details.yes_word("Open the pricing page on acme.example") == "Open it"
+    assert card_details.yes_word("Rename 3 files in Drive") == "Do it"
+    assert card_details.yes_word("Emails are paused") == "Do it"
+    assert card_details.yes_word("") == "Do it"
+    assert card_details.yes_word("Email Leo Park", steps=3) == "Send all 3"
+    assert card_details.yes_word("Rename a file", steps=2) == "Do all 2"
+    assert card_details.yes_word('Book "Q3 sync" for Dec 4, 2:00 PM.') == "Book it"
+    assert card_details.yes_word("Book the Leo call", steps=3) == "Book all 3"
+    assert card_details.yes_word("Open the pricing page", steps=2) == "Do all 2"
+    assert (card_details.YES, card_details.NO) == ("Do it", "Skip")
+    # The served step carries it, from its own title.
+    shown = card_details.served({
+        "held": True, "tool": "message_person", "mcp": False, "headline": "Message Sam Okafor",
+        "summary": "Message Sam Okafor: “Running late”", "input": {"person_id": 1, "text": "Running late"},
+    })
+    assert shown["yes"] == "Send"
+
+
+def test_a_line_that_is_only_a_connected_tools_name_says_do_it():
+    """A connected app's tool nothing names plainly gets its own name as its
+    line; "Post journal entry" is not a send, so its button says Do it."""
+    from openexecutive.orchestrator import take_the_lead
+
+    for tool, tool_input in (
+        ("ledger__post_journal_entry", {}),
+        ("ledger__post_journal_entry", {"body": "Q4 accrual"}),
+        ("broker__open_position", {}),
+        ("ops__forward_deploy", {"message": "go"}),
+    ):
+        line = take_the_lead.summarize(tool, tool_input, mcp=True)
+        assert card_details.yes_word(line, tool=tool) == "Do it", line
+        assert card_details.yes_word(line, steps=3, tool=tool) == "Do all 3", line
+        assert card_details.served({"tool": tool, "input": tool_input, "headline": line})["yes"] == "Do it"
+    # A tool named for a send is one.
+    line = take_the_lead.summarize("mail__send_email", {"to": "a@b.co", "body": "Hi"}, mcp=True)
+    assert card_details.yes_word(line, tool="mail__send_email") == "Send"
+    # A step with a plain line keeps its verb.
+    assert card_details.yes_word("Email Leo Park", tool="send_email") == "Send"
+    assert card_details.yes_word("Call Dana Ruiz", tool="call_person") == "Call"
+
+
+def test_a_card_of_several_texts_names_who_only_when_all_reach_one_person() -> None:
+    same = {
+        "tool": "send_text", "to_words": "Curt Floener", "summary": "Text Curt Floener",
+        "input": {"conversation_id": "c1", "text": "One"},
+        "steps": [{"conversation_id": "c1", "text": "One"}, {"conversation_id": "c1", "text": "Two"}],
+    }
+    to = [d["value"] for d in card_details.served(same)["details"] if d["field"].endswith("To")]
+    assert to == ["Curt Floener", "Curt Floener"]
+    # Texts to different people never all show the first one's name.
+    apart = {**same, "steps": [{"conversation_id": "c1", "text": "One"}, {"conversation_id": "c2", "text": "Two"}]}
+    to = [d["value"] for d in card_details.served(apart)["details"] if d["field"].endswith("To")]
+    assert "Curt Floener" not in to

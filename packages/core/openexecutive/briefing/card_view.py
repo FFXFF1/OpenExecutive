@@ -42,6 +42,12 @@ from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel, Field
 
+from openexecutive.orchestrator.card_details import YES
+
+# A meeting the Executive set up for an OK: its card's yes says so.
+BOOKING_TAG = "decision_class:meeting_scheduling"
+BOOK = "Book it"
+
 Action = Literal[
     "edit_approve", "dismiss", "snooze", "rerun", "open", "open_url", "chat", "call",
 ]
@@ -136,11 +142,23 @@ class CardReview(BaseModel):
     tone: Tone = "neutral"
 
 
+class CardWhy(BaseModel):
+    """Why the card is in front of its reader, from the ask that made it
+    (``alerts.origin``): "You asked for it in chat: “…”". ``session_id`` is
+    the reader's own chat it came from, which the card links back to; "" when
+    there's none to open (someone else's ask, or one made in another app)."""
+
+    text: str
+    session_id: str = ""
+
+
 class CardView(BaseModel):
     kind: Kind
     panel: Panel = ""
     # Who it's routed to, by full name, when it is.
     routed_to: str = ""
+    # Why the reader is getting it ("Why you"), when a person's ask made it.
+    why: CardWhy | None = None
     # The top row: what it needs from you, then As me or where it came from.
     need: str = ""
     as_me: bool = False
@@ -179,6 +197,9 @@ class CardView(BaseModel):
     tags: list[CardChip] = Field(default_factory=list)
     document: bool = False
     reviewed: str = ""
+    # A card that is only to know is read once its reader opens it: the page
+    # says so (POST /alerts/{id}/seen) and it moves to Tidied up, with Undo.
+    clears_on_open: bool = False
     buttons: list[CardButton] = Field(default_factory=list)
     # A held step's card opens with these, on every app
     # (``orchestrator.card_details.top``): waiting_on, started, why, waits,
@@ -343,6 +364,23 @@ def _lifecycle(item: Any, now: datetime | None) -> tuple[CardReview | None, list
     return review, chips, reviewed
 
 
+def why_you(item: Any, viewer_id: int | None, asker_name: str = "") -> CardWhy | None:
+    """The card's "Why you" (``alerts.origin``), or None when no one's ask
+    made it. Only the asker gets their words and the link to their chat."""
+    from openexecutive.alerts.origin import why_text
+
+    asker = getattr(item, "origin_person_id", None)
+    session_id = getattr(item, "origin_session_id", "") or ""
+    text = why_text(
+        asker, getattr(item, "origin_ask", "") or "",
+        in_chat=bool(session_id), viewer_id=viewer_id, asker_name=asker_name,
+    )
+    if not text:
+        return None
+    own = viewer_id is not None and asker == viewer_id
+    return CardWhy(text=text, session_id=session_id if own else "")
+
+
 def _lines(talk: Any) -> list[CardLine]:
     """The reader's conversation on the card, as it shows."""
     return [
@@ -361,11 +399,13 @@ def card_view(
     talk: Any = None,
     now: datetime | None = None,
     viewer_id: int | None = None,
+    asker_name: str = "",
 ) -> CardView:
     """What one card (a ``ProposalItem``) shows.
 
     ``assignee_name`` is the full name of the person it's routed to, when it
-    is. ``talk`` is the card's line, options and the reader's
+    is; ``asker_name`` the full name of the person whose ask made it.
+    ``talk`` is the card's line, options and the reader's
     conversation on it (``alerts.card_talk.CardTalk``), when it has any.
     """
     tags = list(item.topic_tags or [])
@@ -376,7 +416,7 @@ def card_view(
         # A new sender's card whose request was already answered: only
         # Dismiss. What a stranger wrote never seeds a chat through Approve.
         return CardView(kind="new_sender", need="Who is this?", buttons=[
-            CardButton(action="dismiss", label="Dismiss", place="side"),
+            CardButton(action="dismiss", label="Skip", place="side"),
         ])
     # A held step's card (Take the lead, a teammate's held send) carries out
     # one exact step: its panel shows the step, its options and "Or tell
@@ -392,6 +432,7 @@ def card_view(
         need = f"Waiting on {top['waiting_on']}" if top.get("waiting_on") else "Needs your OK"
         return CardView(
             kind="lead" if lead else "held", panel="lead" if lead else "held", need=need,
+            why=why_you(item, viewer_id, asker_name),
             source=top.get("started", ""), tell_me=True, turns=said, top=top,
         )
 
@@ -446,11 +487,16 @@ def card_view(
         button("open", "Open the run", href=f"/jobs/runs/{quote(failed_run, safe='')}") if failed_run else None
     )
     # The card's own option names the step ("Reply to Dana") when the card
-    # has its words (``action_label``), else Approve; None when it has no
-    # step to approve.
+    # has its words (``action_label``), else Do it; None when it has no step
+    # to approve. Only a meeting to book says its verb ("Book it", as its
+    # card does in chat and in the chat apps): a plan in the Executive's own
+    # words starts a turn, so a "Send" there would promise a send the tap
+    # itself does not make. A card another has joined (``one_card._join``
+    # clears its label) says Do it the same way.
     label = (getattr(item, "action_label", "") or "").strip()
+    plain = BOOK if decision and BOOKING_TAG in tags else YES
     approve = (
-        ("Done" if handed_over else label or "Approve")
+        ("Done" if handed_over else label or plain)
         if not no_approve and not artifact and not failed_run
         else None
     )
@@ -461,12 +507,12 @@ def card_view(
         or (bool(item.plan_editable) and not failed_run and not artifact)
     )
     edit_approve = (
-        button("edit_approve", "Edit & approve")
+        button("edit_approve", "Edit first")
         if not handed_over and not no_approve and not monitoring and not artifact
         and not decision and not failed_run and not tell_me
         else None
     )
-    dismiss = button("dismiss", "Got it" if got_it else "Skip" if tell_me or approve is not None else "Dismiss")
+    dismiss = button("dismiss", "Got it" if got_it else "Skip")
     open_doc = (
         button("open", "Open document", href="/artifacts/" + quote(f"alert:{item.alert_id}", safe=""))
         if artifact
@@ -504,6 +550,11 @@ def card_view(
     else:
         primary = rerun or nudge or workflow
 
+    # Got it is all there is to do with it, so reading it is the same: never
+    # a card that still offers a step (a nudge, a run, a link to open).
+    only_to_know = got_it and primary is dismiss and not any(
+        (rerun, open_run, nudge, workflow, edit_approve, open_in_app)
+    )
     buttons: list[CardButton] = []
     if primary is not None:
         buttons.append(primary.model_copy(update={"place": "primary"}))
@@ -553,6 +604,7 @@ def card_view(
         kind=kind,
         panel="",
         routed_to=assignee_name if item.routed_to_person_id is not None else "",
+        why=why_you(item, viewer_id, asker_name),
         need=need,
         as_me=not source,
         source=source,
@@ -580,6 +632,7 @@ def card_view(
         tags=[CardChip(label=t, tone="neutral") for t in tags if t != ARTIFACT_TAG and ":" not in t],
         document=artifact,
         reviewed=reviewed,
+        clears_on_open=only_to_know,
         buttons=buttons,
     )
 
@@ -614,9 +667,11 @@ def attach_views(
     who reads them."""
     for item in items:
         routed = item.routed_to_person_id
+        asker = getattr(item, "origin_person_id", None)
         item.view = card_view(
             item,
             assignee_name=names.get(routed, "") if routed is not None else "",
+            asker_name=names.get(asker, "") if asker is not None else "",
             talk=(talk or {}).get(item.alert_id),
             now=now,
             viewer_id=viewer_id,

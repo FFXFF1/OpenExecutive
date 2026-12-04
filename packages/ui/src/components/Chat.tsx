@@ -2,7 +2,10 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
+import Link from "next/link";
 import Message from "./Message";
+import { ChatActionCards } from "@/components/ActionCards";
+import { heldCardIds } from "@/lib/actionChips";
 import HeldStepsCard, { APPROVE_MESSAGE } from "./HeldStepsCard";
 import { APPROVED_MESSAGE } from "./ChatHeldActionCard";
 import BrowserExtensionCard, { BROWSER_GO_AHEAD } from "./browser/BrowserExtensionCard";
@@ -19,9 +22,8 @@ import InfoTip from "./InfoTip";
 import OverflowMenu from "./ui/OverflowMenu";
 import { SharePanel } from "./sessions/ChatHistory";
 import { MemoryUpdatedChip } from "./memories/MemoryChanges";
-import { BranchOfferCard, CarriedCard, MovedNote } from "./ChatBranch";
-import { MainChatIntro, SideChatBar, SideChatLine, WhereThingsStand } from "./SideChats";
-import { newestLines } from "@/lib/sideChatLines";
+import { CarriedCard, MovedNote } from "./ChatBranch";
+import FocusOfferCard, { focusOfferYesText } from "./FocusOfferCard";
 import {
   ACCEPTED_FILE_TYPES,
   MAX_FILES_PER_TURN,
@@ -38,17 +40,15 @@ import {
   FALLBACK_ACTIVITY_LABEL,
   getBrowserStarters,
   getBrowserStatus,
-  getBranchOffer,
   getFollowupSuggestion,
+  getFocusOffer,
+  declineFocusOffer,
+  seeFocusOffer,
+  type FocusOffer,
   getSession,
-  keepBranchOffer,
   moveToNewChat,
   undoChatMove,
-  type BranchOffer,
   type CarriedFrom,
-  type SideChatState,
-  type MainChat,
-  getMainChat,
   type MovedOut,
   getSessionMessages,
   getSessionPeople,
@@ -73,8 +73,9 @@ import {
   type LiveTurn,
 } from "@/lib/liveChat";
 import { useLiveChat } from "@/lib/useLiveChat";
+import { useEmbed } from "@/components/embed/EmbedProvider";
 import { useExecutiveName } from "@/components/executive/ExecutiveStatusContext";
-import { confirmRedoText, dropLastTurn, lastMessageIndex, lastTurn, lastTurnWords, moveFrom, movedAnchor } from "@/lib/chatTurns";
+import { confirmRedoText, dropLastTurn, lastTurn, moveFrom, movedAnchor } from "@/lib/chatTurns";
 import { answerSourcesFrom, type AnswerSources } from "@/lib/answerSources";
 import { matchingMessages } from "@/lib/chatSearch";
 import { isAbortError, useStoppableTurn } from "@/lib/use-stoppable-turn";
@@ -95,6 +96,7 @@ import {
 } from "@/lib/queuedMessages";
 import { newClientTurnId } from "@/lib/turn-id";
 import RepeatOfferCard from "@/components/jobs/RepeatOfferCard";
+import { RunningJobs } from "@/components/RunningJobs";
 import type { RepeatOffer } from "@/lib/api";
 import { turnStatus } from "@/lib/turnStatus";
 import { isNearBottom, lastUserIndex, pinScrollTop, pinSpacerHeight } from "@/lib/chatPin";
@@ -145,6 +147,11 @@ interface ChatProps {
   // Open another of the caller's chats (one this chat's messages moved to,
   // or came from), and read the chat list again.
   onOpenChat?: (sessionId: string) => void;
+  // The focus area this chat is in, named on a line over it.
+  focusArea?: { id: number; name: string };
+  // A new chat started from a focus area's page: its first turn files it
+  // there (the server checks the area is the caller's).
+  startInFocusArea?: number;
 }
 
 // The browser's own highlight for found words, where it has one
@@ -167,14 +174,15 @@ const WORKING_PLACEHOLDER = "Add something while it works…";
 // A follow-up is only worth suggesting when the conversation ends on a
 // persisted reply — the backend keys its suggestion on that reply's id.
 function endsOnReply(messages: ChatMessage[] | undefined): boolean {
-  const last = messages ? messages[lastMessageIndex(messages)] : undefined;
+  const last = messages?.[messages.length - 1];
   return last?.role === "assistant" && Boolean(last.id);
 }
 
 const FALLBACK_SUBTITLE =
   "Pick up where we left off — decisions to revisit, drafts to push forward, people to pull in.";
 
-export default function Chat({ onDebugEvent, initialMessages, initialSessionId, initialInput, autoSubmitInitialInput, initialMemoryText, initialFiles, initialFileNotes, onTurnComplete, onTurnStart, initialFind, member, shareRequest, watch, onOpenChat }: ChatProps) {
+export default function Chat({ onDebugEvent, initialMessages, initialSessionId, initialInput, autoSubmitInitialInput, initialMemoryText, initialFiles, initialFileNotes, onTurnComplete, onTurnStart, initialFind, member, shareRequest, watch, onOpenChat, focusArea, startInFocusArea }: ChatProps) {
+  const embed = useEmbed();
   const { data: session } = useSession();
   const firstName = session?.user?.name?.trim().split(/\s+/)[0];
   const executiveName = useExecutiveName();
@@ -195,6 +203,8 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   // Inline action chips that arrived for the in-flight assistant message.
   // Reset on every turn; frozen onto the message at `done` event time.
   const [streamingActions, setStreamingActions] = useState<ActionTaken[]>([]);
+  // The cards this turn's held steps wait on, for the live slot.
+  const heldNow = useMemo(() => heldCardIds(streamingActions), [streamingActions]);
   // An offer to do what they keep asking for on a schedule, under the reply
   // to the repeated ask (workflows/repeat_asks.py). Gone once answered or
   // when they send the next message; it stays on Workflows until answered.
@@ -361,47 +371,29 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     setFollowup(null);
   }
 
-  // A chat that moved on into a new one (components/ChatBranch): the offer
-  // under the latest reply, where this chat's messages went, and what it
-  // carried over from the chat it came out of. Kept with its chat.
+  // A chat that moved on into a new one (components/ChatBranch): where this
+  // chat's messages went, and what it carried over from the chat it came out
+  // of. Kept with its chat. The chat never offers a move by itself: a
+  // follow-up read as a new topic broke into the talk, so moving is by hand.
   const [branchOf, setBranchOf] = useState<{
     sessionId: string;
-    offer: BranchOffer | null;
     carried?: CarriedFrom;
     moved: MovedOut[];
-    // The person's main chat, or a side chat it started (components/SideChats).
-    main?: boolean;
-    side?: SideChatState;
   } | null>(null);
   const [branchBusy, setBranchBusy] = useState(false);
   const branchCtrlRef = useRef<AbortController | null>(null);
   const branch = branchOf && branchOf.sessionId === sessionId ? branchOf : null;
-  // In a main chat: its side chats and So far, read again as the chat moves.
-  const [mainChat, setMainChat] = useState<MainChat | null>(null);
 
-  function loadBranch(id: string, offer: boolean) {
+  function loadBranch(id: string) {
     branchCtrlRef.current?.abort();
     const ctrl = new AbortController();
     branchCtrlRef.current = ctrl;
-    void Promise.all([
-      getSession(id).catch(() => null),
-      // Only the chat's owner moves it, and a channel's chat lives in that app.
-      offer && !member && !id.includes(":") ? getBranchOffer(id, ctrl.signal).catch(() => null) : null,
-    ]).then(([meta, found]) => {
-      if (branchCtrlRef.current !== ctrl) return;
-      setBranchOf({
-        sessionId: id,
-        offer: found,
-        carried: meta?.carried_from,
-        moved: meta?.moved_out ?? [],
-        main: meta?.main,
-        side: meta?.side,
+    void getSession(id)
+      .catch(() => null)
+      .then((meta) => {
+        if (branchCtrlRef.current !== ctrl) return;
+        setBranchOf({ sessionId: id, carried: meta?.carried_from, moved: meta?.moved_out ?? [] });
       });
-    });
-  }
-
-  function clearBranchOffer() {
-    setBranchOf((prev) => (prev ? { ...prev, offer: null } : prev));
   }
 
   async function handleMove(fromReplyId: number) {
@@ -428,7 +420,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
         // Undone from the chat the messages went back to: it stays open,
         // so read it again in place (opening the same chat changes nothing).
         await reloadMessages();
-        loadBranch(back, false);
+        loadBranch(back);
       }
       // Also refreshes the chat list, where the new chat is gone.
       onOpenChat?.(back);
@@ -437,6 +429,38 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     } finally {
       setBranchBusy(false);
     }
+  }
+
+  // The offer under the latest reply to make this chat's busy topic a focus
+  // area (components/FocusOfferCard). The owner's own chats only; a channel's
+  // chat lives in that app.
+  const [focusOfferOf, setFocusOfferOf] = useState<{ sessionId: string; offer: FocusOffer } | null>(null);
+  const focusOfferCtrlRef = useRef<AbortController | null>(null);
+  const focusOffer = focusOfferOf && focusOfferOf.sessionId === sessionId ? focusOfferOf.offer : null;
+
+  function loadFocusOffer(id: string, replyId: number | undefined) {
+    focusOfferCtrlRef.current?.abort();
+    focusOfferCtrlRef.current = null;
+    // No reset here: a stale offer never shows, since it must match this
+    // chat and its latest reply.
+    if (member || !replyId || id.includes(":")) return;
+    const ctrl = new AbortController();
+    focusOfferCtrlRef.current = ctrl;
+    getFocusOffer(id, replyId, ctrl.signal)
+      .then((offer) => {
+        if (focusOfferCtrlRef.current !== ctrl || !offer) return;
+        setFocusOfferOf({ sessionId: id, offer });
+        // It counts from here: one fetched and dropped before it showed
+        // (a message sent straight away) costs nothing.
+        void seeFocusOffer(id, offer.topic_id, offer.reply_id).catch(() => {});
+      })
+      .catch(() => {});
+  }
+
+  function clearFocusOffer() {
+    focusOfferCtrlRef.current?.abort();
+    focusOfferCtrlRef.current = null;
+    setFocusOfferOf(null);
   }
 
   function loadFollowup(id: string) {
@@ -456,10 +480,13 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   // Later session switches are handled in the sync effect below.
   useEffect(() => {
     if (initialSessionId && endsOnReply(initialMessages)) loadFollowup(initialSessionId);
-    if (initialSessionId) loadBranch(initialSessionId, endsOnReply(initialMessages));
+    if (initialSessionId) loadBranch(initialSessionId);
+    if (initialSessionId && endsOnReply(initialMessages))
+      loadFocusOffer(initialSessionId, initialMessages?.[initialMessages.length - 1]?.id);
     return () => {
       followupCtrlRef.current?.abort();
       branchCtrlRef.current?.abort();
+      focusOfferCtrlRef.current?.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -486,7 +513,10 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     setStepsOpen(null);
     setSharing(false);
     if (initialSessionId && endsOnReply(initialMessages)) loadFollowup(initialSessionId);
-    if (initialSessionId) loadBranch(initialSessionId, endsOnReply(initialMessages));
+    if (initialSessionId) loadBranch(initialSessionId);
+    if (initialSessionId && endsOnReply(initialMessages))
+      loadFocusOffer(initialSessionId, initialMessages?.[initialMessages.length - 1]?.id);
+    else focusOfferCtrlRef.current?.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialSessionId]);
 
@@ -575,8 +605,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     if (watching && (event.type === "turn_ended" || step.closed)) setWatchDone(sessionId ?? null);
     else if (step.closed) setClosed(step.closed);
   };
-  // A main chat also follows its side chats' lines as they come back.
-  useLiveChat(sessionId, (shared || watching || live.turn !== null || Boolean(branch?.main)) && !closed, onLiveEvent);
+  useLiveChat(sessionId, (shared || watching || live.turn !== null) && !closed, onLiveEvent);
 
   // "Is typing" fades on its own: tick while anyone is.
   useEffect(() => {
@@ -739,7 +768,8 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     text?: string,
     memoryText?: string,
     queuedFollowup = false,
-    approveCard?: { id: number; input?: Record<string, string> },
+    approveCard?: { id: number; input?: Record<string, string>; allow?: boolean },
+    focusOfferTopicId?: number,
   ) {
     // Carrying on in the chat ends the find, so the reply scrolls into view.
     closeFind();
@@ -767,7 +797,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
       setFileError(null);
     }
     clearFollowup();
-    clearBranchOffer();
+    clearFocusOffer();
     setMessages((prev) => [...prev, { role: "user", content: userBubbleContent }]);
     pinScrollPendingRef.current = true;
     setPinned(true);
@@ -849,6 +879,8 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
         signal,
         memoryText: turnMemoryText,
         approveCard,
+        focusOfferTopicId,
+        focusAreaId: adoptedSessionIdRef.current ? undefined : startInFocusArea,
       })) {
         turnClock.markEvent();
         if (item.type === "debug_event") {
@@ -993,7 +1025,8 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
         // Only a complete, persisted reply gets a follow-up: a stopped one
         // is half an answer, and without an id there is nothing to key on.
         if (!wasStopped && replyId && doneSessionId) loadFollowup(doneSessionId);
-        if (replyId && doneSessionId) loadBranch(doneSessionId, !wasStopped);
+        if (replyId && doneSessionId) loadBranch(doneSessionId);
+        if (!wasStopped && replyId && doneSessionId) loadFocusOffer(doneSessionId, replyId);
         if (replyId && doneSessionId) {
           const watched = { sessionId: doneSessionId, since: turnSince };
           const id = replyId;
@@ -1085,9 +1118,6 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   // What the last turn allows. Not while anything is in flight, never in
   // someone else's chat, and in a shared one only on the viewer's own words.
   const turn = lastTurn(messages, sessionId);
-  // The last message that isn't a side chat's line: the cards that belong
-  // under the latest reply stay there when a line lands after it.
-  const lastIndex = lastMessageIndex(messages);
   const lastAsker = turn.userIndex !== null ? messages[turn.userIndex].sender_person_id : undefined;
   const ownLastTurn = !shared || lastAsker === undefined || lastAsker === chatPeople?.you;
   const othersTurn = live.turn ?? settling;
@@ -1132,7 +1162,12 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   // and its answer.
   function startEdit() {
     if (turn.replyIndex === null || turn.userIndex === null) return;
-    const text = lastTurnWords(messages).join("\n\n");
+    const words = dropLastTurn(messages).length;
+    const text = messages
+      .slice(words, turn.replyIndex)
+      .filter((m) => m.role === "user")
+      .map((m) => m.content)
+      .join("\n\n");
     setRedoError(null);
     setEditingReplyId(turn.replyId);
     setInput(text);
@@ -1395,22 +1430,6 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   }
 
   const isEmpty = messages.length === 0 && !isLoading && !streamingContent && !othersTurn;
-  // A member reading a shared main chat sees no main chat state of their own.
-  const isMain = Boolean(branch?.main) && !member;
-  useEffect(() => {
-    if (!isMain) return;
-    let live = true;
-    getMainChat()
-      .then((m) => {
-        if (live) setMainChat(m);
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [isMain, messages.length]);
-  const mainSides = new Map((isMain ? mainChat?.side_chats ?? [] : []).map((c) => [c.session_id, c]));
-  const latestNote = newestLines(messages, mainSides);
   const you = chatPeople?.you ?? null;
   const others = (chatPeople?.people ?? []).filter((p) => p.person_id !== you);
   const firstOf = (name: string) => name.trim().split(/\s+/)[0] || name;
@@ -1436,6 +1455,23 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
             <Icon name="paperclip" size="w-5 h-5" className="text-accent" />
             Drop to add to your message
           </span>
+        </div>
+      )}
+      {focusArea && !member && (
+        <div className="border-b border-line bg-surface">
+          <div className="max-w-3xl mx-auto px-4 sm:px-6 py-1.5 text-sm text-fg-muted">
+            In{" "}
+            <Link href={`/chats/area/${focusArea.id}`} className="font-medium text-accent hover:underline">
+              {focusArea.name}
+            </Link>
+            {/* The server leaves the area's notes out of a chat someone else
+                can read, so the line doesn't promise them there. */}
+            <span className="text-fg-subtle">
+              {shared
+                ? " · its notes stay out of shared chats"
+                : " · its notes, documents and people are in mind here"}
+            </span>
+          </div>
         </div>
       )}
       {/* Who is in a shared chat, with Share (its owner) or Leave (the others). */}
@@ -1583,7 +1619,6 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
               <p className="text-fg-muted text-[15px] max-w-md mb-10">
                 {subtitle}
               </p>
-              {isMain && <MainChatIntro executive={executiveName} onTry={(text) => handleSend(text)} />}
 
               <div
                 className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-lg"
@@ -1633,20 +1668,6 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
             </div>
           ) : (
             <>
-              {branch?.main && !member && (
-                <WhereThingsStand main={mainChat} onSaved={setMainChat} executive={executiveName} onOpenChat={onOpenChat} />
-              )}
-              {branch?.side && !member && (
-                <SideChatBar
-                  side={branch.side}
-                  executive={executiveName}
-                  onBack={
-                    branch.side.main_session_id && onOpenChat
-                      ? () => onOpenChat(branch.side?.main_session_id as string)
-                      : undefined
-                  }
-                />
-              )}
               {branch?.carried && (
                 <CarriedCard
                   carried={branch.carried}
@@ -1674,17 +1695,6 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                       : undefined
                   }
                 >
-                {msg.note ? (
-                  <SideChatLine
-                    text={msg.content}
-                    status={msg.note.status}
-                    lead={msg.note.lead}
-                    chat={mainSides.get(msg.note.side_chat)}
-                    latest={latestNote.get(msg.note.side_chat) === i}
-                    executive={executiveName}
-                    onOpen={onOpenChat && !member && msg.note.side_chat ? () => onOpenChat(msg.note?.side_chat as string) : undefined}
-                  />
-                ) : (
                 <Message
                   role={msg.role}
                   content={msg.content}
@@ -1714,7 +1724,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                   // Sent on its own (`queuedFollowup`): no files from the composer,
                   // which would take the upload route that approves nothing.
                   onApproveCard={
-                    member ? undefined : (id, input) => handleSend(APPROVED_MESSAGE, undefined, true, { id, input })
+                    member ? undefined : (id, input, allow) => handleSend(APPROVED_MESSAGE, undefined, true, { id, input, allow })
                   }
                   approveDisabled={isLoading}
                   onRetry={canRedo && i === turn.replyIndex ? () => void handleRetry() : undefined}
@@ -1736,10 +1746,9 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                     ) : undefined
                   }
                 />
-                )}
                 {!member &&
                   msg.role === "assistant" &&
-                  i === lastIndex &&
+                  i === messages.length - 1 &&
                   heldDismissed !== i &&
                   msg.held_steps &&
                   msg.held_steps.length > 0 && (
@@ -1766,22 +1775,20 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                     ))}
                 {!member &&
                   !isLoading &&
-                  onOpenChat &&
                   msg.role === "assistant" &&
-                  i === lastIndex &&
-                  branch?.offer &&
-                  branch.offer.reply_id === msg.id && (
-                    <BranchOfferCard
-                      offer={branch.offer}
-                      busy={branchBusy}
-                      onMove={() => void handleMove(branch.offer?.reply_id as number)}
-                      onKeep={() => {
-                        clearBranchOffer();
-                        if (sessionId) void keepBranchOffer(sessionId);
+                  i === messages.length - 1 &&
+                  focusOffer &&
+                  focusOffer.reply_id === msg.id && (
+                    <FocusOfferCard
+                      offer={focusOffer}
+                      onYes={() => void handleSend(focusOfferYesText(focusOffer), undefined, true, undefined, focusOffer.topic_id)}
+                      onNotNow={() => {
+                        clearFocusOffer();
+                        if (sessionId) void declineFocusOffer(sessionId, focusOffer.topic_id).catch(() => {});
                       }}
                     />
                   )}
-                {msg.role === "assistant" && i === lastIndex && browserDismissed !== i && msg.browser_needed && (
+                {msg.role === "assistant" && i === messages.length - 1 && browserDismissed !== i && msg.browser_needed && (
                   <BrowserExtensionCard
                     storeUrl={msg.browser_needed.store_url}
                     onDismiss={() => setBrowserDismissed(i)}
@@ -1814,6 +1821,7 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                   paused={status.show}
                   actions={streamingActions.length > 0 ? streamingActions : undefined}
                   status={liveSlot ?? undefined}
+                  cardsShownBelow
                 />
               ) : (
                 liveSlot && (
@@ -1829,6 +1837,16 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                     </div>
                   </div>
                 )
+              )}
+              {/* A step that waits shows its card at once, before the reply
+                  has any words, and it stays put when they come: one place
+                  for both, lined up under the reply. Approve waits for the
+                  turn to end. */}
+              {heldNow.length > 0 && (streamingContent || liveSlot) && (
+                // The reply has no avatar column on a phone; the progress line's mark is always there.
+                <div className={`-mt-8 mb-8 ${streamingContent ? "sm:pl-11" : "pl-11"}`}>
+                  <ChatActionCards ids={heldNow} lockApprove />
+                </div>
               )}
 
               {stepsPanel}
@@ -1864,6 +1882,12 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
               )}
             </>
           )}
+          <RunningJobs
+            sessionId={sessionId ?? null}
+            checkKey={messages.length}
+            onFinished={() => void reloadMessages()}
+            className="mb-8 sm:ml-12"
+          />
           {repeatOffer && !isLoading && (!repeatOffer.sessionId || repeatOffer.sessionId === sessionId) && (
             <RepeatOfferCard
               offer={repeatOffer.offer}
@@ -2119,6 +2143,11 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
               Your Executive routes your question to the right specialist
               behind the scenes — you don&apos;t pick which one.
             </InfoTip>
+          </p>
+          {/* Always under the box, so everyone who asks sees it. Embedded,
+              it names the host's product, the one the page is branded as. */}
+          <p className="text-center text-xs text-fg-muted mt-1">
+            {(embed.embedded && embed.init?.productName) || "Open Executive"} is an AI and can make mistakes.
           </p>
         </div>
       </div>

@@ -1,19 +1,21 @@
 "use client";
 
 // Edit on a held step's card (an email's subject and text, a message):
-// change the card's own fields, then Approve sends the changed ones as
+// change the card's own fields, then the yes button sends the changed ones as
 // ``edits.input``. Who it goes to never changes here.
 
 import { useState } from "react";
 
 import Button from "@/components/ui/Button";
 import type { LeadCardField } from "@/lib/api";
+import { YES } from "@/lib/cardWords";
 
 export default function HeldFieldsEdit({
   id,
   fields,
   said = {},
   busy,
+  yes = YES,
   onApprove,
   onCancel,
 }: {
@@ -22,6 +24,8 @@ export default function HeldFieldsEdit({
   // What was said on the card, already put in: it starts from that.
   said?: Record<string, string>;
   busy: boolean;
+  // What the yes button says (the step's own verb, else "Do it").
+  yes?: string;
   onApprove: (changed: Record<string, string>) => void;
   onCancel: () => void;
 }) {
@@ -67,7 +71,7 @@ export default function HeldFieldsEdit({
           Cancel
         </Button>
         <Button variant="primary" disabled={busy} onClick={() => onApprove(changed)}>
-          {busy ? "Working on it…" : "Approve"}
+          {busy ? "Working on it…" : yes}
         </Button>
       </div>
     </div>

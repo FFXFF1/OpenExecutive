@@ -81,6 +81,19 @@ class ChatRequest(BaseModel):
     # changed fields, as its Edit sends them.
     approve_card: int | None = Field(None, ge=1)
     approve_input: dict[str, Any] | None = None
+    # With `approve_card`: also do this kind of step on its own from now on
+    # (an In training card's "on its own next time"), as Today's tick does.
+    approve_allow: bool = False
+    # A new chat started inside one of the caller's focus areas (New chat
+    # on the area's page): it is filed there, so it reads the area's notes
+    # from its first turn. Ignored on a chat that already has a message, and
+    # when the area isn't the caller's.
+    focus_area_id: int | None = Field(None, ge=1)
+    # The caller tapped "Make it a focus area" on the offer under a reply in
+    # this chat (memory.focus_offer): this turn reads that topic and what its
+    # chats were about, so the Executive can make it one. Ignored when the
+    # chat or the topic isn't the caller's, or they had no offer on it.
+    focus_offer_topic_id: int | None = Field(None, ge=1)
 
 
 class BackgroundChatRequest(BaseModel):
@@ -214,7 +227,7 @@ class HealthResponse(BaseModel):
     # gateway failed to start used to look healthy here while no email went
     # out or came in.
     gateway: GatewayHealth | None = None
-    version: str = "0.8.0"  # x-release-please-version
+    version: str = "0.8.2"  # x-release-please-version
 
 
 class VersionResponse(BaseModel):
@@ -305,19 +318,6 @@ class MovedOut(BaseModel):
     moved_at: str
 
 
-class SideChatState(BaseModel):
-    """Where a side chat stands, on the chat list."""
-
-    status: str
-    lead: str = ""
-    # The lead's plain name ("Finance"), "" for a regular chat.
-    lead_name: str = ""
-    line: str = ""
-    done_at: str | None = None
-    # The main chat it reports back to.
-    main_session_id: str | None = None
-
-
 class SessionSummary(BaseModel):
     session_id: str
     title: str
@@ -355,11 +355,6 @@ class SessionSummary(BaseModel):
     # whose messages went elsewhere says where (`moved_out`).
     carried_from: CarriedFrom | None = None
     moved_out: list[MovedOut] | None = None
-    # On the plain list: the caller's main chat (``main``), and a side chat it
-    # started (``side``: its status, lead and one-line update) — see
-    # ``memory.side_chats``. Absent on any other chat.
-    main: bool | None = None
-    side: SideChatState | None = None
 
 
 class TargetCustomerData(BaseModel):

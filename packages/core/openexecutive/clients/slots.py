@@ -157,7 +157,7 @@ def list_client_slots(settings: Any) -> list[dict[str, Any]]:
             **{field: meta.get(field) for field in ENGAGEMENT_META_FIELDS},
             "has_state": (slot / "state.db").exists(),
             "has_mcp_config": (slot / "mcp_servers.json").exists(),
-            "doc_count": len(list((slot / "docs").glob("*")))
+            "doc_count": sum(1 for p in (slot / "docs").glob("*") if not p.name.startswith("."))
             if (slot / "docs").exists()
             else 0,
         }
@@ -283,13 +283,19 @@ def _save_slot_state(settings: Any, slot: Path) -> dict[str, Any]:
 
 
 def _replace_dir_copy(src: Path, dst: Path) -> int:
-    """Replace ``dst`` with a copy of ``src``. Returns files copied (0 if no src)."""
+    """Replace ``dst`` with a copy of ``src``. Returns files copied (0 if no
+    src), not counting dotfiles or anything under a dot-directory (the
+    documents' record and earlier copies)."""
     if dst.exists():
         shutil.rmtree(dst)
     if not src.exists():
         return 0
     shutil.copytree(src, dst)
-    return sum(1 for p in dst.rglob("*") if p.is_file())
+    return sum(
+        1
+        for p in dst.rglob("*")
+        if p.is_file() and not any(part.startswith(".") for part in p.relative_to(dst).parts)
+    )
 
 
 # ── Restore: slot dir → live state ───────────────────────────────────────────

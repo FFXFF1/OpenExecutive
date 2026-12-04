@@ -18,10 +18,15 @@ import { GettingStartedCard, useGettingStarted } from "@/components/onboard/Gett
 import { useFirstRunRedirect } from "@/components/onboard/useFirstRunRedirect";
 import PausedBanner from "@/components/executive/PausedBanner";
 import OverflowMenu from "@/components/ui/OverflowMenu";
-import { ChatMessage, DebugEvent, getMainChat, getSessionMessages, updateSession } from "@/lib/api";
+import {
+  ChatMessage,
+  DebugEvent,
+  getSessionMessages,
+  listFocusAreas,
+  updateSession,
+  type ChatTopic,
+} from "@/lib/api";
 import { downloadChat } from "@/lib/downloadChat";
-import { mainChatEntry } from "@/lib/mainChatEntry";
-import { useEntryGuard } from "@/lib/useEntryGuard";
 import { ASK_SUGGESTION, recall, remember, STORAGE_KEYS } from "@/lib/firstRun";
 import { headerLabel, sessionTitle } from "@/lib/sessionChannel";
 import Link from "next/link";
@@ -75,6 +80,11 @@ export default function HomePage() {
   // message to send from there.
   const [pendingFiles, setPendingFiles] = useState<File[] | undefined>(undefined);
   const [pendingFileNotes, setPendingFileNotes] = useState<string[]>([]);
+  // A new chat started from a focus area's page (`?new=1&area=<id>`): its
+  // first turn files it there, so that turn already reads the area.
+  const [pendingArea, setPendingArea] = useState<number | undefined>(undefined);
+  // The caller's focus areas, to name the one the open chat is in.
+  const [focusAreas, setFocusAreas] = useState<ChatTopic[]>([]);
 
   // Bumped by every navigation handler below. A session load that resolves
   // after the user has already moved on (new chat, briefing, a hand-off, or
@@ -84,6 +94,7 @@ export default function HomePage() {
 
   const handleSelectSession = useCallback(async (sessionId: string, find?: string, watch?: boolean) => {
     const gen = ++selectGenRef.current;
+    setPendingArea(undefined);
     try {
       const msgs = await getSessionMessages(sessionId);
       if (gen !== selectGenRef.current) return;
@@ -102,83 +113,63 @@ export default function HomePage() {
     }
   }, []);
 
-  // Bumped each time the person starts talking afresh (New chat, Home's ask
-  // box, a briefing hand-off), so Chat mounts again and takes the new seed.
-  const [chatEntry, setChatEntry] = useState(0);
-  const chatEntryRef = useRef(0);
-  // The chat on screen, so New chat while already in the main chat leaves
-  // it be (a reply streaming there keeps showing) instead of remounting it.
-  const shownSessionRef = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    shownSessionRef.current = mode === "chat" ? activeSessionId : undefined;
-  }, [mode, activeSessionId]);
+  const handleNewChat = useCallback(() => {
+    selectGenRef.current++;
+    setPendingArea(undefined);
+    setActiveWatch(false);
+    setActiveSessionId(undefined);
+    setActiveMessages([]);
+    setDebugEvents([]);
+    activeTurnIdRef.current = null;
+    setIsTurnInFlight(false);
+    setMobileNavOpen(false);
+    setMode("chat");
+    setPendingPrompt(undefined);
+    setPendingMemoryText(undefined);
+    setPendingFiles(undefined);
+  }, []);
 
-  // Every fresh ask goes to the person's main chat with the Executive, where
-  // bigger work is handed to side chats that report back. If the main chat
-  // can't be read, it is a new chat, as before. The seed is applied only
-  // once the chat to send it in is known, so it never lands in a blank one.
-  const openMainChat = useCallback(
-    (seed?: { prompt?: string; memoryText?: string; send?: boolean; files?: File[]; notes?: string[] }) => {
-      const gen = ++selectGenRef.current;
-      setMobileNavOpen(false);
-      // The chat on screen stays mounted (and may still be streaming) until
-      // the main chat is read, so its turn state is cleared only on entry.
-      const enter = (sessionId: string | undefined, msgs: ChatMessage[]) => {
-        if (gen !== selectGenRef.current) return;
-        if (!seed && sessionId && sessionId === shownSessionRef.current) return;
-        setActiveWatch(false);
-        setDebugEvents([]);
-        activeTurnIdRef.current = null;
-        setIsTurnInFlight(false);
-        setActiveFind(undefined);
-        setActiveSessionId(sessionId);
-        setActiveMessages(msgs);
-        setPendingPrompt(seed?.prompt);
-        setPendingMemoryText(seed?.memoryText);
-        setAutoSubmitPending(Boolean(seed?.send));
-        setPendingFiles(seed?.files);
-        setPendingFileNotes(seed?.notes ?? []);
-        chatEntryRef.current += 1;
-        setChatEntry(chatEntryRef.current);
-        setMode("chat");
-      };
-      void mainChatEntry(getMainChat, getSessionMessages).then(({ sessionId, messages }) => enter(sessionId, messages));
-    },
-    [],
-  );
-
-  const handleNewChat = useCallback(() => openMainChat(), [openMainChat]);
-
-  // The getting-started checklist's Ask: its suggested question typed in,
-  // to edit or send.
+  // The getting-started checklist's Ask: a new chat with its suggested
+  // question typed in, to edit or send.
   const handleAskFromChecklist = useCallback(() => {
-    openMainChat({ prompt: ASK_SUGGESTION });
-  }, [openMainChat]);
+    handleNewChat();
+    setPendingPrompt(ASK_SUGGESTION);
+    setAutoSubmitPending(false);
+  }, [handleNewChat]);
 
   // Continue a briefing thread in chat — invoked when the user clicks a
-  // Department card, proposal, or activity row. The briefing context is
-  // sent as the next turn of the main chat.
-  const handleContinueFromBriefing = useCallback(
-    (prompt: string, memoryText?: string) => {
-      openMainChat({ prompt, memoryText, send: true });
-    },
-    [openMainChat],
-  );
+  // Department card, proposal, or activity row. Switches mode to "chat"
+  // and seeds the input with the briefing context. The user can edit
+  // before sending, or just hit send.
+  const handleContinueFromBriefing = useCallback((prompt: string, memoryText?: string) => {
+    selectGenRef.current++;
+    setPendingArea(undefined);
+    setActiveWatch(false);
+    setActiveSessionId(undefined);
+    setActiveMessages([]);
+    setDebugEvents([]);
+    setMode("chat");
+    setPendingPrompt(prompt);
+    setPendingMemoryText(memoryText);
+    setPendingFiles(undefined);
+    setAutoSubmitPending(true);
+  }, []);
 
-  // A screenshot dropped or pasted on Home's ask box: added to the main
-  // chat's next message with the words typed so far, not sent until the
-  // person sends it.
-  const handleAttachFromHome = useCallback(
-    (files: File[], text: string, notes: string[]) => {
-      openMainChat({ prompt: text || undefined, files, notes });
-    },
-    [openMainChat],
-  );
+  // A screenshot dropped or pasted on Home's ask box: a new chat with it
+  // added and the words typed so far, not sent until the person sends it.
+  const handleAttachFromHome = useCallback((files: File[], text: string, notes: string[]) => {
+    handleNewChat();
+    setPendingPrompt(text || undefined);
+    setAutoSubmitPending(false);
+    setPendingFiles(files);
+    setPendingFileNotes(notes);
+  }, [handleNewChat]);
 
   // Reset to the briefing view from anywhere. Used by the sidebar
   // brandmark/header — clicking it returns home from a chat session.
   const handleBackToBriefing = useCallback(() => {
     selectGenRef.current++;
+    setPendingArea(undefined);
     setActiveWatch(false);
     setActiveSessionId(undefined);
     setActiveMessages([]);
@@ -189,6 +180,23 @@ export default function HomePage() {
     setPendingFiles(undefined);
     setMobileNavOpen(false);
   }, []);
+
+  useEffect(() => {
+    let live = true;
+    listFocusAreas()
+      .then((list) => {
+        if (live) setFocusAreas(list);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [activeSessionId, pendingArea]);
+  // An open chat's own topic decides; the area it was started in counts only
+  // until the chat list has caught up with the new chat.
+  const openSession = activeSessionId ? sessions.find((s) => s.session_id === activeSessionId) : undefined;
+  const openTopicId = openSession ? openSession.topic_id ?? undefined : pendingArea;
+  const openArea = focusAreas.find((a) => a.id === openTopicId);
 
   const handleTurnComplete = useCallback((sessionId: string) => {
     // Only adopt a real id. A turn that ends without ever learning one (an
@@ -234,7 +242,13 @@ export default function HomePage() {
       return;
     }
     if (params.get("new") === "1") {
-      openMainChat(draftParam ? { prompt: draftParam.slice(0, MAX_DRAFT_PARAM_CHARS) } : undefined);
+      handleNewChat();
+      const area = Number(params.get("area"));
+      if (Number.isInteger(area) && area > 0) setPendingArea(area);
+      if (draftParam) {
+        setPendingPrompt(draftParam.slice(0, MAX_DRAFT_PARAM_CHARS));
+        setAutoSubmitPending(false);
+      }
       router.replace("/");
     } else if (sessionParam) {
       deepLinkRef.current = {
@@ -244,7 +258,7 @@ export default function HomePage() {
       };
       router.replace("/");
     }
-  }, [openMainChat, handleContinueFromBriefing, router]);
+  }, [handleNewChat, handleContinueFromBriefing, router]);
 
   useEffect(() => {
     const pending = deepLinkRef.current;
@@ -274,14 +288,6 @@ export default function HomePage() {
       setIsTurnInFlight(false);
     }
   }, []);
-
-  // Chat callbacks that act only for the current chat entry: a Chat that
-  // New chat replaced may still finish a turn and must not report into the
-  // one on screen (it would point it at the session that turn was in).
-  const debugForEntry = useEntryGuard(chatEntry, chatEntryRef, handleDebugEvent);
-  const turnCompleteForEntry = useEntryGuard(chatEntry, chatEntryRef, handleTurnComplete, refreshSessions);
-  const markTurnStarted = useCallback(() => setIsTurnInFlight(true), []);
-  const turnStartForEntry = useEntryGuard(chatEntry, chatEntryRef, markTurnStarted);
 
   const isOnboarded = health?.company_profile_loaded === true;
   const companyName = health?.company_name ?? undefined;
@@ -456,15 +462,14 @@ export default function HomePage() {
               banner={homeBanner}
             />
           ) : (
-            // Keyed on `chatEntry`, which only `openMainChat` bumps: a seed
-            // sent while already in chat mode (New chat from inside a chat)
-            // must remount Chat, since `initialInput` is read on mount only.
-            // A finished turn never bumps it, so Chat's own undefined→sid
-            // adoption (`adoptedSessionIdRef`) still keeps a just-streamed
-            // reply when the parent echoes back the new session id.
+            // No `key` here — Chat handles undefined→sid session adoption
+            // via its internal `adoptedSessionIdRef` so a just-streamed
+            // reply isn't wiped when the parent echoes back the new
+            // session id. Mode toggle (briefing ↔ chat) naturally
+            // mounts/unmounts via the conditional render above, so
+            // `initialInput` is consumed fresh on each chat entry.
             <Chat
-              key={chatEntry}
-              onDebugEvent={debugForEntry}
+              onDebugEvent={handleDebugEvent}
               initialMessages={activeMessages}
               initialSessionId={activeSessionId}
               initialFind={activeFind}
@@ -478,13 +483,15 @@ export default function HomePage() {
               initialMemoryText={pendingMemoryText}
               initialFiles={pendingFiles}
               initialFileNotes={pendingFiles ? pendingFileNotes : undefined}
-              onTurnComplete={turnCompleteForEntry}
+              onTurnComplete={handleTurnComplete}
               onOpenChat={(id) => {
                 refreshSessions();
                 void handleSelectSession(id);
               }}
-              onTurnStart={turnStartForEntry}
+              onTurnStart={() => setIsTurnInFlight(true)}
               shareRequest={shareRequest}
+              focusArea={openArea ? { id: openArea.id, name: openArea.name } : undefined}
+              startInFocusArea={activeSessionId ? undefined : pendingArea}
             />
           )}
         </div>

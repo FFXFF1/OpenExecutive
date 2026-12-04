@@ -832,7 +832,7 @@ def test_unattended_loop_puts_create_goal_on_a_card() -> None:
     result = json.loads(provider.calls[1]["messages"][-1]["content"][0]["content"])
     # It waits on an Approve card; this test DB has no decisions table, so
     # the model is told it couldn't be carded. Either way it never runs.
-    assert result.get("status") == "waiting_for_approval" or "Approve card" in result["error"]
+    assert result.get("status") == "waiting_for_approval" or "card for their OK" in result["error"]
     assert dept_store.list_goals("engineering") == []
     assert not [i for i in items if isinstance(i, dict) and i.get("type") == "action_taken"]
 

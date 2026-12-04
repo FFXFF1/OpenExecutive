@@ -22,7 +22,7 @@ listing tabs, scrolling and switching tabs only read. The extension never
 types into password, card-number or code fields. On an email or chat site a
 click or typing can send a message, so it goes on Hands-off and otherwise
 waits on the Approve card (``levels.SEND_SITE``), which a tap carries out on
-that same page. It shows a Stop bar on the page while it works. Every answer from a page counts as outside content,
+that same page. Every answer from a page counts as outside content,
 and its audit row is private to the person.
 
 What only the person should do on a page (signing in, a code, a password or
@@ -278,6 +278,25 @@ TOOLS: dict[str, dict[str, Any]] = {
 
 # Tools that only read the browser or move around it, carrying nothing the
 # model wrote anywhere: they still run once the turn has read outside content.
+# Steps that can wait for an OK say what they are for, in the person's
+# terms: the card for one reads it after the page or the element it really
+# acts on (``take_the_lead.summarize``). Never sent to the browser (``_args``).
+SAYS_DOING = frozenset({
+    "browser_click", "browser_click_at", "browser_type", "browser_select", "browser_key",
+    "browser_navigate", "browser_open_tab",
+})
+_DOING = {
+    "type": "string",
+    "description": (
+        "What this step is for, in a few plain words naming the real thing: \"Opening your orders\", "
+        "\"Setting the dates\". Never how it's done: no clicking, typing, elements or numbers."
+    ),
+}
+for _name in SAYS_DOING:
+    _schema = TOOLS[_name]["input_schema"]
+    _schema["properties"] = {**_schema["properties"], "doing": _DOING}
+del _name, _schema
+
 READS = frozenset({
     "browser_look", "browser_tabs", "browser_scroll", "browser_switch_tab", "browser_show_page", "browser_point",
     # Only shows them a bar and a card: nothing is clicked or typed.

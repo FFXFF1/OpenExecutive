@@ -13,6 +13,9 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 # One PYTHON_JOB_EXTRA_LIBRARIES entry: a package name, optionally with its
 # import name when that differs ("scikit-learn (import sklearn)").
 _EXTRA_LIBRARY = re.compile(r"[A-Za-z0-9_.\-]+( \(import [A-Za-z0-9_.]+\))?")
+# One PYTHON_JOB_EXTRA_COMMANDS entry: a command, optionally with the one-word
+# product it belongs to ("soffice (LibreOffice)"), never free text.
+_EXTRA_COMMAND = re.compile(r"[A-Za-z0-9_.\-]+( \([A-Z][A-Za-z0-9\-]{0,30}\))?")
 _MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 
 # Walk up from this file to find the repo root .env. If no .env exists
@@ -149,6 +152,22 @@ def _parse_csv_list(v: Any) -> list[str]:
 # far past any sane value and well inside datetime arithmetic limits.
 MAX_FUTURE_SKEW_HOURS = 24 * 365
 MAX_SIGNAL_AGE_DAYS = 365 * 100
+
+
+def _short_names(v: str | None, item_re: re.Pattern[str], env: str, kind: str) -> str | None:
+    """A short comma-separated list of names for a tool description, or None.
+
+    It goes into a tool description, so only names matching ``item_re``. A bad
+    value is dropped, not fatal: it is optional and the control plane may push
+    it to machines that must still boot."""
+    v = " ".join((v or "").split())
+    if not v:
+        return None
+    items = [item.strip() for item in v.split(",")]
+    if len(v) > 300 or not all(item_re.fullmatch(item) for item in items):
+        logging.getLogger(__name__).warning("%s ignored: not a short comma-separated list of %s", env, kind)
+        return None
+    return ", ".join(items)
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -718,6 +737,15 @@ class Settings(BaseSettings):
     specialist_effort: Literal["low", "medium", "high", "xhigh", "max"] = Field(
         "low", alias="SPECIALIST_EFFORT"
     )
+    # How hard work nobody is watching thinks: the Executive's scheduled turns
+    # (department work, follow-ups, nudges) and the passes that call tools on
+    # their own (the morning review and Take the lead, research, the chat
+    # look-back). Empty (the default) sends no thinking fields, as before; a
+    # level asks for adaptive thinking at that effort on every model that
+    # takes it (providers.registry.thinking_for_unattended).
+    unattended_effort: Literal["", "low", "medium", "high", "xhigh", "max"] = Field(
+        "", alias="UNATTENDED_EFFORT"
+    )
 
     @model_validator(mode="after")
     def _resolve_paths(self) -> "Settings":
@@ -1007,6 +1035,12 @@ class Settings(BaseSettings):
     python_jobs_enabled: bool = Field(True, alias="PYTHON_JOBS_ENABLED")
     python_sandbox_dir: Path = Field(Path("/opt/pysandbox"), alias="PYTHON_SANDBOX_DIR")
     python_job_timeout_s: float = Field(120.0, alias="PYTHON_JOB_TIMEOUT_S", ge=5, le=900)
+    # How long a job on the job runner may run when the web chat that asked
+    # carries on without it (workflows/python_job_later.py): the turn waits a
+    # minute, then the job keeps going and its result is posted in the chat.
+    python_job_background_timeout_s: float = Field(
+        900.0, alias="PYTHON_JOB_BACKGROUND_TIMEOUT_S", ge=5, le=900
+    )
     # The sandbox process's data limit (RLIMIT_DATA): measured, pandas plus a
     # chart needs about 1.5 GB of it; 1 GB is too little.
     python_job_memory_mb: int = Field(1536, alias="PYTHON_JOB_MEMORY_MB", ge=512, le=16384)
@@ -1021,6 +1055,13 @@ class Settings(BaseSettings):
     # tool's description (e.g. "scipy, scikit-learn (import sklearn)"). Used
     # only with PYTHON_JOB_RUNNER_URL; the local sandbox can't install more.
     python_job_extra_libraries: str | None = Field(None, alias="PYTHON_JOB_EXTRA_LIBRARIES")
+    # Command-line tools the runner has, which a job runs with subprocess
+    # (e.g. "ffmpeg, soffice (LibreOffice), pandoc"), named in the same
+    # description. Used only with PYTHON_JOB_RUNNER_URL.
+    python_job_extra_commands: str | None = Field(None, alias="PYTHON_JOB_EXTRA_COMMANDS")
+    # The runner can open the sites a job names (``sites``) for that job:
+    # the job tool then offers them. Used only with PYTHON_JOB_RUNNER_URL.
+    python_job_runner_sites: bool = Field(False, alias="PYTHON_JOB_RUNNER_SITES")
 
     @field_validator("python_job_runner_url")
     @classmethod
@@ -1041,20 +1082,12 @@ class Settings(BaseSettings):
     @field_validator("python_job_extra_libraries")
     @classmethod
     def _validate_python_job_extra_libraries(cls, v: str | None) -> str | None:
-        # It goes into a tool description, so only package names, each with an
-        # optional import name ("scikit-learn (import sklearn)"). A bad
-        # value is dropped, not fatal: it is optional and the control plane may
-        # push it to machines that must still boot.
-        v = " ".join((v or "").split())
-        if not v:
-            return None
-        items = [item.strip() for item in v.split(",")]
-        if len(v) > 300 or not all(_EXTRA_LIBRARY.fullmatch(item) for item in items):
-            logging.getLogger(__name__).warning(
-                "PYTHON_JOB_EXTRA_LIBRARIES ignored: not a short comma-separated list of package names"
-            )
-            return None
-        return ", ".join(items)
+        return _short_names(v, _EXTRA_LIBRARY, "PYTHON_JOB_EXTRA_LIBRARIES", "package names")
+
+    @field_validator("python_job_extra_commands")
+    @classmethod
+    def _validate_python_job_extra_commands(cls, v: str | None) -> str | None:
+        return _short_names(v, _EXTRA_COMMAND, "PYTHON_JOB_EXTRA_COMMANDS", "command names")
 
     @model_validator(mode="after")
     def _validate_python_job_runner_key(self) -> "Settings":

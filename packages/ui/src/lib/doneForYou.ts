@@ -34,8 +34,13 @@ export function anyWorking(rows: DoneRowLike[]): boolean {
   return rows.some((r) => r.status === "working");
 }
 
-/** Whose name a row's tag (GET /today `as_tag`) says it went out in: the
- *  reader's ("Sent as you") or the Executive's. */
-export function asTagTone(tag: string): "you" | "executive" {
-  return /\bas you$/i.test(tag.trim()) ? "you" : "executive";
+/** The small notes under a row (GET /today `sent_from`, `approved`): where
+ *  what it sent went out from ("From your mailbox"), then that the reader
+ *  said yes first. None for a row that sent nothing on its own. */
+export function doneNotes(row: { sent_from?: string | null; approved?: boolean | null }): string[] {
+  const notes: string[] = [];
+  const from = (row.sent_from ?? "").trim();
+  if (from) notes.push(`From ${from}`);
+  if (row.approved) notes.push("You said yes first");
+  return notes;
 }

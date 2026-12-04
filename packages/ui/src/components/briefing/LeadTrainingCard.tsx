@@ -13,6 +13,8 @@ import { useEffect, useState } from "react";
 
 import GoOnItsOwnOffer from "@/components/briefing/GoOnItsOwnOffer";
 import Button from "@/components/ui/Button";
+import { YES } from "@/lib/cardWords";
+import { oneText, TEXT_TONES, TEXT_TOOL, textParts } from "@/lib/textDraft";
 import {
   approveLeadCard,
   getLeadCard,
@@ -26,6 +28,7 @@ import HeldCardTop from "./HeldCardTop";
 import { parseOffers, useNextTimeRule } from "./NextTimeRule";
 import StepTalk from "./StepTalk";
 import SwipeToSkip from "./SwipeToSkip";
+import TextDraft, { useTextChanges } from "./TextDraft";
 
 // The tag a training card carries (orchestrator.take_the_lead.TRAINING_TAG).
 export const LEAD_TRAINING_TAG = "take_the_lead:training";
@@ -50,6 +53,29 @@ export default function LeadTrainingCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nextTime = useNextTimeRule(parseOffers(card?.offers), onResolved, editing || Object.keys(card?.said ?? {}).length > 0);
+
+  // Loads the card again; the words a text card now shows, or null.
+  const reload = (): Promise<string | null> =>
+    decisionId == null
+      ? Promise.resolve(null)
+      : getLeadCard(decisionId)
+          .then((next) => {
+            setCard(next);
+            setValues({ ...Object.fromEntries(next.fields.map((f) => [f.field, f.value])), ...next.said });
+            return textParts(next.saidDetails.length > 0 ? next.saidDetails : next.details).message;
+          })
+          .catch(() => {
+            setError("Couldn't load the details of this card.");
+            return null;
+          });
+  // A text reads like a draft: what a change said here wrote, and Undo.
+  const isText = card?.tool === TEXT_TOOL && oneText(card.details);
+  const textChanges = useTextChanges(
+    decisionId,
+    textParts(card ? (card.saidDetails.length > 0 ? card.saidDetails : card.details) : []).message,
+    card?.said ?? {},
+    reload,
+  );
 
   useEffect(() => {
     if (decisionId == null) return;
@@ -80,6 +106,7 @@ export default function LeadTrainingCard({
   }
 
   const allowLabel = card?.allow?.label ?? null;
+  const yes = card?.yes ?? YES;
   const fields = card?.fields ?? [];
   // What it would send or set, shown in full: the card's own fields, or a
   // connected app's email.
@@ -131,7 +158,16 @@ export default function LeadTrainingCard({
         }
       />
       {card?.where && <p className="mt-1 text-sm leading-snug text-fg-muted">{card.where}</p>}
-      {!editing && shownFields.length > 0 && (
+      {!editing && isText && (
+        <TextDraft
+          details={details}
+          changed={textChanges.changed}
+          canEdit={fields.length > 0 && Boolean(card?.mayChange)}
+          disabled={busy}
+          onEdit={() => setEditing(true)}
+        />
+      )}
+      {!editing && !isText && shownFields.length > 0 && (
         <div className="mt-3">
           <div className="mb-0.5 text-xs font-semibold uppercase tracking-wide text-fg-subtle">What I&apos;ll do</div>
           <div className="flex flex-col gap-2">
@@ -230,7 +266,7 @@ export default function LeadTrainingCard({
                 )
               }
             >
-              {busy ? "Working on it…" : "Do it"}
+              {busy ? "Working on it…" : yes}
             </Button>
           </div>
         </div>
@@ -244,23 +280,22 @@ export default function LeadTrainingCard({
             turns={proposal.view?.turns ?? []}
             canSay={Boolean(proposal.view?.tell_me) && Boolean(card?.mayChange) && fields.length > 0}
             options={[
-              { label: "Do it", run: () => nextTime.withRule(() => approveLeadCard(decisionId, edits(false))) },
+              { label: yes, run: () => nextTime.withRule(() => approveLeadCard(decisionId, edits(false))) },
               ...(allowLabel
                 ? [{
-                    label: "Do it, and do this on its own next time",
+                    label: `${yes}, and do this on its own next time`,
                     detail: `From now on: ${allowLabel}. You can undo this in As me.`,
                     run: () => approveLeadCard(decisionId, edits(true)),
                   }]
                 : []),
             ]}
             onSaid={() => {
-              void getLeadCard(decisionId)
-                .then((next) => {
-                  setCard(next);
-                  setValues({ ...Object.fromEntries(next.fields.map((f) => [f.field, f.value])), ...next.said });
-                })
-                .catch(() => setError("Couldn't load the details of this card."));
+              const noted = isText ? textChanges.before() : null;
+              void reload().then((after) => noted?.(after));
             }}
+            suggestions={isText ? TEXT_TONES : []}
+            placeholder={isText ? "Tell me what to change…" : undefined}
+            undo={isText ? textChanges.undo : null}
             onResolved={nextTime.resolved}
             onSkip={() => rejectDecision(decisionId)}
             onBusy={setStepBusy}

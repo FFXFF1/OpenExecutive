@@ -31,7 +31,7 @@ PROPOSE_ACTIONS_TOOL: dict[str, Any] = {
     "name": PROPOSE_ACTIONS,
     "description": (
         "Leave the person you are speaking with a card of actions to approve: they "
-        "see each action exactly as it will happen and tap Approve (in this "
+        "see each action exactly as it will happen and tap Do it (in this "
         "chat, or on Today in the web app) to do it. Nothing happens until they do. Use it "
         "when an email of theirs calls for a meeting, a message to someone, or a new "
         "contact, and you can't do it yourself on this turn. Up to 5 actions a card. "

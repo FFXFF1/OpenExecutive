@@ -14,6 +14,7 @@ resolution-markers = [
 
 [manifest]
 overrides = [{ name = "opencv-python", marker = "sys_platform == 'never'" }]
+build-constraints = [{ name = "scikit-build", specifier = "<1" }]
 
 [[package]]
 name = "aiofiles"
@@ -2287,7 +2288,7 @@ wheels = [
 
 [[package]]
 name = "openexecutive"
-version = "0.8.0"
+version = "0.8.2"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },

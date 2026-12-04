@@ -159,7 +159,7 @@ _SAVED_TEXT = (
     "and inputs instead of script."
 )
 _SANDBOX_TEXT = (
-    "The script runs in a sandbox with a subset of Python: no imports beyond "
+    "The script runs with a subset of Python: no imports beyond "
     "json, re, math, datetime, collections, itertools and similar standard "
     "modules; no files, network or classes with inheritance. The value of the "
     "last expression is returned to you, along with anything printed and the "

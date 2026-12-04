@@ -554,7 +554,7 @@ def test_files_made_from_mail_hold_a_later_turn_too(
 
 
 def test_a_job_read_after_outside_content_is_not_kept(sandbox: list, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(python_job, "_read_outside_this_turn", lambda: True)
+    monkeypatch.setattr(python_job, "_read_outside_this_turn", lambda turn=None: True)
     out = _job({"code": "1", "save_as": "split_lois", "description": "Split LOIs"})
     assert "not saved" in out["save_error"]
 
@@ -581,6 +581,12 @@ def test_documents_takes_a_file_when_asked_and_without_drive(
     monkeypatch.setattr(save, "storage_for", lambda _g: None)
     docs.mkdir()
     (docs / "LOI.pdf").write_bytes(b"older")
+    from openexecutive.knowledge import doc_record
+
+    company.caller_person_id = 7
+    monkeypatch.setattr(
+        doc_record, "who_for_person", lambda pid: doc_record.Who(person_id=pid, name=f"Person {pid}")
+    )
     conversation_files.keep(company.session_id, {"half.pdf": b"half 1", "scan.png": b"img"})
     assert _save({"file": "file:half.pdf", "folder": FOLDER})["status"] == "no_storage"
     out = _save({"file": "file:half.pdf", "folder": "documents", "name": "LOI"})
@@ -588,6 +594,9 @@ def test_documents_takes_a_file_when_asked_and_without_drive(
     assert out["name"] == "LOI (2).pdf" and (docs / "LOI (2).pdf").read_bytes() == b"half 1"
     assert (docs / "LOI.pdf").read_bytes() == b"older"
     assert ingested[0]["source_name"] == "LOI (2).pdf" and ingested[0]["data"] == b"half 1"
+    # The Documents list names whose turn saved it (knowledge.doc_record).
+    assert doc_record.added_by(docs)["LOI (2).pdf"]["name"] == "Person 7"
+    assert "LOI.pdf" not in doc_record.added_by(docs)
     assert not any(n.endswith("create_drive_file") for n, _ in drive[1:])
     refused = _save({"file": "file:scan.png", "folder": "documents"})
     assert refused["status"] == "failed" and "PDF, Word" in refused["detail"]
@@ -629,3 +638,38 @@ def test_drive_saves_run_a_few_at_once(
     results = [json.loads(r) for r in asyncio.run(all_of_them())]
     assert all(r["status"] == "saved" for r in results)
     assert running["most"] == save.GOOGLE_PARALLEL_SAVES
+
+
+async def test_a_save_waiting_on_an_upload_of_its_name_takes_the_next_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """A save that picked a name an upload holds waits for the upload, sees
+    its file, and takes "(2)" instead of writing over it."""
+    from openexecutive.knowledge import doc_record
+
+    async def ingest_file(**_kwargs: Any) -> int:
+        return 1
+
+    class Store:
+        COMPANY_COLLECTION = "company_docs"
+
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+    monkeypatch.setattr("openexecutive.knowledge.loader.ingest_file", ingest_file)
+    monkeypatch.setattr("openexecutive.knowledge.store.ChromaDBStore", Store)
+    docs = tmp_path / "docs"
+    docs.mkdir()
+
+    upload = doc_record.lock_for("plan.pdf")
+    await upload.acquire()
+    saving = asyncio.create_task(file_tools._documents(SimpleNamespace(data=b"saved"), "plan.pdf"))
+    await asyncio.sleep(0.05)
+    assert not saving.done()
+    (docs / "plan.pdf").write_bytes(b"uploaded")
+    upload.release()
+
+    out = await saving
+    assert out["name"] == "plan (2).pdf"
+    assert (docs / "plan.pdf").read_bytes() == b"uploaded"
+    assert (docs / "plan (2).pdf").read_bytes() == b"saved"

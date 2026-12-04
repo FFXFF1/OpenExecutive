@@ -107,6 +107,9 @@ class ScheduledAction(BaseModel):
     # occurrence finishes the next is queued (``_queue_next``), until it is
     # cancelled. None runs once.
     repeat: str | None = None
+    # When a repeating one stops (UTC ISO): no occurrence is queued after it
+    # ("every hour for the rest of today"). None repeats until cancelled.
+    repeat_until: str | None = None
     # What the person reads for it on Home and the Schedule page: a short
     # plain line ("See if Alex replied about the launch email"), never the
     # instruction in ``intent_text``. Set by whatever queues a row people see.
@@ -343,10 +346,6 @@ def initialize_db(db_path: Path | None = None) -> None:
             # such a line stays read-only on every surface
             # (session_store.host_wrote).
             ("sender_surface", "TEXT"),
-            # A line the main chat shows about one of its side chats
-            # (memory/side_chats.py): JSON {"side_chat", "status", "lead"}.
-            # NULL on every ordinary message.
-            ("note", "TEXT"),
         ):
             if col not in _cm_existing:
                 try:
@@ -386,8 +385,9 @@ def initialize_db(db_path: Path | None = None) -> None:
             # A task from someone's own chat: theirs and its assignee's to
             # see (attunement.open_loops.visible_to). NULL: the team's.
             ("private_to_person_id", "INTEGER"),
-            # ScheduledAction.repeat.
+            # ScheduledAction.repeat / repeat_until.
             ("repeat", "TEXT"),
+            ("repeat_until", "TEXT"),
             # ScheduledAction.title.
             ("title", "TEXT"),
             # ScheduledAction.read_since / read_since_turn_in.
@@ -615,9 +615,15 @@ def initialize_db(db_path: Path | None = None) -> None:
         # not looked at yet; '' = looked at, none. `area_kept` = the owner
         # renamed or ungrouped its area, so the model leaves it alone.
         _topics_existing = {r[1] for r in conn.execute("PRAGMA table_info(chat_topics)").fetchall()}
+        # A focus area is a topic the person made one (`focus`): it stays with
+        # no chat in it, and `notes` are what they want the Executive to keep
+        # in mind in its chats, with the files and people they added to it
+        # (chat_topic_files / chat_topic_people).
         for column, ddl in (
             ("area", "ALTER TABLE chat_topics ADD COLUMN area TEXT COLLATE NOCASE"),
             ("area_kept", "ALTER TABLE chat_topics ADD COLUMN area_kept INTEGER NOT NULL DEFAULT 0"),
+            ("focus", "ALTER TABLE chat_topics ADD COLUMN focus INTEGER NOT NULL DEFAULT 0"),
+            ("notes", "ALTER TABLE chat_topics ADD COLUMN notes TEXT NOT NULL DEFAULT ''"),
         ):
             if column not in _topics_existing:
                 try:
@@ -625,6 +631,26 @@ def initialize_db(db_path: Path | None = None) -> None:
                 except sqlite3.OperationalError as exc:
                     if "duplicate column" not in str(exc).lower():
                         raise
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chat_topic_files (
+                topic_id  INTEGER NOT NULL,
+                filename  TEXT NOT NULL,
+                added_at  TEXT NOT NULL,
+                PRIMARY KEY (topic_id, filename)
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chat_topic_people (
+                topic_id   INTEGER NOT NULL,
+                person_id  INTEGER NOT NULL,
+                added_at   TEXT NOT NULL,
+                PRIMARY KEY (topic_id, person_id)
+            )
+            """
+        )
         # Topics saved from a "no topic" reply ("Write none") before the
         # name check caught that wording: their chats go under no topic.
         from openexecutive.memory.chat_topics import drop_no_topic_topics
@@ -702,45 +728,27 @@ def initialize_db(db_path: Path | None = None) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_chat_moves_to ON chat_moves(to_session_id)"
         )
-        # One main chat per person, where they talk to the Executive, and the
-        # side chats it starts there for bigger work (memory/side_chats.py).
-        # The main chat keeps a short summary of talk that scrolled out of
-        # what the model reads word for word; a side chat keeps its status
-        # and the short report the main chat reads.
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS main_chats (
-                person_id       INTEGER PRIMARY KEY,
-                session_id      TEXT NOT NULL UNIQUE,
-                summary         TEXT NOT NULL DEFAULT '',
-                summary_through INTEGER NOT NULL DEFAULT 0,
-                created_at      TEXT NOT NULL
+        # A main chat's one-line notes about its side chats (chat_messages.note,
+        # from the main chat that was taken out) are set aside, not deleted:
+        # nothing reads them any more, and as ordinary rows they would show to
+        # whoever a chat is shared with and read as the Executive's own words.
+        if "note" in _cm_existing and conn.execute(
+            "SELECT 1 FROM chat_messages WHERE note IS NOT NULL LIMIT 1"
+        ).fetchone():
+            # Named columns, so a column chat_messages gains later never
+            # breaks the copy.
+            cols = "id, session_id, role, content, created_at, note"
+            conn.execute(
+                f"CREATE TABLE IF NOT EXISTS chat_message_notes_set_aside "
+                f"AS SELECT {cols} FROM chat_messages WHERE 0"
             )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS side_chats (
-                session_id      TEXT PRIMARY KEY,
-                main_session_id TEXT NOT NULL,
-                person_id       INTEGER NOT NULL,
-                title           TEXT NOT NULL,
-                lead            TEXT NOT NULL DEFAULT '',
-                background      TEXT NOT NULL DEFAULT '',
-                status          TEXT NOT NULL DEFAULT 'working',
-                line            TEXT NOT NULL DEFAULT '',
-                report          TEXT NOT NULL DEFAULT '',
-                created_at      TEXT NOT NULL,
-                updated_at      TEXT NOT NULL,
-                done_at         TEXT
+            conn.execute(
+                f"INSERT INTO chat_message_notes_set_aside ({cols}) "
+                f"SELECT {cols} FROM chat_messages WHERE note IS NOT NULL"
             )
-            """
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_side_chats_main ON side_chats(main_session_id)"
-        )
-        # The topics a chat was already offered a new chat for, or kept
-        # (JSON list, lower case), so each is offered once.
+            conn.execute("DELETE FROM chat_messages WHERE note IS NOT NULL")
+        # Held the chat's automatic new-chat offers, which were removed (a
+        # chat moves only when its owner asks); no longer written.
         if "branch_topics" not in _sessions_existing:
             try:
                 conn.execute("ALTER TABLE sessions ADD COLUMN branch_topics TEXT")
@@ -1454,6 +1462,7 @@ def insert_scheduled_action(
     repeat: str | None = None,
     private_to_person_id: int | None = None,
     title: str | None = None,
+    repeat_until: str | None = None,
     db_path: Path | None = None,
 ) -> int:
     if channel not in _VALID_SCHEDULED_CHANNELS:
@@ -1476,13 +1485,14 @@ def insert_scheduled_action(
             "INSERT INTO scheduled_actions "
             "(created_at, run_at, channel, channel_ref, intent_text, originating_session_id, "
             "department, kind, assigned_to_person_id, awaiting_response_since, scope_key, "
-            "required_scope, status, created_by_person_id, repeat, private_to_person_id, title) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "required_scope, status, created_by_person_id, repeat, private_to_person_id, title, "
+            "repeat_until) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 now, run_at, channel, channel_ref, intent_text, originating_session_id,
                 department, kind, assigned_to_person_id, awaiting_str, scope_key,
                 required_scope, status, created_by_person_id, repeat or None, private_to_person_id,
-                short_title(title),
+                short_title(title), (repeat_until or None) if repeat else None,
             ),
         )
         return int(cursor.lastrowid or 0)
@@ -1965,6 +1975,18 @@ def mark_action_done(action_id: int, db_path: Path | None = None) -> bool:
         return done
 
 
+def _parse_until(raw: object) -> datetime | None:
+    """A row's ``repeat_until`` as an aware UTC time; None when unset or
+    unreadable (it then repeats until cancelled, as before the column)."""
+    if not raw:
+        return None
+    try:
+        at = datetime.fromisoformat(str(raw))
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+
+
 def _queue_next(conn: sqlite3.Connection, action_id: int) -> int | None:
     """When a repeating follow-up's occurrence finishes (it went, or gave
     up), queue the next one: the same row, at its cadence's next time after
@@ -1982,14 +2004,19 @@ def _queue_next(conn: sqlite3.Connection, action_id: int) -> int | None:
     if run_at is None:
         logger.warning("episodic: repeating follow-up %s has a cadence that can't be read: %r", action_id, spec)
         return None
+    # It ends when they said it would ("for the rest of today"): no
+    # occurrence after that.
+    until = _parse_until(row["repeat_until"])
+    if until is not None and run_at > until:
+        return None
     cursor = conn.execute(
         "INSERT INTO scheduled_actions "
         "(created_at, run_at, channel, channel_ref, intent_text, originating_session_id, "
         "department, kind, assigned_to_person_id, scope_key, required_scope, status, "
-        "created_by_person_id, repeat, title, read_since) "
+        "created_by_person_id, repeat, title, read_since, repeat_until) "
         "SELECT ?, ?, channel, channel_ref, intent_text, originating_session_id, department, kind, "
         "assigned_to_person_id, scope_key, required_scope, 'pending', created_by_person_id, "
-        "repeat, title, ? FROM scheduled_actions WHERE id = ?",
+        "repeat, title, ?, repeat_until FROM scheduled_actions WHERE id = ?",
         (now, run_at.isoformat(), now, action_id),
     )
     return int(cursor.lastrowid or 0) or None

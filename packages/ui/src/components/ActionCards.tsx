@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import Button from "@/components/ui/Button";
+import { NO, yesFor } from "@/lib/cardWords";
 import NextTimeTick from "@/components/NextTimeTick";
 import ChatAppActionCard from "@/components/ChatAppActionCard";
 import ChatHeldActionCard from "@/components/ChatHeldActionCard";
@@ -15,38 +16,52 @@ import {
   type ActionCard,
   type ActionCardResult,
 } from "@/lib/api";
+import { otherCardIds } from "@/lib/actionChips";
 import { formatRelativeTime } from "@/lib/relativeTime";
 
 // Home: actions the Executive suggested from your email (Act as me) — a
 // meeting, a message to someone, a new contact — shown as cards in "Needs
 // you". Each action is spelled out exactly as it will happen, with a box to
-// leave it out. Approve does the ticked ones; Dismiss drops the card. GET
+// leave it out. Do it does the ticked ones; Skip drops the card. GET
 // /delegation/actions answers only the card's own person, so nothing shows
 // for anyone else, on a backend without it, and when nothing is waiting.
 
-export function useActionCards() {
+// ``watch``: the ids a chat shows cards for, as one string. A new id there
+// (a second card held while the turn still runs) loads the cards again.
+export function useActionCards(watch = "") {
   const [cards, setCards] = useState<ActionCard[] | null>(null);
+  // The ``watch`` the last finished load was for: an id that came after it
+  // isn't known to be another kind of card until its own load is back.
+  const [loadedFor, setLoadedFor] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
     getActionCards(controller.signal)
-      .then(setCards)
-      .catch(() => setCards([])); // no card is better than a broken one
+      .then((found) => {
+        setCards(found);
+        setLoadedFor(watch);
+      })
+      .catch(() => {
+        // A request a newer one replaced says nothing about the cards.
+        if (controller.signal.aborted) return;
+        setCards((prev) => prev ?? []); // no card is better than a broken one
+        setLoadedFor(watch);
+      });
     return () => controller.abort();
-  }, []);
+  }, [watch]);
 
   const gone = useCallback((decisionId: number) => {
     setCards((prev) => (prev ?? []).filter((c) => c.decision_id !== decisionId));
   }, []);
 
-  return { cards: cards ?? [], loaded: cards !== null, gone };
+  return { cards: cards ?? [], loaded: cards !== null, loadedFor, gone };
 }
 
 // What the action cards are, for the Needs you header's tip.
 export const ACTION_CARDS_TIP =
   "Things your email called for that the Executive can't do on its own after reading it: " +
   "a meeting, a message to someone, a new contact, a rename or move in Drive, a save into a shared folder. Each is shown exactly as it will happen, " +
-  "and nothing happens until you tap Approve. Untick anything you don't want. Only you see these.";
+  "and nothing happens until you tap Do it. Untick anything you don't want. Only you see these.";
 
 const KIND_LABEL: Record<string, string> = {
   invite: "Meeting",
@@ -73,9 +88,12 @@ export function ActionCardItem({
   card,
   onGone,
   emphasized = false,
+  lockApprove = false,
 }: {
   card: ActionCard;
   emphasized?: boolean;
+  // The turn that left this card is still running: no Approve yet.
+  lockApprove?: boolean;
   onGone: (id: number) => void;
 }) {
   const [ticked, setTicked] = useState<Set<number>>(() => new Set(card.actions.map((a) => a.index)));
@@ -151,7 +169,7 @@ export function ActionCardItem({
                     className="mt-1 h-4 w-4 shrink-0 accent-[rgb(var(--accent-strong))]"
                     checked={ticked.has(action.index)}
                     onChange={() => toggle(action.index)}
-                    disabled={busy !== null}
+                    disabled={busy !== null || lockApprove}
                     aria-label={`Include: ${action.summary}`}
                   />
                 )}
@@ -196,7 +214,7 @@ export function ActionCardItem({
           <NextTimeTick
             className="mt-4"
             checked={nextTime}
-            disabled={busy !== null}
+            disabled={busy !== null || lockApprove}
             onChange={setNextTime}
             label="Send to these people on its own next time"
             help="Everything sent as you to them goes on its own from then on, where Approvals lets it. Undo it on Handled."
@@ -206,12 +224,12 @@ export function ActionCardItem({
           <Button
             variant="primary"
             onClick={() => void approve(Boolean(card.can_allow) && nextTime)}
-            disabled={busy !== null || ticked.size === 0}
+            disabled={busy !== null || lockApprove || ticked.size === 0}
           >
-            {busy ?? (ticked.size === card.actions.length ? "Approve" : `Approve ${ticked.size}`)}
+            {busy ?? yesFor(ticked.size, ticked.size === card.actions.length)}
           </Button>
           <Button variant="ghost" className="ml-auto" onClick={() => void dismiss()} disabled={busy !== null}>
-            Dismiss
+            {NO}
           </Button>
         </div>
         </>
@@ -228,32 +246,35 @@ export function ChatActionCards({
   ids,
   onApprove,
   approveDisabled,
+  lockApprove,
 }: {
   ids: number[];
   // A held step's Approve, sent through the chat so it carries on.
-  onApprove?: (id: number, input?: Record<string, string>) => Promise<void> | void;
+  onApprove?: (id: number, input?: Record<string, string>, allow?: boolean) => Promise<void> | void;
   approveDisabled?: boolean;
+  // The turn that held these is still running (ChatHeldActionCard).
+  lockApprove?: boolean;
 }) {
-  const { cards, loaded, gone } = useActionCards();
+  const { cards, loaded, loadedFor, gone } = useActionCards(ids.join(","));
   const shown = cards.filter((c) => ids.includes(c.decision_id));
   // Any other id is an approval of another kind (a meeting, something asked
   // for in chat), shown by its own card once the action cards are known not to
   // hold it. Each card shows only its own kind.
-  const others = loaded ? ids.filter((id) => !cards.some((c) => c.decision_id === id)) : [];
+  const others = loaded ? otherCardIds(ids, cards.map((c) => c.decision_id), loadedFor) : [];
   if (shown.length === 0 && others.length === 0) return null;
   return (
     <div className="mt-3 space-y-3">
       {/* data-decision-id: the "What I did" timeline scrolls to a card. */}
       {shown.map((card) => (
         <div key={card.decision_id} data-decision-id={card.decision_id}>
-          <ActionCardItem card={card} onGone={gone} />
+          <ActionCardItem card={card} onGone={gone} lockApprove={lockApprove} />
         </div>
       ))}
       {others.map((id) => (
         <div key={id} data-decision-id={id}>
-          <ChatMeetingCard id={id} />
-          <ChatAppActionCard id={id} />
-          <ChatHeldActionCard id={id} onApprove={onApprove} approveDisabled={approveDisabled} />
+          <ChatMeetingCard id={id} lockApprove={lockApprove} />
+          <ChatAppActionCard id={id} lockApprove={lockApprove} />
+          <ChatHeldActionCard id={id} onApprove={onApprove} approveDisabled={approveDisabled} lockApprove={lockApprove} />
         </div>
       ))}
     </div>

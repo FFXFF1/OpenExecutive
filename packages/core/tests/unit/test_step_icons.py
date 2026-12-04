@@ -48,3 +48,26 @@ def test_a_known_apps_call_carries_its_site() -> None:
     ])
     assert evt is not None and evt["site"] == "sentry.io"
     assert evt["label"].endswith("· Sentry…")
+
+
+def test_google_and_microsoft_tools_carry_the_product_they_reach() -> None:
+    assert step_icons.app_site("google_workspace__search_gmail_messages") == "mail.google.com"
+    assert step_icons.app_site("google_workspace__list_calendar_events") == "calendar.google.com"
+    assert step_icons.app_site("google_workspace__read_sheet_values") == "sheets.google.com"
+    assert step_icons.app_site("google_workspace__search_drive_files") == "drive.google.com"
+    assert step_icons.app_site("google_workspace__whatever") == "google.com"
+    assert step_icons.app_site("microsoft_365__list-mail-messages") == "outlook.office.com"
+    assert step_icons.app_site("microsoft_365__list_calendar_events") == "outlook.office.com"
+    assert step_icons.app_site("microsoft_365__send-chat-message") == "teams.microsoft.com"
+    assert step_icons.app_site("microsoft_365__create-reply-draft") == "outlook.office.com"
+    assert step_icons.app_site("google_workspace__query_freebusy") == "calendar.google.com"
+    assert step_icons.app_site("microsoft_365__list_drives") == "microsoft.com"
+    assert step_icons.app_site("slack__post_message") == "slack.com"
+
+
+def test_mail_and_calendar_sites_by_provider() -> None:
+    assert step_icons.mail_site("google") == "mail.google.com"
+    assert step_icons.mail_site("microsoft") == "outlook.office.com"
+    assert step_icons.calendar_site("google") == "calendar.google.com"
+    assert step_icons.calendar_site("microsoft") == "outlook.office.com"
+    assert step_icons.mail_site("") == step_icons.calendar_site("other") == ""

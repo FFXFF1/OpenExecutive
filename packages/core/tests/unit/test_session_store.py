@@ -48,6 +48,18 @@ def test_save_and_load_messages(db: Path) -> None:
     assert isinstance(msgs[1]["id"], int)
 
 
+def test_answers_with_times_leaves_out_one_that_was_stopped(db: Path) -> None:
+    from openexecutive.memory.session_store import answers_with_times
+
+    create_session("s1", "Hello", "2024-01-01T00:00:00", caller_person_id=OWNER, db_path=db)
+    save_message("s1", "user", "Write Dana", db_path=db)
+    save_message("s1", "assistant", "Here is the note to Dana Pr", stopped=True, db_path=db)
+    save_message("s1", "assistant", "Here is the note to Dana Price.", db_path=db)
+    answers = answers_with_times("s1", db_path=db)
+    assert [text for _at, text in answers] == ["Here is the note to Dana Price."]
+    assert answers[0][0]
+
+
 def test_message_count_in_list(db: Path) -> None:
     create_session("s2", "Test", "2024-01-01T00:00:00", caller_person_id=OWNER, db_path=db)
     save_message("s2", "user", "Q1", db_path=db)

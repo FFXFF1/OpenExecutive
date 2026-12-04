@@ -25,6 +25,7 @@ from openexecutive.orchestrator.reading import (
     _MIN_USEFUL_CAP,
     _TOOL_NAME_MARKER_MAX,
     _TURN_BUDGET_FLOOR,
+    OLDER_LOOK,
     TurnReadingBudget,
     _cap_tool_result,
     _turn_result_limit,
@@ -707,3 +708,211 @@ def test_a_call_written_after_the_last_step_runs_nothing(monkeypatch: pytest.Mon
 
     assert ran == ["X 0", "X 1"]
     assert STEPS_EMPTY_REPLY in items
+
+
+def _look_round(use_id: str, content: Any) -> dict[str, Any]:
+    return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": use_id, "content": content}]}
+
+
+def test_a_newer_look_replaces_the_older_ones_and_frees_what_they_read() -> None:
+    # Rufus 12-01: four looks at a shop's page filled the turn's reading and
+    # the 1:1 asked "carry on?" after every few clicks.
+    budget = TurnReadingBudget(ReadingLimits(per_read=50_000, per_turn=100_000))
+    page = "a" * 40_000
+    first = budget.cap("browser_look", {}, page, "t1")
+    messages: list[dict[str, Any]] = [{"role": "user", "content": "pick the Marietta address"}]
+    messages.append(_look_round("t1", first))
+    budget.cap("browser_click", {"ref": 3}, "clicked", "t2")
+    messages.append(_look_round("t2", "clicked"))
+    newest = budget.cap("browser_look", {}, page, "t3")
+    budget.drop_older_looks(messages, 1, ["t3"])
+    assert messages[1]["content"][0]["content"] == OLDER_LOOK
+    assert messages[2]["content"][0]["content"] == "clicked"
+    assert not budget.full
+    assert budget.used == len(newest) + len("clicked")
+    # And on and on: a turn of many looks never fills up from looks alone.
+    messages.append(_look_round("t3", newest))
+    for n in range(4, 12):
+        budget.cap("browser_look", {}, page, f"t{n}")
+        budget.drop_older_looks(messages, 1, [f"t{n}"])
+        messages.append(_look_round(f"t{n}", "x"))
+    assert not budget.full
+
+
+def test_dropping_looks_leaves_the_callers_messages_and_other_reads_alone() -> None:
+    budget = TurnReadingBudget(ReadingLimits(per_read=50_000, per_turn=1_000_000))
+    caller = _look_round("old", "from an earlier turn")
+    budget.cap("browser_look", {}, "page one", "t1")
+    budget.cap("read_file", {"path": "a"}, "a file", "t2")
+    messages = [caller, _look_round("t1", "page one"), _look_round("t2", "a file")]
+    budget.drop_older_looks(messages, 1, ["t2"])  # no new look this round
+    assert messages[1]["content"][0]["content"] == "page one"
+    budget.cap("browser_look", {}, "page two", "t3")
+    budget.drop_older_looks(messages, 1, ["t3"])
+    assert caller["content"][0]["content"] == "from an earlier turn"
+    assert messages[1]["content"][0]["content"] == OLDER_LOOK
+    assert messages[2]["content"][0]["content"] == "a file"
+
+
+def test_a_look_that_shows_no_page_leaves_the_last_page_in_place() -> None:
+    budget = TurnReadingBudget(ReadingLimits(per_read=50_000, per_turn=1_000_000))
+    budget.cap("browser_look", {}, json.dumps({"url": "https://shop.example", "text": "cart"}), "t1")
+    messages = [{"role": "user", "content": "go"}, _look_round("t1", "the page")]
+    budget.cap("browser_look", {}, json.dumps({"error": "Their browser isn't connected, so this wasn't done."}), "t2")
+    budget.drop_older_looks(messages, 1, ["t2"])
+    assert messages[1]["content"][0]["content"] == "the page"
+
+
+def test_a_look_past_the_turns_reading_leaves_the_last_page_in_place() -> None:
+    budget = TurnReadingBudget(ReadingLimits(per_read=5_000, per_turn=6_000))
+    budget.cap("browser_look", {}, "p" * 4_000, "t1")
+    budget.cap("read_file", {"path": "a"}, "f" * 4_000, "t2")
+    messages = [{"role": "user", "content": "go"}, _look_round("t1", "the page")]
+    budget.cap("browser_look", {}, "q" * 4_000, "t3")
+    budget.drop_older_looks(messages, 1, ["t3"])
+    assert messages[1]["content"][0]["content"] == "the page"
+
+
+def test_a_look_read_in_parts_keeps_its_parts_and_drops_them_all_at_the_next_look() -> None:
+    budget = TurnReadingBudget(ReadingLimits(per_read=5_000, per_turn=1_000_000))
+    part1 = budget.cap("browser_look", {}, "w" * 12_000, "t1")
+    assert "[PART" in part1
+    part2 = budget.replay({"id": "t2", "name": "browser_look", "input": {}})
+    assert part2 is not None
+    messages = [{"role": "user", "content": "go"}, _look_round("t1", part1)]
+    budget.drop_older_looks(messages, 1, ["t2"])  # reading on: part 1 stays
+    assert messages[1]["content"][0]["content"] == part1
+    messages.append(_look_round("t2", part2))
+    budget.cap("browser_look", {}, "fresh page", "t3")
+    budget.drop_older_looks(messages, 1, ["t3"])
+    assert messages[1]["content"][0]["content"] == OLDER_LOOK
+    assert messages[2]["content"][0]["content"] == OLDER_LOOK
+    assert budget.used == len("fresh page")
+
+
+def test_a_dropped_look_leaves_no_parts_to_read_on() -> None:
+    budget = TurnReadingBudget(ReadingLimits(per_read=5_000, per_turn=1_000_000))
+    part1 = budget.cap("browser_look", {}, "w" * 12_000, "t1")
+    messages = [{"role": "user", "content": "go"}, _look_round("t1", part1)]
+    budget.cap("browser_look", {"save_as": "cart"}, "fresh page", "t2")
+    budget.drop_older_looks(messages, 1, ["t2"])
+    assert budget.replay({"id": "t3", "name": "browser_look", "input": {}}) is None
+
+
+def test_a_dropped_look_keeps_its_saved_screenshot_handle() -> None:
+    budget = TurnReadingBudget(ReadingLimits(per_read=50_000, per_turn=1_000_000))
+    first = json.dumps({"text": "meetings", "screenshot_saved": {"handle": "file:A"}})
+    budget.cap("browser_look", {"save_as": "meetings"}, first, "t1")
+    messages = [{"role": "user", "content": "go"}, _look_round("t1", first)]
+    budget.cap("browser_look", {"save_as": "calendar"}, json.dumps({"text": "calendar"}), "t2")
+    budget.drop_older_looks(messages, 1, ["t2"])
+    kept = messages[1]["content"][0]["content"]
+    assert kept.startswith(OLDER_LOOK)
+    assert "file:A" in kept
+    assert "meetings" not in kept.replace('"screenshot_saved"', "")
+
+
+def test_a_look_at_another_page_keeps_the_first_page() -> None:
+    # Comparing two shops needs both pages.
+    budget = TurnReadingBudget(ReadingLimits(per_read=50_000, per_turn=1_000_000))
+    shop_a = json.dumps({"url": "https://a.example/chair", "text": "chair $120"})
+    budget.cap("browser_look", {}, shop_a, "t1")
+    messages = [{"role": "user", "content": "go"}, _look_round("t1", shop_a)]
+    budget.cap("browser_look", {}, json.dumps({"url": "https://b.example/chair", "text": "chair $99"}), "t2")
+    budget.drop_older_looks(messages, 1, ["t2"])
+    assert messages[1]["content"][0]["content"] == shop_a
+    messages.append(_look_round("t2", "b"))
+    budget.cap("browser_look", {}, json.dumps({"url": "https://a.example/chair", "text": "chair $110"}), "t3")
+    budget.drop_older_looks(messages, 1, ["t3"])
+    assert messages[1]["content"][0]["content"] == OLDER_LOOK
+    assert messages[2]["content"][0]["content"] == "b"
+
+
+def test_a_held_workflow_look_leaves_the_last_page_in_place() -> None:
+    budget = TurnReadingBudget(ReadingLimits(per_read=50_000, per_turn=1_000_000))
+    budget.cap("browser_look", {}, json.dumps({"url": "https://a.example", "text": "page"}), "t1")
+    messages = [{"role": "user", "content": "go"}, _look_round("t1", "the page")]
+    budget.cap("browser_look", {}, json.dumps({"status": "waiting_for_approval"}), "t2")
+    budget.drop_older_looks(messages, 1, ["t2"])
+    assert messages[1]["content"][0]["content"] == "the page"
+
+
+def test_looks_at_steps_of_one_checkout_count_as_one_page() -> None:
+    budget = TurnReadingBudget(ReadingLimits(per_read=50_000, per_turn=100_000))
+    messages: list[dict[str, Any]] = [{"role": "user", "content": "check out"}]
+    for n, address in enumerate(
+        ["/checkout?step=address", "/checkout?step=address&addr=2", "/checkout#confirm", "/pay?step=pay"]
+    ):
+        look = json.dumps({"url": f"https://shop.example{address}", "text": "x" * 40_000})
+        budget.cap("browser_look", {}, look, f"t{n}")
+        budget.drop_older_looks(messages, 1, [f"t{n}"])
+        messages.append(_look_round(f"t{n}", look))
+    assert not budget.full
+    assert [m["content"][0]["content"] == OLDER_LOOK for m in messages[1:]] == [True, True, True, False]
+
+
+def test_a_look_with_no_address_leaves_other_sites_alone() -> None:
+    budget = TurnReadingBudget(ReadingLimits(per_read=50_000, per_turn=1_000_000))
+    shop_a = json.dumps({"url": "https://a.example/chair", "text": "chair $120"})
+    budget.cap("browser_look", {}, shop_a, "t1")
+    messages = [{"role": "user", "content": "go"}, _look_round("t1", shop_a)]
+    budget.cap("browser_look", {}, json.dumps({"text": "a PDF"}), "t2")
+    budget.drop_older_looks(messages, 1, ["t2"])
+    assert messages[1]["content"][0]["content"] == shop_a
+
+
+def test_dropping_looks_says_where_the_history_first_changed() -> None:
+    budget = TurnReadingBudget(ReadingLimits(per_read=50_000, per_turn=1_000_000))
+    budget.cap("browser_look", {}, "page one", "t1")
+    messages = [{"role": "user", "content": "go"}, _look_round("t1", "page one")]
+    assert budget.drop_older_looks(messages, 1, ["t1"]) is None
+    budget.cap("browser_look", {}, "page two", "t2")
+    assert budget.drop_older_looks(messages, 1, ["t2"]) == 1
+
+
+class _ThinkingBlock:
+    type = "thinking"
+
+    def __init__(self, signature: str) -> None:
+        self.thinking = ""
+        self.signature = signature
+
+    def model_dump(self, **_k: Any) -> dict[str, Any]:
+        return {"type": "thinking", "thinking": self.thinking, "signature": self.signature}
+
+
+def test_thinking_signed_over_a_dropped_look_is_not_sent_back() -> None:
+    # Sentry 12-01: a turn that looked at a page twice sent back the second
+    # round's thinking after the first look was left out, and the API refused
+    # it as "bound to a different conversation".
+    async def _look(*_a: Any, **_k: Any) -> str:
+        return json.dumps({"url": "https://www.example.com/profile", "text": "followers 12"})
+
+    provider = _ScriptedProvider([
+        _FinalMsg([_ThinkingBlock("s1"), _ToolUseBlock("l1", "browser_look", {})], "tool_use"),
+        _FinalMsg([_ThinkingBlock("s2"), _ToolUseBlock("l2", "browser_look", {})], "tool_use"),
+        _FinalMsg([_ThinkingBlock("s3"), _ToolUseBlock("l3", "browser_look", {})], "tool_use"),
+        _FinalMsg([_TextBlock("12 followers")], "end_turn"),
+    ])
+    _run(provider, {"browser_look": _look})
+
+    def _signatures(call: dict[str, Any]) -> list[str]:
+        return [
+            b["signature"] for m in call["messages"] if m["role"] == "assistant" and isinstance(m["content"], list)
+            for b in m["content"] if b.get("type") == "thinking"
+        ]
+
+    # Nothing had changed yet: round 1's thinking goes back as it was.
+    assert _signatures(provider.calls[1]) == ["s1"]
+    # Round 2 looked again, so round 1's look was left out: every thinking
+    # block written after it is left out too (round 1's came before it and
+    # stays), the calls stay.
+    third = provider.calls[2]
+    assert _signatures(third) == ["s1"]
+    assert OLDER_LOOK in json.dumps(third["messages"])
+    assert [b["id"] for m in third["messages"] if m["role"] == "assistant" for b in m["content"]
+            if b.get("type") == "tool_use"] == ["l1", "l2"]
+    # The newest turn, the one its results answer, goes back as its call alone.
+    last = [m for m in third["messages"] if m["role"] == "assistant"][-1]
+    assert [b["type"] for b in last["content"]] == ["tool_use"]
+    assert _signatures(provider.calls[3]) == ["s1"]

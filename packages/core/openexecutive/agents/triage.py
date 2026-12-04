@@ -79,7 +79,7 @@ TRIAGE_TOOL: dict[str, Any] = {
             "action_label": {
                 "type": "string",
                 "description": (
-                    "The Approve button's words: suggested_action in 2-5 words, a verb "
+                    "The yes button's words: suggested_action in 2-5 words, a verb "
                     "first, naming who or what (\"Reply to Dana\", \"Book the Leo call\", "
                     "\"Check Stripe's pricing\"). Empty when suggested_action is empty."
                 ),

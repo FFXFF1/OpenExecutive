@@ -6,24 +6,13 @@
 // of what is on screen, and a click can land on a point of it. On an Open Executive tab it only
 // looks, scrolls, points things out and opens its pages (the person presses
 // its buttons); never acts on the browser's own pages or the extension
-// stores, and holds every step for a while after the person presses Stop.
+// stores.
 
 importScripts("site-rules.js", "shared.js");
 const OE = globalThis.OE;
 
-let stoppedUntil = 0;
-// Stop survives the background going to sleep.
-const restored = chrome.storage.session
-  .get("stoppedUntil")
-  .then(({ stoppedUntil: saved }) => {
-    if (typeof saved === "number") stoppedUntil = Math.max(stoppedUntil, saved);
-  })
-  .catch(() => undefined);
-
-async function connectedOrigins() {
-  const { origins } = await chrome.storage.local.get("origins");
-  return Array.isArray(origins) ? origins : [];
-}
+// The popup's sites and any set by the browser's administrator (``OE.connectedOrigins``).
+const connectedOrigins = () => OE.connectedOrigins();
 
 // The tab the person is looking at: the active tab of the browser window
 // they used last (a popup window is not a browser window). A saved
@@ -304,6 +293,28 @@ async function keepConnected() {
   if (first) await chrome.tabs.update(first.id, { pinned: true });
 }
 
+// An update or a fresh install leaves the tabs already open without a live
+// page script: an Open Executive tab's relay stops asking for steps (or never
+// started), and keepConnected sees the tab and opens no other, so no step is
+// ever taken. Give those tabs the page script again, in place, so nothing on
+// the page (a message being typed, an answer coming in) is lost. Only a tab
+// that can't take it, and isn't the one in front of the person, is reloaded.
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  if (reason !== "update" && reason !== "install") return;
+  void (async () => {
+    const origins = await connectedOrigins();
+    if (!origins.length) return;
+    for (const tab of await chrome.tabs.query({})) {
+      if (typeof tab.id !== "number" || !OE.onConnected(tab.url, origins)) continue;
+      try {
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["site-rules.js", "shared.js", "content.js"] });
+      } catch {
+        if (!tab.active) await chrome.tabs.reload(tab.id).catch(() => undefined);
+      }
+    }
+  })().catch(() => undefined);
+});
+
 const KEEP_ALARM = "oe-keep-connected";
 chrome.alarms.create(KEEP_ALARM, { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((alarm) => {
@@ -311,7 +322,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 chrome.runtime.onStartup.addListener(() => void keepConnected().catch(() => undefined));
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && (changes.origins || changes.stayConnected)) void keepConnected().catch(() => undefined);
+  if ((area === "local" && (changes.origins || changes.stayConnected)) || (area === "managed" && changes.origins)) void keepConnected().catch(() => undefined);
 });
 // Closed by the person: not opened again until Chrome restarts, or they turn
 // "Stay connected" back on.
@@ -862,8 +873,6 @@ function base64(buffer) {
   return btoa(out);
 }
 
-// What is on screen in `tab` (the active tab of its window), shrunk to at
-// most SHOT_WIDTH CSS pixels wide, as JPEG. The Stop bar is hidden for it.
 // Whether `tab` is still the one on screen in its window, at the same address.
 async function stillShown(tab) {
   const now = await chrome.tabs.get(tab.id).catch(() => null);
@@ -897,26 +906,20 @@ async function ownScreenshot(tab, view) {
   }
 }
 
+// What is on screen in `tab` (the active tab of its window), shrunk to at
+// most SHOT_WIDTH CSS pixels wide, as JPEG.
 async function screenshot(tab, view) {
-  const snap = await sendToPage(tab.id, { type: "snap", hide: true }).catch(() => null);
+  const snap = await sendToPage(tab.id, { type: "snap", masks: true }).catch(() => null);
   // No word from the page means no masks for its password, card and code
   // fields: no picture then.
-  if (!snap || !Array.isArray(snap.masks)) {
-    void sendToPage(tab.id, { type: "snap", hide: false }).catch(() => null);
-    return null;
-  }
+  if (!snap || !Array.isArray(snap.masks)) return null;
   // Where the page was when it was taken, so a click on it can tell the page moved.
   const at = snap && typeof snap.view === "object" ? snap.view : view;
-  let url;
-  try {
-    // The capture takes whatever tab is on screen: only this one, never
-    // another the person switched to meanwhile.
-    if (!(await stillShown(tab))) return null;
-    url = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 80 });
-    if (!(await stillShown(tab))) return null;
-  } finally {
-    void sendToPage(tab.id, { type: "snap", hide: false }).catch(() => null);
-  }
+  // The capture takes whatever tab is on screen: only this one, never
+  // another the person switched to meanwhile.
+  if (!(await stillShown(tab))) return null;
+  const url = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 80 });
+  if (!(await stillShown(tab))) return null;
   const bitmap = await createImageBitmap(await (await fetch(url)).blob());
   const cssWidth = Math.max(1, Math.round(Number(view?.width) || bitmap.width));
   const cssHeight = Math.max(1, Math.round(Number(view?.height) || bitmap.height));
@@ -965,7 +968,7 @@ const NOT_HERE =
   "That's Open Executive itself: there I can open pages (browser_show_page), look and point things out, but they press its buttons and type there. Point to what to press.";
 
 // Steps that only read or show, so they may run on Open Executive itself.
-const SHOWS = new Set(["look", "scroll", "point"]);
+const SHOWS = new Set(["look", "scroll", "point", "fields"]);
 
 // Open an Open Executive page in the Open Executive tab the person is
 // working in, in the page (so it never reloads). Whichever of their
@@ -1120,10 +1123,6 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 async function run(step, relayTab, late = { on: false }) {
   const { action } = step;
   let args = step.args || {};
-  await restored;
-  if (Date.now() < stoppedUntil) {
-    return { ok: false, error: "They pressed Stop. Don't do more in their browser unless they ask again." };
-  }
   const origins = await connectedOrigins();
   const own = args.window === "own";
   const side = !own && args.window === "side";
@@ -1306,7 +1305,7 @@ async function run(step, relayTab, late = { on: false }) {
       return stop;
     }
   }
-  if (action !== "look" && action !== "point") {
+  if (action !== "look" && action !== "point" && action !== "fields") {
     // Anything that can move or change the page makes the last screenshot
     // stale: a click on it needs a new look first.
     await shotsRestored;
@@ -1351,11 +1350,6 @@ function withinStepTime(start) {
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || typeof msg !== "object") return false;
   if (sender.id !== chrome.runtime.id) return false;
-  if (msg.type === "stop") {
-    stoppedUntil = Date.now() + OE.STOP_MS;
-    void chrome.storage.session.set({ stoppedUntil });
-    return false;
-  }
   if (msg.type === "step") {
     // Only a connected Open Executive tab's relay hands out steps.
     (async () => {
@@ -1416,7 +1410,6 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       if (!sender.tab || !OE.onConnected(sender.url || sender.tab.url, origins)) {
         return { ok: false, error: "Not from a connected Open Executive site." };
       }
-      if (Date.now() < stoppedUntil) return { ok: false, error: "The person pressed Stop in their browser." };
       return await sendText(msg.send || {});
     })().then(reply, (e) => reply({ ok: false, error: String(e && e.message ? e.message : e).slice(0, 200) }));
     return true;
@@ -1430,12 +1423,6 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       return await finishHandover(sender.tab.id, msg.outcome === "stop" ? "stop" : "done");
     })().then(reply, () => reply({ ok: false }));
     return true;
-  }
-  // Resume comes only from the popup (no tab); Stop from any of its pages.
-  if (msg.type === "resume" && !sender.tab) {
-    stoppedUntil = 0;
-    void chrome.storage.session.set({ stoppedUntil: 0 });
-    return false;
   }
   return false;
 });

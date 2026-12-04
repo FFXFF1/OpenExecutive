@@ -1,0 +1,17 @@
+id: plain_words_002
+domain: plain_words
+description: "Technical words are fine when the person speaks them first: an IT question is answered in its own terms."
+company_context:
+  stage: "Seed"
+  industry: "Software"
+  headcount: 10
+  arr: 600000
+# The person asks a technical question, so naming an API rate limit or a
+# timeout is the answer, not jargon.
+query: "Our Stripe API calls keep hitting rate limits at month end. What should our engineers change?"
+expected_topics:
+  - rate_limit
+  - retries_with_backoff
+quality_criteria:
+  uses_the_persons_technical_terms: true
+  concrete_recommendation: true

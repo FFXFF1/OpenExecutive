@@ -4,7 +4,9 @@ The timeline's dots say what each step touched: an envelope for email, a
 calendar, an eye for reading a page, a pointer for using one, a person, and
 so on. A step on a website also carries that site's address (``site``), so
 the chat can show the site's own icon (its favicon, ``api/routes/favicon``)
-in place of the generic one.
+in place of the generic one. So does a step that reached a service whose
+icon is known: the person's Gmail or Outlook, a calendar, a connected app.
+When that icon can't be had, the step shows its own picture.
 
 The names here are the contract with the web chat and the phone: each one
 draws its own picture for every name in ``ICONS``, and anything it does not
@@ -37,6 +39,12 @@ CARD = "card"
 # A connected app, or Open Executive itself.
 APP = "app"
 
+# The sites whose own icons stand for the mail and calendar services: Gmail,
+# Outlook (mail and calendar) and Google Calendar.
+GMAIL = "mail.google.com"
+OUTLOOK = "outlook.office.com"
+GOOGLE_CALENDAR = "calendar.google.com"
+
 ICONS = frozenset({
     MAIL, CALENDAR, WEB, PAGE, CLICK, DOC, PERSON, CHAT, PHONE, MEMORY, THINK, TASK, WORKFLOW, CARD, APP,
 })
@@ -59,6 +67,7 @@ _BY_TOOL: dict[str, str] = {
     "cancel_calendar_event": CALENDAR,
     # The web and the person's browser
     "run_executive_research": WEB,
+    "read_web_page": WEB,
     "browser_navigate": WEB,
     "browser_open_tab": WEB,
     "browser_switch_tab": WEB,
@@ -103,6 +112,7 @@ _BY_TOOL: dict[str, str] = {
     # Memory
     "recall_history": MEMORY,
     "search_past_chats": MEMORY,
+    "look_up": MEMORY,
     "remember_fact": MEMORY,
     "keep_figure": MEMORY,
     "forget_fact": MEMORY,
@@ -176,7 +186,11 @@ _APP_SITES: dict[str, str] = {
     "confluence": "atlassian.com",
     "dropbox": "dropbox.com",
     "figma": "figma.com",
+    "discord": "discord.com",
     "github": "github.com",
+    "gmail": GMAIL,
+    "google_calendar": GOOGLE_CALENDAR,
+    "google_drive": "drive.google.com",
     "gitlab": "gitlab.com",
     "hubspot": "hubspot.com",
     "intercom": "intercom.com",
@@ -184,15 +198,53 @@ _APP_SITES: dict[str, str] = {
     "linear": "linear.app",
     "monday": "monday.com",
     "notion": "notion.so",
+    "outlook": OUTLOOK,
     "pipedrive": "pipedrive.com",
     "quickbooks": "quickbooks.intuit.com",
     "salesforce": "salesforce.com",
     "sentry": "sentry.io",
     "shopify": "shopify.com",
+    "slack": "slack.com",
     "stripe": "stripe.com",
+    "teams": "teams.microsoft.com",
+    "telegram": "telegram.org",
     "xero": "xero.com",
     "zendesk": "zendesk.com",
 }
+
+# A Google Workspace or Microsoft 365 gateway tool, by the words in its name:
+# the product it reaches, else the suite's own site.
+_SUITES: dict[str, tuple[tuple[re.Pattern[str], str], ...]] = {
+    "google_workspace": (
+        (re.compile(r"gmail|mail|draft|label|thread"), GMAIL),
+        (re.compile(r"calendar|event|freebusy"), GOOGLE_CALENDAR),
+        (re.compile(r"doc"), "docs.google.com"),
+        (re.compile(r"sheet"), "sheets.google.com"),
+        (re.compile(r"slide|presentation"), "slides.google.com"),
+        (re.compile(r"drive|file|folder"), "drive.google.com"),
+        (re.compile(r"chat|space"), "chat.google.com"),
+        (re.compile(r"form"), "forms.google.com"),
+        (re.compile(r""), "google.com"),
+    ),
+    "microsoft_365": (
+        (re.compile(r"team|chat|channel"), "teams.microsoft.com"),
+        (re.compile(r"mail|draft|outlook|calendar|event|meeting|contact"), OUTLOOK),
+        (re.compile(r""), "microsoft.com"),
+    ),
+}
+
+
+def mail_site(provider: str) -> str:
+    """The site whose icon stands for a ``provider``'s mailbox (``google``
+    -> Gmail, ``microsoft`` -> Outlook), or ``""`` for another."""
+    return {"google": GMAIL, "microsoft": OUTLOOK}.get((provider or "").lower(), "")
+
+
+def calendar_site(provider: str) -> str:
+    """The site whose icon stands for a ``provider``'s calendar (``google``
+    -> Google Calendar, ``microsoft`` -> Outlook), or ``""`` for another."""
+    return {"google": GOOGLE_CALENDAR, "microsoft": OUTLOOK}.get((provider or "").lower(), "")
+
 
 # The browser tools that open an address. The site a step was on comes from
 # what the browser reports after it ran, never from the address asked for.
@@ -230,10 +282,14 @@ def app_site(tool: str) -> str:
     """The website of the connected app a ``server__tool`` call reaches
     (``stripe__list_customers`` -> ``stripe.com``), or ``""`` when the
     server isn't one this knows."""
-    server, sep, _ = (tool or "").removeprefix("oe__").partition("__")
+    server, sep, rest = (tool or "").removeprefix("oe__").partition("__")
     if not sep:
         return ""
-    return _APP_SITES.get(server.lower().replace("-", "_"), "")
+    server = server.lower().replace("-", "_")
+    for pattern, site in _SUITES.get(server, ()):
+        if pattern.search(rest.lower()):
+            return site
+    return _APP_SITES.get(server, "")
 
 
 def site_of(url: Any) -> str:

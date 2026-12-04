@@ -301,6 +301,53 @@ def test_never_offered_or_run_on_an_unattended_or_private_turn(session_kwargs: d
     assert "Unknown tool" in _results(provider, 1)["tu-1"]
 
 
+def test_a_follow_up_someone_set_is_offered_only_the_reads_registered_for_it() -> None:
+    # A follow-up a team person scheduled reads what their own turn could;
+    # it is never offered a tool that changes things.
+    reader = _tool("read_widget", read_only=True, unattended_read=True)
+    extensions.register_tool(reader)
+    extensions.register_tool(_tool("make_widget"))
+    extensions.register_tool(_tool("list_widgets", read_only=True))
+    provider, _, offered = _run(
+        _session(unattended=True, caller_person_id=None, set_by_person_id=4),
+        [[_use("tu-1", "read_widget", {}), _use("tu-2", "make_widget", {})]],
+    )
+    assert "read_widget" in offered[0]
+    assert "make_widget" not in offered[0] and "list_widgets" not in offered[0]
+    reader.handler.assert_awaited_once_with({})  # type: ignore[attr-defined]
+    assert "Unknown tool" in _results(provider, 1)["tu-2"]
+
+
+@pytest.mark.parametrize(
+    "session_kwargs",
+    [
+        {"unattended": True},
+        {"unattended": True, "caller_person_id": 4},
+        {"unattended": True, "set_by_person_id": 4, "private_to_principal": True},
+    ],
+    ids=["nobody set it", "a mail or text turn", "private to the principal"],
+)
+def test_an_unattended_read_tool_needs_a_run_someone_set(session_kwargs: dict[str, Any]) -> None:
+    extensions.register_tool(_tool("read_widget", read_only=True, unattended_read=True))
+    _, _, offered = _run(_session(**session_kwargs), [])
+    assert "read_widget" not in offered[0]
+
+
+def test_an_unattended_read_tool_must_only_read() -> None:
+    with pytest.raises(ExtensionError, match="read_only"):
+        extensions.register_tool(_tool(unattended_read=True))
+
+
+def test_an_unattended_read_tool_still_asks_its_own_offered() -> None:
+    extensions.register_tool(
+        _tool("read_widget", read_only=True, unattended_read=True, offered=lambda s: s.set_by_person_id == 4)
+    )
+    _, _, offered = _run(_session(unattended=True, set_by_person_id=4), [])
+    assert "read_widget" in offered[0]
+    _, _, offered = _run(_session(unattended=True, set_by_person_id=5), [])
+    assert "read_widget" not in offered[0]
+
+
 def test_the_tool_decides_which_turns_it_is_offered_on() -> None:
     tool = _tool(offered=lambda session: bool(getattr(session, "from_web_chat", False)))
     extensions.register_tool(tool)

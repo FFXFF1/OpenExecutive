@@ -127,6 +127,25 @@ def _content_scan_unchecked(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_card_answers_model(monkeypatch: pytest.MonkeyPatch):
+    """A card that asks something has its tap answers written as it is made
+    (alerts.card_talk.fill_new): never by a real model call in a test that
+    only makes cards. The card tests give the call answers of their own."""
+    from openexecutive.alerts import card_talk
+
+    async def no_model(turn: str) -> dict:
+        raise RuntimeError("no card answers model in tests")
+
+    monkeypatch.setattr(card_talk, "_call_model", no_model)
+    # What one test's cards left behind never keeps another's from being filled.
+    monkeypatch.setattr(card_talk, "_MISSED", {})
+    monkeypatch.setattr(card_talk, "_FILLING", set())
+    monkeypatch.setattr(card_talk, "_IN", set())
+    monkeypatch.setattr(card_talk, "_NEW", {})
+    monkeypatch.setattr(card_talk, "_ONCE_MORE", set())
+
+
+@pytest.fixture(autouse=True)
 def _no_sign_in_notice(monkeypatch: pytest.MonkeyPatch):
     """A mailbox status check in a test never records a break in the default
     database or sends a notice; tests/unit/test_sign_in_notice.py calls
@@ -262,6 +281,19 @@ def _no_sender_check_wait(monkeypatch: pytest.MonkeyPatch):
     from openexecutive.integrations import email_poller
 
     monkeypatch.setattr(email_poller, "_PROVE_RETRY_S", 0.0)
+
+
+@pytest.fixture(autouse=True)
+def _known_words_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path):
+    """What the Executive wrote and the team said is remembered so the
+    content check leaves it out (orchestrator.known_words). Keep it in this
+    test's own file, so a sentence one test's turn wrote is never taken out
+    of what another test checks, and nothing is written to
+    ./episodic_memory.db."""
+    monkeypatch.setattr(
+        "openexecutive.orchestrator.known_words.DB_PATH_OVERRIDE", tmp_path / "known_words.db"
+    )
+    yield
 
 
 @pytest.fixture(autouse=True)

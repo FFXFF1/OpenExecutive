@@ -4,24 +4,56 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { remarkLineBreaks } from "@/lib/lineBreaks";
 import AnswerSourcesFooter from "@/components/AnswerSourcesFooter";
 import BrandMark from "@/components/BrandMark";
 import OverflowMenu from "@/components/ui/OverflowMenu";
 import type { AnswerSources } from "@/lib/answerSources";
 import { htmlLinks, opensInNewTab } from "@/lib/htmlLinks";
 import type { ActionTaken } from "@/lib/api";
-import { dropReplaced, groupActions, opensDetails, type ChipGroup } from "@/lib/actionChips";
+import { dropReplaced, groupActions, heldCardIds, opensDetails, type ChipGroup } from "@/lib/actionChips";
 import { linkCardMentions } from "@/lib/cardMentions";
 import { loadsInline } from "@/lib/markdownImages";
 import { isMailboxLink } from "@/lib/replyCards";
 import { hostOf } from "@/lib/url";
 import { initials } from "@/lib/initials";
+import { longMessage, showAllLabel } from "@/lib/longMessage";
 import FeatureName from "@/components/FeatureName";
 import { ChatActionCards } from "@/components/ActionCards";
 import ChatDraftCard from "@/components/ChatDraftCard";
 import StepsChip from "@/components/StepsTimeline";
 import type { TurnTimeline } from "@/lib/turnTimeline";
 import { useExecutiveName } from "@/components/executive/ExecutiveStatusContext";
+
+// A message someone sent. A long one (a pasted contract, a log) shows its
+// first lines faded, with "Show all" to open it in place; display only, the
+// whole text is what was sent (lib/longMessage).
+function SentText({ content }: { content: string }) {
+  const long = useMemo(() => longMessage(content), [content]);
+  const [open, setOpen] = useState(false);
+  if (!long.folds) return <p className="whitespace-pre-wrap">{content}</p>;
+  return (
+    <>
+      <p
+        className={
+          open
+            ? "whitespace-pre-wrap"
+            : "whitespace-pre-wrap max-h-[9.75em] overflow-hidden [mask-image:linear-gradient(to_bottom,black_55%,transparent)]"
+        }
+      >
+        {content}
+      </p>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="mt-1.5 text-[13px] font-medium text-fg-muted underline underline-offset-[3px] hover:text-fg"
+      >
+        {open ? "Show less" : showAllLabel(long)}
+      </button>
+    </>
+  );
+}
 
 interface MessageProps {
   // A message of the person's own that the chat could move on into a new
@@ -67,8 +99,11 @@ interface MessageProps {
   memory?: ReactNode;
   // Approve a card under this reply from the chat itself: the chat carries
   // on from there (ChatHeldActionCard). Off while a turn runs.
-  onApproveCard?: (id: number, input?: Record<string, string>) => Promise<void> | void;
+  onApproveCard?: (id: number, input?: Record<string, string>, allow?: boolean) => Promise<void> | void;
   approveDisabled?: boolean;
+  // The chat shows this reply's cards itself, under it (a reply still
+  // streaming: the cards stay put from before its first words).
+  cardsShownBelow?: boolean;
 }
 
 // The small text buttons under a message (Copy, Try again, Edit).
@@ -299,16 +334,11 @@ export default function Message({
   memory,
   onApproveCard,
   approveDisabled,
+  cardsShownBelow,
 }: MessageProps) {
   const executiveName = useExecutiveName();
   // Approval cards this reply left, shown under it (ActionCards).
-  const cardIds = useMemo(
-    () =>
-      (actions ?? [])
-        .map((a) => a.decision_id)
-        .filter((id): id is number => typeof id === "number"),
-    [actions],
-  );
+  const cardIds = useMemo(() => heldCardIds(actions ?? []), [actions]);
   // Emails written as you (Act as me), shown under it with Send.
   const chatDrafts = useMemo(
     () => dropReplaced(actions ?? []).flatMap((a) => (a.draft && typeof a.draft.row === "number" ? [a.draft] : [])),
@@ -329,7 +359,7 @@ export default function Message({
         <div className="min-w-0">
           <div className="mb-1 text-xs font-medium text-fg-muted">{author.name}</div>
           <div className="max-w-xl px-4 py-3 rounded-2xl rounded-tl-sm bg-surface-elevated border border-line text-fg text-sm leading-relaxed">
-            <p className="whitespace-pre-wrap">{content}</p>
+            <SentText content={content} />
           </div>
         </div>
       </div>
@@ -340,7 +370,7 @@ export default function Message({
     return (
       <div className="flex flex-col items-end mb-6">
         <div className="max-w-xl px-4 py-3 rounded-2xl rounded-tr-sm bg-surface-overlay text-fg text-sm leading-relaxed">
-          <p className="whitespace-pre-wrap">{content}</p>
+          <SentText content={content} />
         </div>
         {(onEdit || onMove) && (
           <div className="mt-1 flex items-center gap-1">
@@ -385,7 +415,7 @@ export default function Message({
           prose-pre:bg-surface-overlay prose-pre:text-fg prose-pre:border
           prose-a:text-accent prose-a:no-underline hover:prose-a:underline">
           <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
+            remarkPlugins={[remarkGfm, remarkLineBreaks]}
             urlTransform={(url) => {
               // Block javascript: and data: URL schemes to prevent XSS via prompt injection
               if (/^(javascript|data|vbscript):/i.test(url)) return "";
@@ -430,7 +460,7 @@ export default function Message({
 
         {memory}
 
-        {cardIds.length > 0 && <ChatActionCards ids={cardIds} onApprove={onApproveCard} approveDisabled={approveDisabled} />}
+        {cardIds.length > 0 && !cardsShownBelow && <ChatActionCards ids={cardIds} onApprove={onApproveCard} approveDisabled={approveDisabled} />}
 
         {!isStreaming && chatDrafts.map((d) => <ChatDraftCard key={d.row} draft={d} />)}
 

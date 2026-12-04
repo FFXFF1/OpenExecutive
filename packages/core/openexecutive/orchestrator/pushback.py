@@ -132,11 +132,9 @@ def _last_exchange(session_id: str, db_path: Path | None) -> tuple[Any, Any]:
         cols = {row[1] for row in conn.execute("PRAGMA table_info(chat_messages)")}
         if "feedback" not in cols:
             return None, None
-        # A side chat's line (``note``) is no reply: it is passed over.
-        note = " AND note IS NULL" if "note" in cols else ""
         reply = conn.execute(
             "SELECT id, created_at, feedback FROM chat_messages "
-            f"WHERE session_id = ? AND role = 'assistant'{note} ORDER BY id DESC LIMIT 1",
+            "WHERE session_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1",
             (session_id,),
         ).fetchone()
         if reply is None:

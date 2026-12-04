@@ -158,8 +158,27 @@ async def _image(url: str) -> tuple[bytes, str] | None:
     return (body, kind) if kind else None
 
 
+# Where a service keeps its own icon when its site serves none (or another
+# product's) to a plain fetch, as most sign-in-first apps do: the mail,
+# calendar and office apps a step can show (``orchestrator/step_icons.py``).
+_ICON_AT: dict[str, str] = {
+    "outlook.office.com": "https://outlook.office.com/owa/favicon.ico",
+    "calendar.google.com": "https://calendar.google.com/googlecalendar/images/favicons_2020q4/calendar_31.ico",
+    "docs.google.com": "https://ssl.gstatic.com/docs/documents/images/kix-favicon-2023q4.ico",
+    "sheets.google.com": "https://ssl.gstatic.com/docs/spreadsheets/spreadsheets_2023q4.ico",
+    "slides.google.com": "https://ssl.gstatic.com/docs/presentations/images/favicon-2023q4.ico",
+    "chat.google.com": "https://www.gstatic.com/images/branding/product/1x/chat_2020q4_48dp.png",
+    "forms.google.com": "https://ssl.gstatic.com/docs/forms/device_home/android_192.png",
+}
+
+
 async def find_icon(site: str) -> tuple[bytes, str] | None:
-    """``site``'s favicon: ``/favicon.ico``, else what its home page names."""
+    """``site``'s favicon: where ``_ICON_AT`` says it is, else
+    ``/favicon.ico``, else what its home page names."""
+    if site in _ICON_AT:
+        found = await _image(_ICON_AT[site])
+        if found:
+            return found
     for host in (site, f"www.{site}"):
         found = await _image(f"https://{host}/favicon.ico")
         if found:

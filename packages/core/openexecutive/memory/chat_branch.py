@@ -11,8 +11,6 @@ A move can be taken back (``undo_move``) until the new chat has moved on.
 
 from __future__ import annotations
 
-import json
-from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -34,7 +32,8 @@ def move_turns(
 
     The turn starts after the reply before it, so a person's message and its
     answer always move together. Who the old chat is shared with can read
-    the new one too. Returns ``{"move_id", "message_count"}``, or None when
+    the new one too, and where the owner filed the old chat (a focus area,
+    a topic, or none) holds for the new one. Returns ``{"move_id", "message_count"}``, or None when
     ``from_reply_id`` is not one of the chat's replies or the move would
     take the whole chat (there is nothing to move it away from)."""
     now = datetime.now(UTC).isoformat()
@@ -78,6 +77,19 @@ def move_turns(
             "UPDATE sessions SET mail_private = (SELECT mail_private FROM sessions WHERE session_id = ?), "
             "host_wrote = (SELECT host_wrote FROM sessions WHERE session_id = ?) WHERE session_id = ?",
             (session_id, session_id, new_session_id),
+        )
+        # Where the owner filed the old chat (one of their focus areas or
+        # topics, or none) holds for the new one too, so a chat in a focus
+        # area stays in it, however it got there. Any other topic the model
+        # picked is not carried: the talk
+        # changed topic, so the new chat is left for the backfill to file by
+        # its own title. Only on the owner's own move: a topic is one person's.
+        conn.execute(
+            "UPDATE sessions SET topic_id = (SELECT topic_id FROM sessions WHERE session_id = ?), "
+            "topic_source = 'owner' WHERE session_id = ? AND EXISTS "
+            "(SELECT 1 FROM sessions WHERE session_id = ? AND caller_person_id = ? AND (topic_source = 'owner' "
+            "OR topic_id IN (SELECT id FROM chat_topics WHERE focus = 1 AND owner_person_id = ?)))",
+            (session_id, new_session_id, session_id, owner_person_id, owner_person_id),
         )
         conn.execute(
             "UPDATE chat_messages SET session_id = ? WHERE session_id = ? AND id > ?",
@@ -310,129 +322,3 @@ def carried(session_id: str, db_path: Path = DB_PATH) -> dict[str, Any] | None:
         "title": str(row["title"]) if row["title"] is not None else None,
         "summary": str(row["summary"] or ""),
     }
-
-
-def _branch_state(session_id: str, db_path: Path) -> dict[str, Any]:
-    if not db_path.exists():
-        return {}
-    with _get_conn(db_path) as conn:
-        row = conn.execute(
-            "SELECT branch_topics FROM sessions WHERE session_id = ?", (session_id,)
-        ).fetchone()
-    if row is None or not row["branch_topics"]:
-        return {}
-    try:
-        state = json.loads(row["branch_topics"])
-    except (ValueError, TypeError):
-        return {}
-    return state if isinstance(state, dict) else {}
-
-
-def _change_state(
-    session_id: str, change: Callable[[dict[str, Any]], bool], db_path: Path
-) -> bool:
-    """Read the chat's branch state, let ``change`` edit it, and save it if
-    ``change`` says so, all in one transaction: two asks at once never
-    write over each other. Returns whether it saved."""
-    if not db_path.exists():
-        return False
-    with _get_conn(db_path) as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT branch_topics FROM sessions WHERE session_id = ?", (session_id,)
-        ).fetchone()
-        if row is None:
-            return False
-        try:
-            state = json.loads(row["branch_topics"]) if row["branch_topics"] else {}
-        except (ValueError, TypeError):
-            state = {}
-        if not isinstance(state, dict):
-            state = {}
-        if not change(state):
-            return False
-        conn.execute(
-            "UPDATE sessions SET branch_topics = ? WHERE session_id = ?", (json.dumps(state), session_id)
-        )
-    return True
-
-
-def _topic_key(topic: str) -> str:
-    return " ".join(topic.lower().split())
-
-
-def branch_topics(session_id: str, db_path: Path = DB_PATH) -> list[str]:
-    """The topics this chat was already offered a new chat for, or kept."""
-    topics = _branch_state(session_id, db_path).get("topics")
-    return [str(t) for t in topics if isinstance(t, str)] if isinstance(topics, list) else []
-
-
-def saved_offer(session_id: str, reply_id: int, db_path: Path = DB_PATH) -> dict[str, Any] | None:
-    """The new-chat offer made under reply ``reply_id``, while it is still
-    open (not kept here, not taken). None otherwise."""
-    offer = _branch_state(session_id, db_path).get("offer")
-    if isinstance(offer, dict) and offer.get("reply_id") == reply_id:
-        return offer
-    return None
-
-
-def reply_written_at(reply_id: int, db_path: Path = DB_PATH) -> datetime | None:
-    """When a message was written, or None if unknown."""
-    if not db_path.exists():
-        return None
-    with _get_conn(db_path) as conn:
-        row = conn.execute("SELECT created_at FROM chat_messages WHERE id = ?", (reply_id,)).fetchone()
-    try:
-        at = datetime.fromisoformat(str(row["created_at"])) if row is not None else None
-    except ValueError:
-        return None
-    if at is not None and at.tzinfo is None:
-        at = at.replace(tzinfo=UTC)
-    return at
-
-
-def checked_reply(session_id: str, db_path: Path = DB_PATH) -> int:
-    """The latest reply already judged for a new topic (offered or not), so
-    reopening the chat never asks again about it; 0 if none."""
-    checked = _branch_state(session_id, db_path).get("checked")
-    return checked if isinstance(checked, int) else 0
-
-
-def note_checked(session_id: str, reply_id: int, db_path: Path = DB_PATH) -> None:
-    """Remember that reply ``reply_id`` was judged and needs no offer."""
-
-    def change(state: dict[str, Any]) -> bool:
-        if reply_id <= int(state.get("checked") or 0):
-            return False
-        state["checked"] = reply_id
-        return True
-
-    _change_state(session_id, change, db_path)
-
-
-def note_offer(session_id: str, offer: dict[str, Any], db_path: Path = DB_PATH) -> bool:
-    """Remember the offer made under a reply (``reply_id``, ``topic``,
-    ``from_topic``): its topic is never offered again in this chat, and the
-    same reply shows it again when the chat is reopened. False, saving
-    nothing, when that reply was judged meanwhile or the topic offered
-    already (two asks at once: the later one never brings back an offer
-    answered in between)."""
-    key = _topic_key(str(offer.get("topic") or ""))
-    reply_id = int(offer.get("reply_id") or 0)
-
-    def change(state: dict[str, Any]) -> bool:
-        topics = [str(t) for t in state.get("topics") or [] if isinstance(t, str)]
-        if int(state.get("checked") or 0) >= reply_id or (key and key in topics):
-            return False
-        state["topics"] = [*topics, key][-20:] if key else topics
-        state["offer"] = offer
-        state["checked"] = reply_id
-        return True
-
-    return _change_state(session_id, change, db_path)
-
-
-def close_offer(session_id: str, db_path: Path = DB_PATH) -> None:
-    """The person kept the talk here (or moved it): the offer goes away and
-    its topic stays offered."""
-    _change_state(session_id, lambda state: state.pop("offer", None) is not None, db_path)

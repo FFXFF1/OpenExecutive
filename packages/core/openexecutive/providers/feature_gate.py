@@ -174,7 +174,7 @@ _SAMPLING_PARAMS = ("temperature", "top_p", "top_k")
 # reply without thinking (a title gets 32 tokens), so a request that says
 # nothing about thinking gets it turned off. Anthropic accepts that only up
 # to effort ``high``.
-_THINKS_UNLESS_TOLD_RE = re.compile(r"^(?:anthropic/)?claude-haiku-5[-.]5(?:-\d{8})?$")
+THINKS_UNLESS_TOLD_RE = re.compile(r"^(?:anthropic/)?claude-haiku-5[-.]5(?:-\d{8})?$")
 _EFFORTS_THAT_KEEP_THINKING = frozenset({"xhigh", "max"})
 
 
@@ -193,7 +193,7 @@ def fit_claude_generation(model: str, kwargs: dict[str, Any]) -> dict[str, Any]:
     out = kwargs
     if int(m.group("major")) >= 5 and any(k in kwargs for k in _SAMPLING_PARAMS):
         out = {k: v for k, v in kwargs.items() if k not in _SAMPLING_PARAMS}
-    if "thinking" not in out and _THINKS_UNLESS_TOLD_RE.match(lowered):
+    if "thinking" not in out and THINKS_UNLESS_TOLD_RE.match(lowered):
         output_config = out.get("output_config")
         effort = output_config.get("effort") if isinstance(output_config, dict) else None
         if effort not in _EFFORTS_THAT_KEEP_THINKING:

@@ -179,9 +179,9 @@ def test_the_executive_is_told_where_the_card_is(roster: SimpleNamespace, telegr
 
 def test_the_channel_block_says_cards_have_buttons_only_where_they_do() -> None:
     plain = build_channel_context_block("telegram", ui_base_url="")
-    assert "can ONLY be approved" in plain and "Approve and Skip" not in plain
+    assert "can ONLY be approved" in plain and "and Skip)" not in plain
     buttons = build_channel_context_block("telegram", ui_base_url="", cards_here=True)
-    assert "Approve and Skip buttons" in buttons and "can ONLY be approved" not in buttons
+    assert "Do it, and Skip)" in buttons and "can ONLY be approved" not in buttons
 
 
 def test_chat_collects_the_cards_a_reply_left() -> None:
@@ -370,6 +370,26 @@ def test_a_card_that_can_teach_offers_on_its_own_next_time(monkeypatch: pytest.M
 
     assert labelled(7) == (("Do it", "a"), ("Do it, and do this on its own next time", "n"), ("Skip", "s"))
     assert labelled(8) == (("Do it", "a"), ("Skip", "s"))
+    # A held step's button says its own verb, as on the app's card.
+    cards[9] = NS(id=9, decision_class="take_the_lead_action", approver_person_id=1,
+                  proposed_payload_json=json.dumps({
+                      "kind": "level", "tool": "message_person", "headline": "Message Sam Okafor",
+                      "input": {"person_id": 1, "text": "hi"},
+                  }))
+    assert labelled(9) == (("Send", "a"), ("Skip", "s"))
+    # A meeting's card says Book it, as the web card does.
+    cards[10] = NS(id=10, decision_class="meeting_scheduling", approver_person_id=1,
+                   proposed_payload_json=json.dumps({"title": "Pilot review"}))
+    assert labelled(10) == (("Book it", "a"), ("Skip", "s"))
+    # A card of several actions says how many, as the web card does.
+    monkeypatch.setattr(channel_cards, "allow_label", lambda instance: None)
+    actions = [{"kind": "meeting"}, {"kind": "message"}, {"kind": "contact"}]
+    cards[11] = NS(id=11, decision_class="delegation_actions", approver_person_id=1,
+                   proposed_payload_json=json.dumps({"actions": actions}))
+    cards[12] = NS(id=12, decision_class="delegation_actions", approver_person_id=1,
+                   proposed_payload_json=json.dumps({"actions": actions[:1]}))
+    assert labelled(11) == (("Do all 3", "a"), ("Skip", "s"))
+    assert labelled(12) == (("Do it", "a"), ("Skip", "s"))
 
 
 def test_a_tap_on_on_its_own_approves_and_allows(monkeypatch: pytest.MonkeyPatch) -> None:

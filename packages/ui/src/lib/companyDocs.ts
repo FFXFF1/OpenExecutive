@@ -12,6 +12,8 @@ export interface UploadedDocIn {
   /** Unix seconds (file mtime). */
   modified_at: number;
   domain?: string | null;
+  /** Who added it, when known. */
+  added_by?: string | null;
 }
 
 export interface SyncedDocIn {
@@ -43,6 +45,8 @@ export interface DocRow {
   indexed: boolean;
   /** Why a synced file has no readable text, when known. */
   unreadableReason: string | null;
+  /** Upload: who added it, when known. */
+  addedBy: string | null;
 }
 
 export const SOURCE_LABELS: Record<DocSource, string> = {
@@ -76,6 +80,7 @@ export function mergeDocs(
       domain: shownDomain(d.domain),
       indexed: true,
       unreadableReason: null,
+      addedBy: d.added_by ?? null,
     })),
     ...[
       ["drive", drive] as const,
@@ -94,6 +99,7 @@ export function mergeDocs(
         domain: null,
         indexed: f.indexed,
         unreadableReason: f.indexed ? null : (f.unreadable_reason ?? null),
+        addedBy: null,
       })),
     ),
   ];
@@ -101,6 +107,20 @@ export function mergeDocs(
   const when = (r: DocRow) =>
     Math.max(Date.parse(r.editedAt ?? "") || 0, Date.parse(r.addedAt ?? "") || 0);
   return rows.sort((a, b) => when(b) - when(a) || a.name.localeCompare(b.name));
+}
+
+/** "Added by Dana Reyes on 12/2/2026", or "Added 12/2/2026" when nobody is on record. */
+export function addedLine(addedAt: string | null, addedBy: string | null): string | null {
+  const day = addedAt ? new Date(addedAt).toLocaleDateString() : null;
+  if (addedBy) return day ? `Added by ${addedBy} on ${day}` : `Added by ${addedBy}`;
+  return day ? `Added ${day}` : null;
+}
+
+/** What happened to an earlier copy: "Replaced by Sam Ortiz on 12/2/2026" / "Removed on …". */
+export function earlierLine(e: { how: string; by: string | null; at: string | null }): string {
+  const verb = e.how === "removed" ? "Removed" : "Replaced";
+  const day = e.at ? ` on ${new Date(e.at).toLocaleDateString()}` : "";
+  return `${verb}${e.by ? ` by ${e.by}` : ""}${day}`;
 }
 
 export function filterDocs(rows: DocRow[], source: DocSource | "all", query: string): DocRow[] {
@@ -116,13 +136,37 @@ export function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** "every 60 min" / "every 2 h" — how often a connected source re-syncs. */
+/** "every hour" / "every 2 hours" / "once a day" — how often a connected source re-syncs. */
 export function formatInterval(minutes: number): string {
+  if (minutes === 1440) return "once a day";
+  if (minutes === 10080) return "once a week";
+  if (minutes % 1440 === 0 && minutes > 1440) return `every ${minutes / 1440} days`;
   if (minutes % 60 === 0 && minutes >= 60) {
     const h = minutes / 60;
     return h === 1 ? "every hour" : `every ${h} hours`;
   }
   return `every ${minutes} min`;
+}
+
+/** Grace past two intervals before a source counts as behind, so a slow
+ * or slightly late tick doesn't flag it. */
+const BEHIND_GRACE_MS = 15 * 60_000;
+
+/**
+ * Whether a connected source has missed its own schedule: its last good sync
+ * is more than two intervals (plus a little grace) old. Then "synced 15 h ago"
+ * beside "syncs every hour" would be a contradiction, so the page says it is
+ * behind instead. A source mid-sync, never synced, or failing (its error says
+ * why) is not "behind".
+ */
+export function isBehind(
+  s: { syncing: boolean; last_run: string | null; last_error: string | null; interval_minutes: number },
+  now: Date = new Date(),
+): boolean {
+  if (s.syncing || s.last_error || !s.last_run || !(s.interval_minutes > 0)) return false;
+  const last = Date.parse(s.last_run);
+  if (Number.isNaN(last)) return false;
+  return now.getTime() - last > 2 * s.interval_minutes * 60_000 + BEHIND_GRACE_MS;
 }
 
 /** The bit of a DOM node the drop rules need, so they test without a DOM. */

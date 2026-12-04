@@ -23,7 +23,7 @@ const OPTIONS: {
     value: "ask",
     title: "Careful",
     text: "I ask before I send, book, save or run anything.",
-    example: "I draft the reply and the meeting, then wait for you to tap Approve.",
+    example: "I draft the reply and the meeting, then wait for your OK on a card.",
   },
   {
     value: "outsiders",
@@ -93,7 +93,7 @@ export default function OutsideContentCard({
     <div className="text-sm text-fg-muted">
       Whatever you pick:
       <ul className="mt-1 list-disc pl-5">
-        <li>Anything I wait on comes to you as an Approve card, here and in your chat app.</li>
+        <li>Anything I wait on comes to you as a card for your OK, here and in your chat app.</li>
         <li>When someone not in People emails me, anything they ask me to do waits for your OK.</li>
       </ul>
     </div>

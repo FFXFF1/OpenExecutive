@@ -207,6 +207,8 @@ _DDL: tuple[str, ...] = (
     # replaced_by: the row of the newer chat draft that retired this one.
     # from_executive: a chat draft switched on its card to go from the
     # Executive (``delegation.chat_draft_card.switch``), 1, else 0.
+    # sent_at: when a chat draft went, sent on their yes, for their own Done
+    # for you (``drafts.sent_from_chat``). Still ids and times only.
     f"CREATE TABLE IF NOT EXISTS {DRAFTS_TABLE} ("
     "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
     "  person_id INTEGER NOT NULL,"
@@ -219,7 +221,8 @@ _DDL: tuple[str, ...] = (
     "  gone_at TEXT,"
     "  session_id TEXT,"
     "  replaced_by INTEGER,"
-    "  from_executive INTEGER NOT NULL DEFAULT 0"
+    "  from_executive INTEGER NOT NULL DEFAULT 0,"
+    "  sent_at TEXT"
     ")",
     f"CREATE INDEX IF NOT EXISTS idx_{DRAFTS_TABLE}_person_created "
     f"ON {DRAFTS_TABLE}(person_id, created_at)",
@@ -456,6 +459,14 @@ def _add_draft_from_executive(conn: sqlite3.Connection) -> None:
         conn.commit()
 
 
+def _add_draft_sent_at(conn: sqlite3.Connection) -> None:
+    """Give a drafts table made before ``sent_at`` existed the column."""
+    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({DRAFTS_TABLE})")}
+    if "sent_at" not in columns:
+        conn.execute(f"ALTER TABLE {DRAFTS_TABLE} ADD COLUMN sent_at TEXT")
+        conn.commit()
+
+
 def _add_text_send_log_id(conn: sqlite3.Connection) -> None:
     """Give a text sends table made before ``log_id`` existed the column."""
     columns = {row[1] for row in conn.execute(f"PRAGMA table_info({TEXT_SENDS_TABLE})")}
@@ -502,6 +513,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     _add_draft_session_id(conn)
     _add_draft_replaced_by(conn)
     _add_draft_from_executive(conn)
+    _add_draft_sent_at(conn)
     _add_text_send_log_id(conn)
     _add_text_send_asked_in(conn)
     _add_text_send_at(conn)

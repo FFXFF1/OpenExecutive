@@ -489,3 +489,53 @@ def test_every_tool_loop_replays_reasoning() -> None:
 
     for mod in (executive, rounds, action_step, designer):
         assert "reasoning_replay_block(block)" in inspect.getsource(mod), mod.__name__
+
+
+def _unattended_effort(monkeypatch, level: str) -> None:  # type: ignore[no-untyped-def]
+    from types import SimpleNamespace
+
+    from openexecutive.providers import registry
+
+    monkeypatch.setattr(registry, "get_settings", lambda: SimpleNamespace(unattended_effort=level))
+
+
+def test_unattended_thinking_is_off_until_the_setting_names_a_level(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from openexecutive.providers.registry import thinking_for_unattended
+
+    kwargs = {"model": "claude-haiku-5-5", "max_tokens": 32_000}
+    _unattended_effort(monkeypatch, "")
+    assert thinking_for_unattended("claude-haiku-5-5", kwargs) is kwargs
+
+
+def test_unattended_thinking_on_haiku_5_5_and_other_thinking_models(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from openexecutive.providers.registry import (
+        UNATTENDED_MAX_TOKENS,
+        UNATTENDED_THINKING_ROOM,
+        thinking_for_unattended,
+    )
+
+    _unattended_effort(monkeypatch, "high")
+    for model in ("claude-haiku-5-5", "anthropic/claude-haiku-5.5", "claude-sonnet-5-5", "openai/gpt-6.1-terra"):
+        kwargs = {"model": model, "max_tokens": 32_000, "output_config": {"format": "x"}}
+        out = thinking_for_unattended(model, kwargs)
+        assert out["thinking"] == {"type": "adaptive"}
+        assert out["output_config"] == {"format": "x", "effort": "high"}
+        assert out["max_tokens"] == 32_000  # already room to think
+        assert "thinking" not in kwargs  # the caller's dict is left alone
+    small = thinking_for_unattended("claude-haiku-5-5", {"max_tokens": 2000})
+    assert small["max_tokens"] == 2000 + UNATTENDED_THINKING_ROOM
+    # Never past what a non-streaming request may ask for (the SDK refuses
+    # one above about 21,333 tokens with no timeout set).
+    mid = thinking_for_unattended("claude-haiku-5-5", {"max_tokens": 8000})
+    assert mid["max_tokens"] == UNATTENDED_MAX_TOKENS < 21_333
+
+
+def test_unattended_thinking_leaves_older_haiku_and_a_set_thinking_alone(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from openexecutive.providers.registry import thinking_for_unattended
+
+    _unattended_effort(monkeypatch, "high")
+    for model in ("claude-haiku-4-5", "anthropic/claude-haiku-4.5"):
+        kwargs = {"max_tokens": 2000}
+        assert thinking_for_unattended(model, kwargs) is kwargs
+    told = {"max_tokens": 2000, "thinking": {"type": "disabled"}}
+    assert thinking_for_unattended("claude-opus-5", told) is told

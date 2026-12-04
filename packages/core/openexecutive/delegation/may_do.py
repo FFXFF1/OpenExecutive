@@ -306,7 +306,7 @@ def as_the_executive(*, is_principal: bool) -> Section:
     else:
         lead = Row(
             "lead", what, "goes" if hands_off else "waits", "Goes out" if hands_off else "Waits for you",
-            f"Approvals is on {words}." + ("" if hands_off else " Each one comes to you as an Approve card."),
+            f"Approvals is on {words}." + ("" if hands_off else " Each one comes to you as a card for your OK."),
             SETTING_APPROVALS,
         )
     rows: list[Row] = [

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import uuid
 from datetime import UTC, datetime
@@ -103,6 +104,13 @@ def initialize_db(db_path: Path | None = None) -> None:
             # Tidied up list reads these; Undo (``reopen_alert``) clears them.
             ("tidied_at", "TEXT"),
             ("tidied_reason", "TEXT NOT NULL DEFAULT ''"),
+            # The ask that made this card (alerts.origin): the person whose
+            # turn it was, their own words, and the web chat it came from
+            # ('' when they asked in another app). NULL person = no one's
+            # ask (a watch, the mail, a scheduled run).
+            ("origin_person_id", "INTEGER"),
+            ("origin_ask", "TEXT NOT NULL DEFAULT ''"),
+            ("origin_session_id", "TEXT NOT NULL DEFAULT ''"),
         ):
             if col not in existing:
                 try:
@@ -170,6 +178,43 @@ def _row_to_alert(row: sqlite3.Row) -> Alert:
     return Alert(**d)
 
 
+# An id the Executive works with ("person:12"), which is never a card's words.
+_PERSON_ID = re.compile(r"(\s*)\(\s*person:(\d+)\s*\)|\bperson:(\d+)\b")
+
+
+def _names_not_ids(text: str) -> str:
+    """Card words with no person ids in them: "Dana (person:12)" reads
+    "Dana", and an id with no name before it ("person:12", "with
+    (person:12)") reads as that person's name ("a teammate" when they can't
+    be found)."""
+    if not text or "person:" not in text:
+        return text
+
+    def named(person_id: str) -> str:
+        try:
+            from openexecutive.people.registry import get_person
+
+            person = get_person(int(person_id), include_contacts=True)
+            return (person.full_name if person is not None else "") or ""
+        except Exception:
+            return ""
+
+    def name(match: re.Match[str]) -> str:
+        if match.group(2) is None:
+            return named(match.group(3)) or "a teammate"
+        # In brackets after a name, the name already says who.
+        who = named(match.group(2))
+        before = text[: match.start()].split()
+        last = before[-1].strip(",.;:").lower() if before else ""
+        if who:
+            said = last and last in who.lower().split()
+        else:
+            said = bool(before) and before[-1][:1].isupper() and not text[: match.start()].rstrip().endswith((".", ":"))
+        return "" if said else f"{match.group(1)}{who or 'a teammate'}"
+
+    return _PERSON_ID.sub(name, text)
+
+
 def insert_alert(
     *,
     source: str,
@@ -197,6 +242,14 @@ def insert_alert(
     (``alerts.one_card.place``): it may join an open card on its topic, and a
     card that joined is closed and never sent (``dispatcher.dispatch_all``)."""
     tags = json.dumps(topic_tags or [])
+    # Only the words the card shows. Its plan (``suggested_action``) is what
+    # Approve carries out, and keeps the id that says exactly who.
+    headline, body, question = _names_not_ids(headline), _names_not_ids(body), _names_not_ids(question)
+    # Made on a person's own turn: the card keeps whose ask it was, so it can
+    # say why it's there (alerts.origin).
+    from openexecutive.alerts.origin import from_turn
+
+    origin = from_turn()
     # (source, external_id) names one upstream event, so a replay of it is
     # skipped. A card with no upstream id (one the Executive raised outside
     # a mail thread) is no replay of anything: it gets an id of its own, or
@@ -209,8 +262,9 @@ def insert_alert(
                 (external_id, source, severity, headline, body, suggested_action,
                  topic_tags, dedup_key, status, created_at, routed_to_person_id,
                  artifact_format, artifact_url, artifact_link_label, supersedes_id,
-                 owner_person_id, needs, question, choices, action_label)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 owner_person_id, needs, question, choices, action_label,
+                 origin_person_id, origin_ask, origin_session_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 external_id,
@@ -232,6 +286,9 @@ def insert_alert(
                 question,
                 json.dumps(choices or []),
                 clean_label(action_label) if suggested_action.strip() else "",
+                origin.person_id if origin is not None else None,
+                origin.ask if origin is not None else "",
+                origin.session_id if origin is not None else "",
             ),
         )
         if cursor.rowcount == 0:
@@ -242,6 +299,11 @@ def insert_alert(
         from openexecutive.alerts import one_card
 
         one_card.place(alert_id, db_path=db_path)
+        # A card that asks something has its tap answers the first time it
+        # is opened, not the second (alerts.card_talk).
+        from openexecutive.alerts import card_talk
+
+        card_talk.fill_new(alert_id, db_path=db_path)
     return alert_id
 
 
@@ -308,7 +370,9 @@ def search_alerts(
     exclude_source: str | None = None,
 ) -> list[Alert]:
     """Alerts of any status whose headline or body contains every word of
-    ``query`` (case-insensitive, any order), newest first.
+    ``query`` (case-insensitive, any order), newest first. A card titled
+    with its line (``alerts.card_talk``) is still found by the title it was
+    made with (a subject, a reference number).
 
     The match runs in SQL so an old row is as findable as a new one; the
     words are LIKE-escaped, so ``%`` and ``_`` in a query match literally.
@@ -319,12 +383,21 @@ def search_alerts(
         return []
     clauses: list[str] = []
     params: list[object] = []
+    # The title a card was made with, once its line took over; the table is
+    # there once any card has options.
+    with _get_conn(db_path) as conn:
+        kept = {r["name"] for r in conn.execute("PRAGMA table_info(alert_card_options)")}
+    first_title = (
+        "(SELECT o.titled_from FROM alert_card_options o WHERE o.alert_id = alerts.id)"
+        if "titled_from" in kept else ""
+    )
     for word in words:
         pattern = f"%{_like_escape(word.lower())}%"
         clauses.append(
-            "(LOWER(headline) LIKE ? ESCAPE '\\' OR LOWER(body) LIKE ? ESCAPE '\\')"
+            "(LOWER(headline) LIKE ? ESCAPE '\\' OR LOWER(body) LIKE ? ESCAPE '\\'"
+            + (f" OR LOWER({first_title}) LIKE ? ESCAPE '\\')" if first_title else ")")
         )
-        params.extend([pattern, pattern])
+        params.extend([pattern, pattern, *([pattern] if first_title else [])])
     if exclude_source:
         clauses.append("source != ?")
         params.append(exclude_source)
@@ -419,6 +492,19 @@ def set_status_if_open(alert_id: int, status: str, db_path: Path | None = None) 
         cursor = conn.execute(
             "UPDATE alerts SET status = ? WHERE id = ? AND status IN ('unread', 'read')",
             (status, alert_id),
+        )
+        return cursor.rowcount > 0
+
+
+def unclear_read(alert_id: int, reason: str, db_path: Path | None = None) -> bool:
+    """Put back a card that left Needs you only because its reader opened it
+    (``resolved``, tidied up for ``reason``): open and ``read`` again, as it
+    was a moment before. False when it is missing or closed any other way."""
+    with _get_conn(db_path) as conn:
+        cursor = conn.execute(
+            "UPDATE alerts SET status = 'read', tidied_at = NULL, tidied_reason = '' "
+            "WHERE id = ? AND status = 'resolved' AND tidied_reason = ?",
+            (alert_id, reason),
         )
         return cursor.rowcount > 0
 
@@ -649,10 +735,10 @@ def update_alert_content(
     params: list[object] = []
     if headline is not None:
         sets.append("headline = ?")
-        params.append(headline[:200])
+        params.append(_names_not_ids(headline)[:200])
     if body is not None:
         sets.append("body = ?")
-        params.append(body)
+        params.append(_names_not_ids(body))
     if severity is not None:
         sets.append("severity = ?")
         params.append(severity)

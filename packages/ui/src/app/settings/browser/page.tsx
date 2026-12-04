@@ -161,7 +161,7 @@ export default function BrowserSettingsPage() {
             <NotSetUp storeUrl={status.store_url} />
           )}
           <p className="text-sm text-fg-muted">
-            It follows your Approvals, never fills in passwords or card numbers, and Stop on the bar ends it.
+            It follows your Approvals, never fills in passwords or card numbers, and Stop in the chat, or on the workflow&apos;s run, ends it.
           </p>
         </div>
       )}

@@ -24,23 +24,13 @@ function isChannelSession(sessionId: string): boolean {
   return sessionId.includes(":");
 }
 
-/** The index of the chat's last message that isn't a side chat's line
- * (`note`): those are posted on their own, after a reply, and never end a
- * turn. -1 when there is none. */
-export function lastMessageIndex(messages: ChatMessage[]): number {
-  let i = messages.length - 1;
-  while (i >= 0 && messages[i].note) i--;
-  return i;
-}
-
 export function lastTurn(messages: ChatMessage[], sessionId: string | null | undefined): LastTurn {
-  const last = lastMessageIndex(messages);
+  const last = messages.length - 1;
   const reply = last >= 0 ? messages[last] : undefined;
   const replyIndex = reply && reply.role === "assistant" && typeof reply.id === "number" ? last : null;
   let userIndex: number | null = null;
   if (replyIndex !== null) {
     for (let i = replyIndex - 1; i >= 0; i--) {
-      if (messages[i].note) continue;
       if (messages[i].role === "user") {
         userIndex = i;
         break;
@@ -63,25 +53,12 @@ export function lastTurn(messages: ChatMessage[], sessionId: string | null | und
 /** The messages without the last turn: the last reply and the user messages
  * it answered (everything after the reply before it). */
 export function dropLastTurn(messages: ChatMessage[]): ChatMessage[] {
+  let end = messages.length;
   // Skip the trailing reply (if the list ends on one), then the user
-  // messages before it, stopping at the previous reply. A side chat's line
-  // (`note`) among them stays where it is.
-  const drop = new Set<number>();
-  let i = messages.length - 1;
-  while (i >= 0 && messages[i].note) i--;
-  if (i >= 0 && messages[i].role === "assistant") drop.add(i--);
-  for (; i >= 0; i--) {
-    if (messages[i].note) continue;
-    if (messages[i].role !== "user") break;
-    drop.add(i);
-  }
-  return messages.filter((_, j) => !drop.has(j));
-}
-
-/** What the person wrote in the last turn, oldest first, for Edit. */
-export function lastTurnWords(messages: ChatMessage[]): string[] {
-  const kept = new Set(dropLastTurn(messages));
-  return messages.filter((m) => !kept.has(m) && m.role === "user").map((m) => m.content);
+  // messages before it, stopping at the previous reply.
+  if (end > 0 && messages[end - 1].role === "assistant") end -= 1;
+  while (end > 0 && messages[end - 1].role === "user") end -= 1;
+  return messages.slice(0, end);
 }
 
 /** The question asked before redoing a reply that already did something. */

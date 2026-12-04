@@ -615,3 +615,21 @@ def test_a_deferral_keeps_a_chat_moves_turn_marker(db: Path, roster: SimpleNames
     assert episodic.reschedule_action(action.id, datetime.now(UTC) + timedelta(hours=1))  # an approver away
     row = episodic.get_scheduled_action(action_id)
     assert row is not None and row.read_since_turn_in == "web-9"
+
+
+def test_the_turn_says_when_a_repeat_ends(db: Path, roster: SimpleNamespace) -> None:
+    ends = episodic.insert_scheduled_action(
+        run_at=_iso(timedelta(hours=1)), channel="telegram", channel_ref="111", intent_text="Hourly inbox check.",
+        originating_session_id="s-1", repeat="every@1h", repeat_until="2099-01-01T04:59:00+00:00",
+    )
+    episodic.insert_scheduled_action(
+        run_at=_iso(timedelta(hours=1)), channel="telegram", channel_ref="111", intent_text="Weekly nudge.",
+        originating_session_id="s-1", repeat="weekly@mon@09:00",
+    )
+    session = Session(session_id="s-1", from_web_chat=True, caller_person_id=roster.principal.id,
+                      web_caller_signed_in=True)
+    block = ct.pending_followups_block(session)
+    line = next(x for x in block.splitlines() if f"#{ends}," in x)
+    assert "repeats every@1h until " in line and "T04:59" not in line  # company time, not the stored UTC
+    assert "until cancelled" not in line
+    assert "repeats weekly@mon@09:00 until cancelled" in block
