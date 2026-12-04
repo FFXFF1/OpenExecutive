@@ -1678,6 +1678,8 @@ export interface LiveTurnSnapshot {
   content: string;
   reply: string;
   actions: ActionTaken[];
+  /** The reply is being written again: the next chunk replaces it. */
+  rewriting?: boolean;
 }
 
 /** What GET /sessions/{id}/live sends (`api/chat_live.py`). */

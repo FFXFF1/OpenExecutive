@@ -841,6 +841,9 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     let accumulated = "";
     // Answer text since the last tool round (WRITING_FROM_CHARS).
     let roundText = 0;
+    // The reply is being written again whole (`rewrite`): what shows stays
+    // on screen until the new words start, then they replace it.
+    let rewriting = false;
     // Whether this round's show_progress already set the live line.
     let progressThisRound = false;
     // Local mirror of streamingActions so the closure builds the final
@@ -891,6 +894,13 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
         }
         if (item.type === "chunk" && item.content) {
           if (item.session_id) adoptSessionId(item.session_id);
+          // Only words replace the answer: blank space ahead of them keeps
+          // it, as the server counts that as nothing written.
+          if (rewriting && !item.content.trim()) continue;
+          if (rewriting) {
+            accumulated = "";
+            rewriting = false;
+          }
           accumulated += item.content;
           roundText += item.content.length;
           if (roundText >= WRITING_FROM_CHARS) setWritingReply(true);
@@ -901,9 +911,10 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
           setStreamingContent(accumulated);
         } else if (item.type === "rewrite") {
           // Written again whole: the next chunks replace what came so far.
-          accumulated = "";
+          // Until they come the answer stays on screen, rather than vanishing
+          // while the next round works.
+          rewriting = true;
           roundText = 0;
-          setStreamingContent("");
         } else if (item.type === "activity") {
           // Arrives immediately before `thinking`, so the label is in place
           // before the indicator turns on. Deliberately not cleared by
