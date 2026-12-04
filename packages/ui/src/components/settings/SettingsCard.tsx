@@ -12,6 +12,7 @@ export default function SettingsCard({
   titleId,
   description,
   action,
+  bare,
   children,
 }: {
   tone?: "accent";
@@ -22,12 +23,18 @@ export default function SettingsCard({
   /** A control beside the title, such as a switch. */
   action?: ReactNode;
   children?: ReactNode;
+  /** No frame of its own: the card sits inside another one (a FoldCard). */
+  bare?: boolean;
 }) {
   return (
     <section
-      className={`rounded-2xl bg-surface-elevated p-5 sm:p-6 ${tone === "accent" ? "border-2 border-accent" : "border border-line"}`}
+      className={
+        bare
+          ? "pt-3"
+          : `rounded-2xl bg-surface-elevated p-5 sm:p-6 ${tone === "accent" ? "border-2 border-accent" : "border border-line"}`
+      }
     >
-      {(title || action) && (
+      {(title || action || (bare && description)) && (
         <div className="flex items-start justify-between gap-4">
           {step !== undefined && (
             <span
@@ -51,7 +58,7 @@ export default function SettingsCard({
         </div>
       )}
       {Children.toArray(children).length > 0 && (
-        <div className={title || action ? "mt-4" : ""}>{children}</div>
+        <div className={title || action || (bare && description) ? "mt-4" : ""}>{children}</div>
       )}
     </section>
   );

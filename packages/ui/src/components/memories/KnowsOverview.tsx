@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import Icon from "@/components/Icon";
 import AboutYouCard from "@/components/settings/AboutYouCard";
+import FoldCard from "@/components/ui/FoldCard";
 import {
   forgetReflectionLesson,
   forgetWorkedOut,
@@ -21,7 +22,9 @@ import {
   type WorkedOutFigure,
 } from "@/lib/api";
 import type { HistoryNote } from "@/lib/history";
+import { countLabel, foldsAboutYou } from "@/lib/folds";
 import { lessonUseLine, totalUses, weekUseLine } from "@/lib/lessonUse";
+import { useFolds } from "@/lib/useFolds";
 import { skillBadge, skillUseLine } from "@/lib/skillLines";
 import type { PulseData } from "./PulseHeader";
 import FirstLookMemory from "./FirstLookMemory";
@@ -34,6 +37,13 @@ import { Skeleton, formatDate } from "./shared";
 // each line came from); What I learned (the lessons, and where each was
 // used). The merge is on this screen only: each kind keeps its own store,
 // its own route and its own full screen (`?tab=`), where it is edited.
+// Each list folds to one line (FoldCard), closed until opened, so the page
+// reads as a short list of what it knows; which are open is remembered in
+// this browser.
+
+/** The folds on this screen, in page order, for "Open all". */
+export const KNOWS_FOLDS = ["about-you", "company", "learned", "skills"] as const;
+const FOLDS_KEY = "oe.memory.knows.open";
 
 const PREVIEW_NOTES = 3;
 const PREVIEW_COMPANY = 6;
@@ -77,25 +87,9 @@ function factDetail(f: StandingFact): string {
   return `${kind} · ${shortDate(f.created_at)}${by}`;
 }
 
-function Card({ id, title, description, flag, children }: {
-  id?: string;
-  title: string;
-  description: string;
-  flag?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <section id={id} className="rounded-2xl border border-line bg-surface-elevated p-5 sm:p-6 min-w-0 scroll-mt-20">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-base sm:text-lg font-semibold text-fg">{title}</h2>
-          <p className="mt-1 text-sm text-fg-muted leading-relaxed">{description}</p>
-        </div>
-        {flag}
-      </div>
-      <div className="mt-3">{children}</div>
-    </section>
-  );
+/** The line under a section's description, as on the full screen. */
+function Description({ children }: { children: ReactNode }) {
+  return <p className="mt-3 text-sm text-fg-muted leading-relaxed">{children}</p>;
 }
 
 function Loading() {
@@ -179,6 +173,9 @@ export default function KnowsOverview({ pulse, lastVisit }: { pulse: PulseData; 
   const [filter, setFilter] = useState<Source | "all">("all");
   const [allCompany, setAllCompany] = useState(false);
   const [allLessons, setAllLessons] = useState(false);
+  const folds = useFolds(FOLDS_KEY);
+  // Whether About you is folded: not when what you said couldn't be read.
+  const [aboutYouFolded, setAboutYouFolded] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
@@ -300,6 +297,12 @@ export default function KnowsOverview({ pulse, lastVisit }: { pulse: PulseData; 
   const used = totalUses(reflection?.used_this_week);
   const usedWhere = weekUseLine(reflection?.used_this_week);
 
+  // The folds on the page now: a list that isn't offered to this person
+  // (null) has none, so "Close all" only counts what can be seen.
+  const shownFolds = KNOWS_FOLDS.filter((id) =>
+    id === "about-you" ? aboutYouFolded : id === "learned" ? lessons !== null : id === "skills" ? skills !== null : true,
+  );
+
   const chip = (id: Source | "all", label: string, n: number) => (
     <button
       key={id}
@@ -332,35 +335,62 @@ export default function KnowsOverview({ pulse, lastVisit }: { pulse: PulseData; 
             {used > 0 && ` and used what I know ${used} ${used === 1 ? "time" : "times"}: ${usedWhere}.`}
             {used === 0 && "."}
           </p>
-          <a href="#what-i-learned" className="shrink-0 text-sm font-semibold text-accent hover:underline">
+          <a
+            href="#what-i-learned"
+            onClick={() => folds.reveal("learned")}
+            className="shrink-0 text-sm font-semibold text-accent hover:underline"
+          >
             See what
           </a>
         </div>
       )}
       <NewSinceCard since={lastVisit} />
 
-      <AboutYouBlock />
+      <div className="flex justify-end -mb-2">
+        <button
+          type="button"
+          onClick={() => folds.setAll(KNOWS_FOLDS, !folds.anyOpen(shownFolds))}
+          className="min-h-touch rounded-lg px-2 -mr-2 text-sm font-semibold text-accent hover:bg-surface-overlay transition-colors"
+        >
+          {folds.anyOpen(shownFolds) ? "Close all" : "Open all"}
+        </button>
+      </div>
+
+      <AboutYouBlock
+        fold={{
+          open: folds.isOpen("about-you"),
+          onToggle: () => folds.toggle("about-you"),
+          onFolded: setAboutYouFolded,
+        }}
+      />
       <FirstLookMemory />
 
-      <Card
+      <FoldCard
+        icon="building"
         title="About the company"
-        description="Everything it knows about the business, in one list. Each line says where it came from. Used in every answer."
-        flag={
-          facts && facts.toApprove > 0 ? (
-            <Link
-              href="/memories?tab=corrections"
-              className="shrink-0 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-500"
-            >
-              {facts.toApprove} to approve
-            </Link>
-          ) : undefined
+        summary={
+          company === null
+            ? undefined
+            : company.length === 0
+              ? "Nothing yet"
+              : `Newest: ${company[0].title}`
         }
+        count={company ? countLabel(company.length, "thing", "things") : undefined}
+        flag={facts && facts.toApprove > 0 ? { text: `${facts.toApprove} to approve`, tone: "amber" } : undefined}
+        open={folds.isOpen("company")}
+        onToggle={() => folds.toggle("company")}
       >
+        <Description>
+          Everything it knows about the business, in one list. Each line says where it came from. Used in every answer.
+        </Description>
+        {facts && facts.toApprove > 0 && (
+          <MoreLink href="/memories?tab=corrections">Approve {facts.toApprove}</MoreLink>
+        )}
         {company === null ? (
           <Loading />
         ) : (
           <>
-            <div className="flex flex-wrap gap-2">
+            <div className="mt-3 flex flex-wrap gap-2">
               {chip("all", "All", company.length)}
               {chip("told", "You told me", counts.told)}
               {figures !== null && chip("worked", "I worked it out", counts.worked)}
@@ -394,20 +424,29 @@ export default function KnowsOverview({ pulse, lastVisit }: { pulse: PulseData; 
             )}
           </>
         )}
-      </Card>
+      </FoldCard>
 
       {lessons !== null && (
-        <Card
+        <FoldCard
           id="what-i-learned"
+          icon="sparkles"
+          tone="emerald"
           title="What I learned"
-          description="Lessons from our chats and your corrections. Each one is used everywhere: chat, 1:1s and email."
+          summary={
+            lessons === undefined ? undefined : lessons.length === 0 ? "Nothing yet" : `Newest: ${lessons[0].text}`
+          }
+          count={lessons ? countLabel(lessons.length, "lesson", "lessons") : undefined}
+          flag={learned > 0 ? { text: `${learned} this week`, tone: "emerald" } : undefined}
+          open={folds.isOpen("learned")}
+          onToggle={() => folds.toggle("learned")}
         >
+          <Description>Lessons from our chats and your corrections. Each one is used everywhere: chat, 1:1s and email.</Description>
           {lessons === undefined ? (
             <Loading />
           ) : lessons.length === 0 ? (
-            <p className="text-[15px] text-fg-muted">Nothing yet. What I learn from our chats shows up here.</p>
+            <p className="mt-3 text-[15px] text-fg-muted">Nothing yet. What I learn from our chats shows up here.</p>
           ) : (
-            <ul>
+            <ul className="mt-1">
               {(allLessons ? lessons : lessons.slice(0, PREVIEW_LESSONS)).map((l) => (
                 <li key={l.id} className="flex items-start gap-3 py-3 border-t border-line first:border-t-0 min-w-0">
                   <div className="min-w-0 flex-1">
@@ -436,21 +475,35 @@ export default function KnowsOverview({ pulse, lastVisit }: { pulse: PulseData; 
             )}
             <MoreLink href="/memories?tab=reflection">How it&apos;s going</MoreLink>
           </div>
-        </Card>
+        </FoldCard>
       )}
 
       {skills !== null && (
-        <Card
+        <FoldCard
           id="how-i-do-things"
+          icon="book"
+          tone="violet"
           title="How I do things"
-          description="When I finish a job that takes a few steps, I keep how I did it, so the next time goes quicker. You can change any of it."
+          summary={
+            skills === undefined
+              ? undefined
+              : skills.length === 0
+                ? "Nothing yet"
+                : `${skills[0].name} · ${skillUseLine(skills[0])}`
+          }
+          count={skills ? countLabel(skills.length, "way", "ways") : undefined}
+          open={folds.isOpen("skills")}
+          onToggle={() => folds.toggle("skills")}
         >
+          <Description>
+            When I finish a job that takes a few steps, I keep how I did it, so the next time goes quicker. You can change any of it.
+          </Description>
           {skills === undefined ? (
             <Loading />
           ) : skills.length === 0 ? (
-            <p className="text-[15px] text-fg-muted">Nothing yet. How I do your jobs shows up here.</p>
+            <p className="mt-3 text-[15px] text-fg-muted">Nothing yet. How I do your jobs shows up here.</p>
           ) : (
-            <ul>
+            <ul className="mt-1">
               {skills.slice(0, PREVIEW_SKILLS).map((s) => {
                 const badge = skillBadge(s);
                 return (
@@ -468,7 +521,7 @@ export default function KnowsOverview({ pulse, lastVisit }: { pulse: PulseData; 
           {skills !== undefined && skills.length > 0 && (
             <MoreLink href="/memories?tab=skills">{skills.length > PREVIEW_SKILLS ? `All ${skills.length}` : "Open"}</MoreLink>
           )}
-        </Card>
+        </FoldCard>
       )}
 
       {olderAdvice > 0 && (
@@ -483,7 +536,12 @@ export default function KnowsOverview({ pulse, lastVisit }: { pulse: PulseData; 
 /** About you: what it learned from talking with you, with what you said
  *  under it in the same card. The caller's own, so anyone on the team may
  *  be shown this block. */
-export function AboutYouBlock() {
+export function AboutYouBlock({
+  fold,
+}: {
+  /** onFolded hears whether it ended up folded, so "Close all" counts it only then. */
+  fold?: { open: boolean; onToggle: () => void; onFolded?: (folded: boolean) => void };
+} = {}) {
   const [notes, setNotes] = useState<HistoryNote[] | null | undefined>(undefined);
   useEffect(() => {
     let cancelled = false;
@@ -498,9 +556,18 @@ export function AboutYouBlock() {
       cancelled = true;
     };
   }, []);
-  return (
+  // Without what you said (it couldn't be read) the card may have nothing to
+  // show at all, so it isn't folded behind a line that would open empty, and
+  // keeps its own title and frame.
+  const folded = foldsAboutYou(fold !== undefined, notes);
+  const onFolded = fold?.onFolded;
+  useEffect(() => {
+    onFolded?.(folded);
+  }, [onFolded, folded]);
+  const card = (
     <AboutYouCard
       title="About you"
+      bare={folded}
       description="Learned from talking with you. Remove any line that's wrong. Only you see this."
       footer={
         notes ? (
@@ -525,5 +592,21 @@ export function AboutYouBlock() {
         ) : undefined
       }
     />
+  );
+  if (!fold || !folded) return card;
+  return (
+    <FoldCard
+      icon="user"
+      tone="violet"
+      title="About you"
+      summary="Learned from talking with you. Only you see this."
+      count={notes ? countLabel(notes.length, "thing you said", "things you said") : undefined}
+      open={fold.open}
+      onToggle={fold.onToggle}
+    >
+      {/* The card mounts once what you said is known, so it never moves out
+          of the fold (and reloads) if that read then fails. */}
+      {notes === undefined ? <Loading /> : card}
+    </FoldCard>
   );
 }
