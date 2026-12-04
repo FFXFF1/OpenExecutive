@@ -2944,7 +2944,7 @@ async def _regen_briefing_narrative(
     """Regenerate and cache the viewer's briefing narrative off the hot path.
 
     Runs as a FastAPI background task after the response is sent, and from
-    the scheduler's tick (`refresh_principal_narrative`). Rebuilds the
+    the scheduler's tick (`refresh_principal_reads`). Rebuilds the
     snapshot — with the principal's private rows only for their own scope —
     derives the viewer's scope / scoped slice / perspective, synthesizes via
     the shared synthesizer, and caches under the viewer's scope. Guarded so a
@@ -3126,40 +3126,27 @@ def _written_earlier_today(cached: Any) -> bool:
     return written is not None and narrative_cache.local_today(written) == narrative_cache.local_today()
 
 
-async def refresh_principal_narrative() -> bool:
-    """Bring the principal's header up to date without anyone opening the page.
+async def refresh_principal_reads() -> None:
+    """Keep what Home reads fresh without anyone opening the page.
 
-    Called from the scheduler's tick: refreshes the calendar read the header
-    quotes and the principal's unanswered sent mail (``briefing.waiting_on``), and settles the chat drafts it counts, then regenerates the principal's narrative only when its key
-    moved (new mail, something stuck, a proposal, the hour). True when a
-    regeneration ran. Never raises.
+    Called from the scheduler's tick (and, throttled, when the principal opens
+    Home): refreshes the calendar read (``live_signals.refresh_calendar``),
+    the principal's unanswered sent mail (``briefing.waiting_on``) and
+    settles their chat drafts, which Home's waiting rows read. No model call.
+    Never raises.
     """
-    from openexecutive.briefing import narrative_cache, waiting_on
+    from openexecutive.briefing import waiting_on
     from openexecutive.briefing.live_signals import refresh_calendar, settle_principal_drafts
-    from openexecutive.memory.workspace_settings import get_workspace
     from openexecutive.people.store import find_principal_person
 
     try:
         principal = find_principal_person()
         if principal is None or principal.id is None:
-            return False
+            return
         # Independent reads, so a slow mailbox delays none of the others.
         await asyncio.gather(refresh_calendar(), waiting_on.refresh(), settle_principal_drafts())
-        mode = get_workspace().mode
-        snapshot = _build_today(include_private=True)
-        scope, today_data, desc, viewer = _narrative_inputs(snapshot, principal.id)
-        if scope != narrative_cache.DEFAULT_SCOPE:
-            return False
-        context, _activity = _narrative_context(today_data, viewer, desc, mode, scope)
-        nhash = narrative_cache.build_narrative_input_hash(context, scope=scope, mode=mode)
-        cached = narrative_cache.get(scope)
-        if (cached is not None and cached.input_hash == nhash) or _in_failure_backoff(scope):
-            return False
-        await _regen_briefing_narrative(principal.id, scope)
-        return True
     except Exception:
-        logger.exception("today: principal narrative refresh failed")
-        return False
+        logger.exception("today: principal reads refresh failed")
 
 
 # How often the principal opening the page settles their chat drafts (and
@@ -3172,14 +3159,14 @@ _view_settled_at: datetime | None = None
 
 
 def _maybe_settle_on_view(background_tasks: BackgroundTasks, now: datetime | None = None) -> bool:
-    """Queue ``refresh_principal_narrative`` after the response, at most once
+    """Queue ``refresh_principal_reads`` after the response, at most once
     per ``_VIEW_SETTLE_EVERY``. True when queued."""
     global _view_settled_at
     now = now or datetime.now(UTC)
     if _view_settled_at is not None and now - _view_settled_at < _VIEW_SETTLE_EVERY:
         return False
     _view_settled_at = now
-    background_tasks.add_task(refresh_principal_narrative)
+    background_tasks.add_task(refresh_principal_reads)
     return True
 
 
@@ -3211,11 +3198,6 @@ async def get_today(request: Request, background_tasks: BackgroundTasks) -> Toda
     response.first_look = await asyncio.to_thread(_first_look_card, caller)
     if stale:
         background_tasks.add_task(_regen_stale_insights, stale)
-    _attach_narrative(
-        response,
-        caller_person_id=response.caller_person_id,
-        background_tasks=background_tasks,
-    )
     if principal:
         _maybe_settle_on_view(background_tasks)
         response.held_back = _held_back(datetime.now(UTC))
@@ -4082,9 +4064,9 @@ async def dismiss_today_point(
 ) -> dict[str, bool]:
     """The reader dismissed a point of their Right now: ``GET /today`` leaves
     it out for the rest of the local day (by its subject, or a reworded point
-    about the same email or card), and the principal's next header is told
-    not to raise it again, so the header is rewritten after the response.
-    Stored per narrative scope, like ``/today/seen``; an unrostered caller's
+    about the same email or card). The header is no longer built, so no
+    rewrite is queued; this endpoint goes with the rest of the Right now code
+    in a follow-up. Stored per narrative scope, like ``/today/seen``; an unrostered caller's
     shared scope keeps none."""
     from openexecutive.api.routes.chat import _resolve_caller_person_id
     from openexecutive.briefing import narrative_cache, right_now
@@ -4106,8 +4088,6 @@ async def dismiss_today_point(
     )
     if point is None or right_now.dismiss(scope, point) is None:
         return {"dismissed": False}
-    if principal:
-        background_tasks.add_task(refresh_principal_narrative)
     return {"dismissed": True}
 
 
@@ -4573,11 +4553,6 @@ def get_morning_brief(request: Request, response: Response) -> TodayResponse:
         include_private=_is_principal(caller), viewer=viewer_for_person(caller)
     )
     payload.caller_person_id = caller
-    # Serve the viewer's cached narrative (cache-only — this deprecated alias
-    # has no BackgroundTasks to schedule a regen).
-    _attach_narrative(
-        payload, caller_person_id=payload.caller_person_id, background_tasks=None
-    )
     # As GET /today: a card that names the reader says "you", last.
     from openexecutive.briefing.card_view import for_reader
     from openexecutive.people.you import names_for

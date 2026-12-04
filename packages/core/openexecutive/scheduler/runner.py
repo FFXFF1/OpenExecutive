@@ -104,16 +104,17 @@ _ALERT_SWEEP_INTERVAL = timedelta(minutes=15)
 _last_alert_sweep_at: datetime | None = None
 
 
-# The /today header's precompute (api.routes.today.refresh_principal_
-# narrative). Throttled inside the tick loop like the sweep; the regeneration
-# itself runs as its own task so a slow model call never holds the tick.
+# The principal's background reads (api.routes.today.refresh_principal_reads:
+# calendar, waiting-on and chat drafts, for Home's Right now rows). Throttled
+# inside the tick loop like the sweep; it only reads, and runs as its own task
+# so a slow mailbox or calendar read never holds the tick.
 _last_narrative_refresh_at: datetime | None = None
-_narrative_task: asyncio.Task[bool] | None = None
+_narrative_task: asyncio.Task[None] | None = None
 
 
 def _maybe_refresh_narrative(now: datetime) -> bool:
-    """Start a principal-header refresh when the interval has elapsed and it
-    is daytime locally. True when one was started. Never raises."""
+    """Start the principal's background reads when the interval has elapsed
+    and it is daytime locally. True when one was started. Never raises."""
     global _last_narrative_refresh_at, _narrative_task
     try:
         from openexecutive.config import get_settings
@@ -138,10 +139,10 @@ def _maybe_refresh_narrative(now: datetime) -> bool:
         ):
             return False
         _last_narrative_refresh_at = now
-        from openexecutive.api.routes.today import refresh_principal_narrative
+        from openexecutive.api.routes.today import refresh_principal_reads
 
         with unscoped_audit_rows():
-            _narrative_task = asyncio.create_task(refresh_principal_narrative())
+            _narrative_task = asyncio.create_task(refresh_principal_reads())
         return True
     except Exception:
         logger.exception("scheduler: narrative refresh failed to start")
