@@ -8,7 +8,10 @@
 // until they press Done or Stop.
 
 (function () {
-  if (window.top !== window) return;
+  // In a frame inside a page (a sign-in box another site embeds), only the
+  // steps run, each asked of that frame alone (`frame: true`); the relay,
+  // texts and the hand-over bar belong to the page itself.
+  const TOP = window.top === window;
   // A copy from before an update is cut off from the extension and does
   // nothing any more: the new one (injected on update) takes over.
   if (globalThis.__oeLoaded && globalThis.__oeAlive?.()) return;
@@ -84,13 +87,15 @@
     }
   }
 
-  chrome.storage.onChanged.addListener((changes) => {
-    if (changes.origins) {
-      void relay();
-      void textsLoop();
-    }
-  });
-  void relay();
+  if (TOP) {
+    chrome.storage.onChanged.addListener((changes) => {
+      if (changes.origins) {
+        void relay();
+        void textsLoop();
+      }
+    });
+    void relay();
+  }
 
   // ---- Texts (connected Open Executive sites only) ----
   //
@@ -156,7 +161,7 @@
       texting = false;
     }
   }
-  void textsLoop();
+  if (TOP) void textsLoop();
 
   // Whether Texts is on for the person signed in on this site. The
   // background keeps one answer per site: on while any site says on.
@@ -211,6 +216,9 @@
   // ---- Doing steps on this page ----
 
   let refs = new Map();
+  // A frame numbers its elements after the page's own and earlier frames'
+  // (`base`), so one number names one element across the whole page.
+  let refBase = 0;
 
   function visible(el) {
     const r = el.getBoundingClientRect();
@@ -307,14 +315,15 @@
   ].join(",");
   const MAX_ELEMENTS = 300;
 
-  function look() {
+  function look(base = 0) {
     refs = new Map();
+    refBase = TOP ? 0 : Math.max(0, Number(base) || 0);
     const lines = [];
-    let n = 0;
+    let n = refBase;
     let more = false;
     for (const el of document.querySelectorAll(INTERACTIVE)) {
       if (!visible(el)) continue;
-      if (n >= MAX_ELEMENTS) {
+      if (n - refBase >= MAX_ELEMENTS) {
         more = true;
         break;
       }
@@ -329,6 +338,11 @@
       text: OE.squeeze(document.body ? document.body.innerText : "", 12000),
       elements: lines.join("\n") + (more ? `\n(more below: scroll down and look again)` : ""),
       scrolled: Math.round((window.scrollY / Math.max(1, document.documentElement.scrollHeight - innerHeight)) * 100),
+      // The last number given, for the next frame to number after.
+      last: n,
+      // Embedded parts big enough to hold something (a sign-in box), for the
+      // background to read too.
+      frames: TOP ? framesShown() : 0,
       // The visible area, so the background can map its screenshot to the page.
       view: viewNow(),
     };
@@ -344,11 +358,23 @@
   // next free one. `focused` is the number of the listed field the keyboard
   // types into now, null when it is elsewhere (another field, the address
   // bar), so a server types only once the cursor is really there.
+  // How many embedded frames the page shows big enough to hold a box,
+  // payment providers' left out (never read or typed in).
+  function framesShown() {
+    let n = 0;
+    for (const el of OE.deepFind(document.documentElement, (x) => x.tagName === "IFRAME" || x.tagName === "FRAME", 50)) {
+      if (OE.paymentFrame(el.src, el.title || el.name) || !visible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width >= 80 && r.height >= 40) n += 1;
+    }
+    return n;
+  }
+
   const TEXTLIKE = new Set(["", "text", "email", "tel", "password", "number"]);
   const MAX_FIELDS = 6;
 
   function refOf(el) {
-    let last = 0;
+    let last = refBase;
     for (const [n, known] of refs) {
       if (known === el) return n;
       if (n > last) last = n;
@@ -433,7 +459,9 @@
   // sends this, never the Executive's steps; what is typed isn't answered back.
   function fillSignIn(args) {
     // Checked again here: the tab may have moved to another site since.
-    if (!OE.sameSite(location.href, args.site)) {
+    // A frame checks its own site (the one it had when its boxes were read);
+    // the background has checked the page's.
+    if (!OE.sameSite(location.href, TOP ? args.site : args.frame_site)) {
       return { now: { ok: false, error: "The page moved to another site. Look at it again." } };
     }
     const given = Array.isArray(args.fields) ? args.fields : [];
@@ -542,8 +570,19 @@
   // gone before an answer could be sent.
   function act(msg) {
     const { action, args = {} } = msg;
-    if (action === "look") return { now: look() };
-    if (action === "fields") return { now: { ok: true, url: location.href, ...signInFields() } };
+    if (action === "look") return { now: look(args.base) };
+    if (action === "fields") {
+      // A frame numbers in the block the background gave it.
+      const base = Math.max(0, Number(args.base) || 0);
+      if (!TOP && refBase !== base) {
+        refs = new Map();
+        refBase = base;
+      }
+      const found = signInFields();
+      let last = refBase;
+      for (const n of refs.keys()) last = Math.max(last, n);
+      return { now: { ok: true, url: location.href, ...found, last } };
+    }
     if (action === "fill") return fillSignIn(args);
     if (action === "scroll") {
       if (args.ref != null) {
@@ -557,6 +596,11 @@
     }
     if (action === "key") {
       const el = OE.deepActive(document) || document.body;
+      // The cursor is in an embedded frame: the background sends the key there
+      // (from a frame, the page itself asks which frame has it).
+      if (el.tagName === "IFRAME" || el.tagName === "FRAME") {
+        return { now: TOP ? { ok: false, in_frame: true, frame_src: String(el.src || "") } : { ok: false, error: "Click the box first, then press the key." } };
+      }
       if (args.key === "Enter") return { now: { ok: true, done: true }, after: () => pressEnter(el) };
       if (args.key === "Backspace" && (el.tagName === "INPUT" || el.tagName === "TEXTAREA")) {
         if (OE.sensitiveField(attrs(el))) return { now: { ok: false, error: "That's a sensitive field. Ask them to do it." } };
@@ -581,7 +625,7 @@
         return { now: { ok: false, error: "Nothing to click there. Look again." } };
       }
       if (at.tagName === "IFRAME" || at.tagName === "FRAME") {
-        return { now: { ok: false, error: "That's inside a frame on the page, which can't be clicked from here. Ask them to." } };
+        return { now: { ok: false, error: "That's inside an embedded part of the page: look again and use its numbered element there." } };
       }
       return {
         now: { ok: true, done: true, clicked: OE.squeeze(labelOf(at), 80) },
@@ -713,6 +757,20 @@
     return out.slice(0, 200);
   }
 
+  /** The page's frames on screen, in CSS pixels, with the address each was
+   * given: the background blacks out one whose page shows a password, card
+   * or code box. */
+  function frameBoxes() {
+    const out = [];
+    for (const el of OE.deepFind(document.documentElement, (x) => x.tagName === "IFRAME" || x.tagName === "FRAME", Infinity)) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1 || r.bottom < 0 || r.right < 0) continue;
+      if (r.top > innerHeight || r.left > innerWidth) continue;
+      out.push({ x: r.left - 2, y: r.top - 2, w: r.width + 4, h: r.height + 4, src: String(el.src || "") });
+    }
+    return out.slice(0, 200);
+  }
+
   // ---- Waiting on you: a step handed over to the person ----
 
   /** Whether a sign-in form is on the page now (a password, a code, an
@@ -817,6 +875,19 @@
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    // A frame answers only what is asked of it alone, and only steps: a
+    // message to the whole tab is the page's to answer.
+    if (TOP ? msg && msg.frame === true : !msg || msg.frame !== true || !["act", "name", "signin", "focus"].includes(msg.type)) {
+      return false;
+    }
+    if (msg.type === "focus") {
+      // Only the background asks: whether the cursor is in this frame.
+      if (_sender.id !== chrome.runtime.id || _sender.tab) return false;
+      const at = OE.deepActive(document);
+      const onFrame = Boolean(at && (at.tagName === "IFRAME" || at.tagName === "FRAME"));
+      reply({ focused: document.hasFocus(), on_frame: onFrame, frame_src: onFrame ? String(at.src || "") : "" });
+      return false;
+    }
     if (msg && msg.type === "texts_post") {
       if (_sender.id !== chrome.runtime.id || _sender.tab) return false;
       postTexts(msg.body || {}).then(reply, () => reply({ ok: false }));
@@ -871,7 +942,7 @@
       const answer = () => {
         if (answered) return;
         answered = true;
-        reply({ ok: true, view: viewNow(), masks: msg.masks ? masks() : [] });
+        reply({ ok: true, view: viewNow(), masks: msg.masks ? masks() : [], frames: msg.masks ? frameBoxes() : [] });
       };
       requestAnimationFrame(() => setTimeout(answer, 30));
       setTimeout(answer, 300);
@@ -888,6 +959,11 @@
       // Only the background asks: what a held step would act on, by name.
       if (_sender.id !== chrome.runtime.id || _sender.tab) return false;
       const target = targetOf(msg.action, msg.args || {});
+      // The cursor is in an embedded frame: the background names it there.
+      if (TOP && msg.action === "key" && target && (target.tagName === "IFRAME" || target.tagName === "FRAME")) {
+        reply({ element: null, in_frame: true, frame_src: String(target.src || "") });
+        return false;
+      }
       reply({ element: target && target !== document.body ? nameOf(target) : null });
       return false;
     }
@@ -909,6 +985,10 @@
         const expected = (msg.args || {}).element;
         if (typeof expected === "string" && expected) {
           const target = targetOf(msg.action, msg.args || {});
+          // A key for a box in a frame: that frame checks it.
+          if (TOP && msg.action === "key" && target && (target.tagName === "IFRAME" || target.tagName === "FRAME")) {
+            return { now: { ok: false, in_frame: true, frame_src: String(target.src || "") } };
+          }
           if (!target || nameOf(target) !== expected) {
             return { now: { ok: false, error: "The page changed since this was approved. Look again." } };
           }

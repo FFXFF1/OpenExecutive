@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Open Executive",
   "short_name": "Open Executive",
-  "version": "0.4.18",
+  "version": "0.4.19",
   "description": "Lets your Open Executive get things done on websites for you, and read and send your texts in Google Messages when you turn that on.",
   "minimum_chrome_version": "116",
   "icons": {
@@ -44,7 +44,7 @@
         "shared.js",
         "content.js"
       ],
-      "run_at": "document_idle"
+      "run_at": "document_end"
     },
     {
       "matches": [

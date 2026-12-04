@@ -39,7 +39,7 @@
   function scaledMasks(masks, scale) {
     const k = Number.isFinite(scale) && scale > 0 ? scale : 1;
     return (Array.isArray(masks) ? masks : [])
-      .slice(0, 200)
+      .slice(0, 400)
       .map((m) => ({ x: Number(m && m.x), y: Number(m && m.y), w: Number(m && m.w), h: Number(m && m.h) }))
       .filter((m) => [m.x, m.y, m.w, m.h].every(Number.isFinite) && m.w > 0 && m.h > 0)
       .map((m) => ({ x: Math.floor(m.x * k), y: Math.floor(m.y * k), w: Math.ceil(m.w * k) + 1, h: Math.ceil(m.h * k) + 1 }));
