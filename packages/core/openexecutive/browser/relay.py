@@ -64,6 +64,8 @@ ACTIONS = frozenset({
     # boxes, and what the person typed in that form. Only the person's own
     # form (``api/routes/browser.py``) sends these, never a browser tool.
     "signin_fields", "signin_fill",
+    # A workflow run ended: the tabs it opened close (``tools.run_ended``).
+    "close_run",
 })
 
 

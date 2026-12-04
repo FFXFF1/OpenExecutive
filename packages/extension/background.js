@@ -54,6 +54,142 @@ async function openedTabIds() {
   return new Set(Array.isArray(openedTabs) ? openedTabs : []);
 }
 
+// ---- Tidying up the tabs it opened ----
+//
+// Each tab a step opens (a new tab or window, never one of the person's own
+// it went to) is kept under the workflow run (`run`) or the chat (`chat`)
+// that opened it. A workflow run's tabs close when the server says the run
+// ended (`close_run`); a chat's, once it has asked for nothing for a while.
+// Chrome drops a tab group by itself once its last tab closes. A tab that
+// waits on a card (its step held for an OK) is kept longer, so the OK still
+// finds its page.
+
+const TIDY_KEYS_MAX = 50;
+const CHAT_IDLE_MS = 60 * 60 * 1000;
+// As long as a sign-off waits by default (``wait_for_human``, 48 hours).
+const WAITING_IDLE_MS = 48 * 60 * 60 * 1000;
+
+// The key a step's tabs are kept under, or "" for none.
+function tidyKey(args) {
+  if (typeof args.run === "string" && args.run) return `run:${args.run.slice(0, 100)}`;
+  if (typeof args.chat === "string" && args.chat) return `chat:${args.chat.slice(0, 100)}`;
+  return "";
+}
+
+async function tidyAll() {
+  const { tidyTabs } = await chrome.storage.session.get("tidyTabs");
+  return tidyTabs && typeof tidyTabs === "object" ? tidyTabs : {};
+}
+
+async function saveTidy(all) {
+  const kept = Object.fromEntries(Object.entries(all).slice(-TIDY_KEYS_MAX));
+  await chrome.storage.session.set({ tidyTabs: kept });
+}
+
+// One change to the kept tabs at a time (steps, the alarm and a close can
+// overlap), so none undoes another's.
+let tidyQueue = Promise.resolve();
+function tidyLocked(fn) {
+  const run = tidyQueue.then(fn, fn);
+  tidyQueue = run.catch(() => undefined);
+  return run;
+}
+
+function addStep(all, key, tabId, waits) {
+  const entry = all[key] || { tabs: [], last: 0, waits: false };
+  delete all[key];
+  entry.last = Date.now();
+  if (waits) entry.waits = true;
+  if (typeof tabId === "number" && !entry.tabs.includes(tabId)) entry.tabs = [...entry.tabs, tabId].slice(-OPENED_MAX);
+  all[key] = entry;
+}
+
+// A step came for `key`: it is still in use (and, with `tabId`, opened that tab).
+async function noteStep(key, tabId = null, waits = false) {
+  if (!key) return;
+  await tidyLocked(async () => {
+    const all = await tidyAll();
+    addStep(all, key, tabId, waits);
+    await saveTidy(all);
+  });
+}
+
+// A step went to a page in a tab it opened for another run or chat (the
+// window it works in is shared): kept under this one too, so it stays open
+// until both are done. Never one of the person's own tabs.
+async function shareTab(key, tabId) {
+  if (!key || typeof tabId !== "number") return;
+  await tidyLocked(async () => {
+    const all = await tidyAll();
+    if (!Object.values(all).some((e) => (e.tabs || []).includes(tabId))) return;
+    addStep(all, key, tabId, false);
+    await saveTidy(all);
+  });
+}
+
+// Close the tabs kept under `key`, and forget it. Never a tab the person is
+// looking at (active in the window they are in), one handed over to them,
+// the pinned Open Executive tab, Google Messages or an Open Executive page.
+async function closeTabsOf(key) {
+  const { entry, all } = await tidyLocked(async () => {
+    const now = await tidyAll();
+    const was = now[key];
+    if (was) {
+      delete now[key];
+      await saveTidy(now);
+    }
+    return { entry: was, all: now };
+  });
+  if (!entry) return 0;
+  const origins = await connectedOrigins();
+  const handed = await handovers();
+  const ownId = await ownWindowId();
+  // Still kept by another run or chat (a page it went back to): left open.
+  const others = new Set(Object.values(all).flatMap((e) => e.tabs || []));
+  const gone = [];
+  for (const id of entry.tabs || []) {
+    if (others.has(id) || handed[id]) continue;
+    const tab = await chrome.tabs.get(id).catch(() => null);
+    if (!tab || tab.pinned || onMessages(tab.url) || OE.onConnected(tab.url, origins)) continue;
+    // Taken out of its Open Executive group: theirs now.
+    if (chrome.tabGroups && tab.groupId === -1) continue;
+    if (tab.active && tab.windowId !== ownId) {
+      const win = await chrome.windows.get(tab.windowId).catch(() => null);
+      if (win && win.focused && win.state !== "minimized") continue;
+    }
+    gone.push(tab);
+  }
+  if (!gone.length) return 0;
+  // Emptying its own window closes it: that's tidying, not the person closing it.
+  if (ownId !== null && gone.some((t) => t.windowId === ownId)) {
+    const left = (await chrome.tabs.query({ windowId: ownId })).filter((t) => !gone.some((g) => g.id === t.id));
+    if (!left.length) await chrome.storage.session.set({ ownTidied: ownId });
+  }
+  await chrome.tabs.remove(gone.map((t) => t.id)).catch(async () => {
+    for (const t of gone) await chrome.tabs.remove(t.id).catch(() => undefined);
+  });
+  // Still there (a step opened another tab in it meanwhile): a later close is the person's.
+  // (A window that lost its last tab may still answer while Chrome closes it: only one with tabs left counts.)
+  if (ownId !== null && (await chrome.tabs.query({ windowId: ownId }).catch(() => [])).length > 0) {
+    const { ownTidied } = await chrome.storage.session.get("ownTidied");
+    if (ownTidied === ownId) await chrome.storage.session.set({ ownTidied: null });
+  }
+  return gone.length;
+}
+
+// A chat's tabs once it has been quiet an hour; anything kept for a step
+// waiting on a card (or a run the server never said ended) after two days.
+async function tidyIdle(now = Date.now()) {
+  const all = await tidyAll();
+  for (const [key, entry] of Object.entries(all)) {
+    const idle = key.startsWith("chat:") && !entry.waits ? CHAT_IDLE_MS : WAITING_IDLE_MS;
+    if (now - (entry.last || 0) >= idle) await closeTabsOf(key);
+  }
+}
+
+// Run from the one-minute keep-connected alarm (``KEEP_ALARM``): an alarm of
+// its own, created again each time the worker starts, would keep moving out.
+
 // One pick per chat (the last few chats), so one chat's pick or page never
 // ends another's.
 const PICKS_MAX = 20;
@@ -318,7 +454,9 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
 const KEEP_ALARM = "oe-keep-connected";
 chrome.alarms.create(KEEP_ALARM, { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === KEEP_ALARM) void keepConnected().catch(() => undefined);
+  if (alarm.name !== KEEP_ALARM) return;
+  void keepConnected().catch(() => undefined);
+  void tidyIdle().catch(() => undefined);
 });
 chrome.runtime.onStartup.addListener(() => void keepConnected().catch(() => undefined));
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -327,8 +465,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
 // Closed by the person: not opened again until Chrome restarts, or they turn
 // "Stay connected" back on.
 chrome.windows.onRemoved.addListener((id) => {
-  void chrome.storage.session.get("ownWindowId").then(({ ownWindowId: own }) => {
-    if (own === id) void chrome.storage.session.set({ ownWindowId: null, ownClosed: true });
+  void chrome.storage.session.get(["ownWindowId", "ownTidied"]).then(({ ownWindowId: own, ownTidied: tidied }) => {
+    // Closed by tidying up its last tab (``closeTabsOf``): opened again when needed.
+    if (own === id) void chrome.storage.session.set({ ownWindowId: null, ownClosed: tidied !== id, ownTidied: null });
   });
 });
 
@@ -1182,6 +1321,13 @@ async function run(step, relayTab, late = { on: false }) {
   // another window is only for that chat's steps.
   const chat = typeof args.chat === "string" ? args.chat.slice(0, 100) : "";
   const NO_PAGE = "Nothing is open in its own window yet. Open a page first (browser_open_tab).";
+  // A workflow run ended: the tabs it opened close.
+  if (action === "close_run") {
+    if (typeof args.run !== "string" || !args.run) return { ok: false, error: "Say which run." };
+    return { ok: true, done: true, closed: await closeTabsOf(tidyKey({ run: args.run })) };
+  }
+  const key = tidyKey(args);
+  await noteStep(key);
   if (action === "hand_over") return await handOver(args, relayTab, own, side, origins, chat);
   if (action === "hand_over_end") return await endHandover(String(args.id || ""));
   if (action === "signin_fields" || action === "signin_fill") return await handoverForm(action, args, origins, late);
@@ -1261,10 +1407,12 @@ async function run(step, relayTab, late = { on: false }) {
       } else {
         tabId = (await chrome.tabs.create({ url: args.url.trim(), active: true, windowId: id })).id;
       }
+      await noteStep(key, tabId);
       await intoGroup(await chrome.tabs.get(tabId)).catch(() => undefined);
     } else {
       await chrome.tabs.update(current.id, { url: args.url.trim() });
       tabId = current.id;
+      await shareTab(key, tabId);
     }
     await noteOpened(tabId);
     await waitLoaded(tabId);
@@ -1288,15 +1436,18 @@ async function run(step, relayTab, late = { on: false }) {
         if (!there) {
           const win = await makeSideWindow(args.url.trim());
           const id = win.tabs[0].id;
+          await noteStep(key, id);
           await intoGroup(await chrome.tabs.get(id)).catch(() => undefined);
           return id;
         }
         if (action === "open_tab") {
           const made = await chrome.tabs.create({ url: args.url.trim(), active: true, windowId: there.windowId });
+          await noteStep(key, made.id);
           await intoGroup(made).catch(() => undefined);
           return made.id;
         }
         await chrome.tabs.update(there.id, { url: args.url.trim() });
+        await shareTab(key, there.id);
         return there.id;
       });
       await noteOpened(tabId);
@@ -1309,10 +1460,14 @@ async function run(step, relayTab, late = { on: false }) {
     if (!current || (action === "open_tab" && args.new_window === true)) {
       // Asked for, or no window of theirs is open.
       tabId = await newWindowTab(args.url.trim());
+      await noteStep(key, tabId);
+      // In its group like any tab it opens, so tidying can tell it from one they took over.
+      await intoGroup(await chrome.tabs.get(tabId)).catch(() => undefined);
     } else if (action === "open_tab") {
       // A new tab in the window they are in, in its Open Executive group.
       const made = await chrome.tabs.create({ url: args.url.trim(), active: true, windowId: current.windowId });
       tabId = made.id;
+      await noteStep(key, tabId);
       await intoGroup(made).catch(() => undefined);
     } else {
       if (OE.onConnected(current.url, origins)) return { ok: false, error: NOT_HERE };
@@ -1415,7 +1570,12 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         return { ok: false, error: "Not from a connected Open Executive site." };
       }
       try {
-        return await withinStepTime((late) => run(msg.step || {}, sender.tab, late));
+        const out = await withinStepTime((late) => run(msg.step || {}, sender.tab, late));
+        if (out && (out.held === true || out.sending_site === true)) {
+          // Waits on a card: its page stays open for the OK.
+          await noteStep(tidyKey((msg.step && msg.step.args) || {}), null, true).catch(() => undefined);
+        }
+        return out;
       } catch (e) {
         return { ok: false, error: `The browser couldn't do that (${String(e && e.message ? e.message : e).slice(0, 120)}).` };
       }

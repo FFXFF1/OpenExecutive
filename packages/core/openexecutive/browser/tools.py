@@ -41,7 +41,9 @@ steer it (or the click is on an email or chat site), and wait for their OK
 on Careful. A step that waits stops there and the run pauses until they say
 yes, then carries on (``extensions.workflow_hold``). When their browser
 isn't connected, the run pauses until it is (``extensions.workflow_wait``,
-picked up by ``browser_relay``).
+picked up by ``browser_relay``). The tabs a run opens there close when the
+run ends (``run_ended``), unless it is waiting on them; a chat's close in the
+extension once that chat has been quiet a while.
 
 An install can change what it needs without touching this file:
 
@@ -778,6 +780,69 @@ async def _card_when_due(
     await asyncio.to_thread(_make)
 
 
+# Workflow runs that used someone's browser, and whose: run id -> person id.
+_run_browsers: dict[str, int] = {}
+# Runs still in there past this many are dropped, oldest first (a run this
+# process never saw end); the extension tidies their tabs a day later anyway.
+RUNS_MAX = 200
+# A run waiting on someone (a card, a sign-off, their browser) keeps its
+# tabs, so the step it does on their OK still finds its page.
+_KEEP_TABS = frozenset({"awaiting_human", "resolved"})
+_CLOSING: set[asyncio.Task[Any]] = set()
+
+
+def _note_run(person_id: int) -> str:
+    """The workflow run this step is part of (``run_control.current_run``),
+    noted as using ``person_id``'s browser, or ""."""
+    from openexecutive.workflows import run_control
+
+    run = run_control.current_run()[:100]
+    if not run:
+        return ""
+    _run_browsers.pop(run, None)
+    _run_browsers[run] = person_id
+    while len(_run_browsers) > RUNS_MAX:
+        _run_browsers.pop(next(iter(_run_browsers)))
+    return run
+
+
+def run_ended(run_id: str) -> None:
+    """A workflow run stopped being driven (``run_control.watch``): if it used
+    someone's browser and isn't waiting on anyone, the tabs it opened there
+    close. Never waits: the browser hears it in the background."""
+    person_id = _run_browsers.get(run_id)
+    if person_id is None:
+        return
+    from openexecutive.workflows.persistence import get_run
+
+    try:
+        row = get_run(run_id)
+    except Exception:
+        row = None
+    if row and row.get("status") in _KEEP_TABS:
+        return
+    _run_browsers.pop(run_id, None)
+    try:
+        task = asyncio.get_running_loop().create_task(_close_run(person_id, run_id))
+    except RuntimeError:
+        return
+    _CLOSING.add(task)
+    task.add_done_callback(_CLOSING.discard)
+
+
+async def _close_run(person_id: int, run_id: str) -> None:
+    try:
+        await browser_relay.run(person_id, "close_run", {"run": run_id}, timeout=CLOSE_TIMEOUT_S)
+    except browser_relay.NotConnected:
+        # Not there (or busy): the extension tidies them later by itself.
+        return
+    except Exception:
+        logger.debug("closing run %s's tabs failed", run_id, exc_info=True)
+
+
+CLOSE_TIMEOUT_S = 15.0
+
+
 async def _hand_over(person_id: int, given: dict[str, Any], window: str | None) -> str:
     """A chat turn hands the page over (``browser.handover``)
     and waits for Done or Stop."""
@@ -1022,6 +1087,10 @@ def _handler(name: str) -> Any:
             return json.dumps({"error": "A workflow can't open Open Executive's own pages in the browser."})
         args["window"] = OWN_WINDOW
         args.pop("new_window", None)
+        run = _note_run(person_id)
+        if run:
+            # The tabs this run opens close when it ends (``run_ended``).
+            args["run"] = run
         save_as = _save_as(given) if name == "browser_look" else None
         if save_as:
             # Its own window is kept minimized: shown behind theirs just for

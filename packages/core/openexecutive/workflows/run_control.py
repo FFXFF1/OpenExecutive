@@ -28,11 +28,24 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
+import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import TypeVar
 
 T = TypeVar("T")
+
+logger = logging.getLogger(__name__)
+
+# The run whose work is going on in this task (set while ``watch`` asks the
+# run for its next event), so a step can say which run it belongs to.
+_current: contextvars.ContextVar[str] = contextvars.ContextVar("workflow_run_id", default="")
+
+
+def current_run() -> str:
+    """The run whose step is running now, or ""."""
+    return _current.get()
 
 
 class RunStopped(Exception):
@@ -66,6 +79,7 @@ async def watch(
             # The task asking for this event is the one a Stop cancels.
             run.task = asyncio.current_task()
             run.inside = True
+            token = _current.set(run_id)
             try:
                 item = await anext(events)
             except StopAsyncIteration:
@@ -79,6 +93,7 @@ async def watch(
                     raise RunStopped from None
                 raise
             finally:
+                _current.reset(token)
                 run.inside = False
             # Stopped while this event was being made: don't hand it on (a
             # sign-off question would go out for a run that is over).
@@ -90,10 +105,22 @@ async def watch(
     finally:
         if _runs.get(run_id) is run:
             del _runs[run_id]
+        _ended(run_id)
         aclose = getattr(events, "aclose", None)
         if aclose is not None:
             with contextlib.suppress(Exception):
                 await aclose()
+
+
+def _ended(run_id: str) -> None:
+    """The run stopped being driven here: tidy up after it (the browser tabs
+    it opened, ``browser.tools.run_ended``)."""
+    try:
+        from openexecutive.browser import tools as browser_tools
+
+        browser_tools.run_ended(run_id)
+    except Exception:
+        logger.debug("tidying up after run %s failed", run_id, exc_info=True)
 
 
 def stop(run_id: str) -> bool:
