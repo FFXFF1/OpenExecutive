@@ -1,10 +1,3 @@
----
-name: market-sizing
-description: Produce a defensible TAM/SAM/SOM analysis for a market or segment with bottoms-up math
-when_to_use: User asks about market size, TAM, addressable market, opportunity sizing for a new market or vertical
-category: strategy
----
-
 # Market Sizing (TAM / SAM / SOM)
 
 Market sizing is a forcing function for clear thinking about who you'd sell to, at what price, and what the realistic ceiling is. Done badly, it's a number plucked from a Gartner report. Done well, it's a defensible build-up the team can use to decide where to invest.

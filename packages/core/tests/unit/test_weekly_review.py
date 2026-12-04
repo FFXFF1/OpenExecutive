@@ -92,7 +92,7 @@ def test_registered_as_a_background_workflow_with_defaulted_inputs() -> None:
     assert isinstance(wf, WeeklyReviewWorkflow)
     meta = wf.meta()
     assert meta.background is True
-    assert meta.playbooks == ["weekly-review"]
+    assert wf.guides == ("weekly-review",)
     assert [s.id for s in meta.steps] == [
         "goals", "commitments", "projects", "decisions", "revisit", "assemble",
     ]
@@ -100,11 +100,11 @@ def test_registered_as_a_background_workflow_with_defaulted_inputs() -> None:
     assert not meta.input_schema.get("required")
 
 
-def test_prompts_and_playbook_are_role_neutral() -> None:
-    from openexecutive.knowledge import skills_index
+def test_prompts_and_guide_are_role_neutral() -> None:
+    from openexecutive.workflows.guides import load_guide
 
-    playbook = next(skills_index.BUILTIN_SKILLS_PATH.rglob("weekly-review.md")).read_text()
-    for text in (WEEKLY_TOP_THREE_SYSTEM, playbook):
+    guide = load_guide("weekly-review")
+    for text in (WEEKLY_TOP_THREE_SYSTEM, guide):
         assert "founder" not in text.lower()
         assert "lead a function inside a larger organisation" in text
 

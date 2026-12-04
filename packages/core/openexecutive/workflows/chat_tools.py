@@ -65,8 +65,6 @@ WEB_SEARCH = "web_search"
 # Every tool the chat can offer: (label, why). Grouped by label.
 ACCESS: dict[str, tuple[str, str]] = {
     # USE: runs in a step through the chat's own handler.
-    "search_skills": (USE, "find a playbook"),
-    "load_skill": (USE, "read a playbook"),
     "search_knowledge": (USE, "search the company knowledge base"),
     "read_document": (USE, "read an uploaded document"),
     WEB_SEARCH: (USE, "search the web (the model's server tool)"),

@@ -220,7 +220,6 @@ from openexecutive.orchestrator.schedule_tools import (
     withheld_tool_error,
 )
 from openexecutive.orchestrator.session import Session
-from openexecutive.orchestrator.skills_tools import SKILL_TOOL_HANDLERS, SKILL_TOOLS
 from openexecutive.orchestrator.teammate_mail import guard_call_tool
 from openexecutive.orchestrator.text_tools import TEXT_TOOL_HANDLERS, TEXT_TOOLS
 from openexecutive.orchestrator.turn_inbox import (
@@ -718,7 +717,6 @@ def _build_current_speaker_block(person_id: int | None) -> str | None:
 
 
 _ALL_SKILL_TOOLS = [
-    *SKILL_TOOLS,
     CREATE_ALERT_TOOL,
     *DRAFT_ARTIFACT_TOOLS,
     *SCHEDULE_TOOLS,
@@ -755,7 +753,6 @@ def _offered_skill_tools() -> list[dict[str, Any]]:
 
 
 _ALL_SKILL_HANDLERS = {
-    **SKILL_TOOL_HANDLERS,
     "create_alert": handle_create_alert,
     **DRAFT_ARTIFACT_TOOL_HANDLERS,
     **SCHEDULE_TOOL_HANDLERS,
@@ -3948,8 +3945,8 @@ class Executive:
                     logger.info("← skill:%s  result=%s", tu["name"], _log_value(tu["name"], result))
                     results_by_id[tu["id"]] = result
                     # Inline action chip for side-effecting tools. None
-                    # when the tool is read-only (search_skills, load_skill,
-                    # list_people, ask_about_person, lookup_person) or
+                    # when the tool is read-only (open_skill, list_people,
+                    # ask_about_person, lookup_person) or
                     # when the handler reported an error.
                     chip = summarize_action(
                         tool_name=tu["name"],

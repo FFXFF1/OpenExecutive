@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 
-// Playbooks now live on the workflow that follows them ("How it's done").
+// Playbooks were retired; an old link to them opens Workflows.
 export default function SkillsPage() {
   redirect("/jobs");
 }

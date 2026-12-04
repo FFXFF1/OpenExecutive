@@ -92,13 +92,6 @@ class WorkflowMeta(BaseModel):
     # reflection). Still runnable by hand; the catalog files them under
     # "System" instead of mixing them in with the jobs a user starts.
     background: bool = False
-    # Names of the playbooks (skills) this workflow's steps follow — see
-    # workflows/playbooks.py. Drives "Follows playbooks" on the workflow page
-    # and "Used by workflows" on the Playbooks tab.
-    playbooks: list[str] = Field(default_factory=list)
-    # A Quick workflow (workflows/quick.py): one field, one document drafted
-    # by following a playbook that no other workflow follows.
-    quick: bool = False
 
 
 class Workflow(ABC):
@@ -116,9 +109,10 @@ class Workflow(ABC):
     estimated_minutes: int = 3
     # See WorkflowMeta.background.
     background: bool = False
-    # See WorkflowMeta.playbooks. Declare every playbook `run` loads via
-    # workflows.playbooks.load_playbook (a test holds the two in sync).
-    playbooks: tuple[str, ...] = ()
+    # The guides (shipped knowledge docs) `run` loads via
+    # workflows.guides.load_guide. Declare every one (a test holds the two
+    # in sync and checks each is shipped).
+    guides: tuple[str, ...] = ()
     # Workspace modes in which only the principal may start this workflow:
     # it is built from the principal's own data (their decisions,
     # commitments, goals, calendar) or it writes to them. Chat
@@ -182,12 +176,7 @@ class Workflow(ABC):
             input_schema=self.input_model().model_json_schema(),
             steps=self.steps(),
             background=self.background,
-            playbooks=self.followed_playbooks(),
         )
-
-    def followed_playbooks(self) -> list[str]:
-        """Names of the playbooks this workflow's steps follow."""
-        return list(self.playbooks)
 
 
 def principal_only_in(workflow: object, mode: str | None) -> bool:

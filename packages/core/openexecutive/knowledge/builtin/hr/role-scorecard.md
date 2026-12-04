@@ -1,10 +1,3 @@
----
-name: role-scorecard
-description: Define what success looks like in a role before hiring — outcomes, competencies, and 90-day milestones
-when_to_use: User is hiring (especially exec or senior IC), needs a job description, or asks "what should I look for in a [role]"
-category: hr
----
-
 # Role Scorecard
 
 A scorecard defines success in the role BEFORE the job description is written. It is the single most underused hiring document.

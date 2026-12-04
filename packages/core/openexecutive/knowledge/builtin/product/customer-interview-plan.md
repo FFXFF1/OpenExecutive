@@ -1,10 +1,3 @@
----
-name: customer-interview-plan
-description: Design a structured customer research plan — recruiting target, interview script, synthesis approach
-when_to_use: User asks to plan customer interviews, do customer research, run a discovery cycle, or validate a product idea
-category: product
----
-
 # Customer Interview Plan
 
 The single highest-leverage discovery activity is customer interviews. The single most-common reason they're poorly done is that people skip the planning step and dive into asking questions. Plans produce learning; ad-hoc conversations produce confirmation bias.

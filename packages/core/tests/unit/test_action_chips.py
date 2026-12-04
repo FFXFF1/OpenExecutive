@@ -29,8 +29,6 @@ from openexecutive.orchestrator.action_chips import (
         "lookup_person",
         "ask_about_person",
         "list_people",
-        "search_skills",
-        "load_skill",
         "search_tools",
         "web_search",
     ],
@@ -404,9 +402,6 @@ _KNOWN_READ_ONLY_TOOLS: frozenset[str] = frozenset({
     "get_artifact",
     # department_tools
     "list_department_goals",
-    # skills_tools
-    "search_skills",
-    "load_skill",
     # mcp_gateway
     "search_tools",
     # workflow_run_tools — catalog read (run_workflow is in SIDE_EFFECTING_TOOLS)
@@ -447,7 +442,6 @@ def _all_registered_tool_names() -> set[str]:
     from openexecutive.orchestrator.open_loop_tools import OPEN_LOOP_TOOL_HANDLERS
     from openexecutive.orchestrator.people_tools import PEOPLE_TOOL_HANDLERS
     from openexecutive.orchestrator.schedule_tools import SCHEDULE_TOOL_HANDLERS
-    from openexecutive.orchestrator.skills_tools import SKILL_TOOL_HANDLERS
     from openexecutive.orchestrator.text_tools import TEXT_TOOL_HANDLERS
     from openexecutive.orchestrator.workflow_authoring_tools import WORKFLOW_AUTHORING_TOOL_HANDLERS
     from openexecutive.orchestrator.workflow_run_tools import WORKFLOW_RUN_TOOL_HANDLERS
@@ -460,7 +454,6 @@ def _all_registered_tool_names() -> set[str]:
         | set(DEPARTMENT_TOOL_HANDLERS)
         | set(DECISION_TOOL_HANDLERS)
         | set(FACT_TOOL_HANDLERS)
-        | set(SKILL_TOOL_HANDLERS)
         | set(BROADCAST_TOOL_HANDLERS)
         | set(CALENDAR_TOOL_HANDLERS)
         | set(DRAFT_ARTIFACT_TOOL_HANDLERS)

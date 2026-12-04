@@ -1293,76 +1293,6 @@ export async function peekExternalSource(
   return res.json();
 }
 
-export interface SkillMeta {
-  name: string;
-  category: string;
-  description: string;
-  when_to_use: string;
-  source: "builtin" | "company";
-  filename: string;
-  /** A company skill that replaces a built-in of the same name. */
-  customized: boolean;
-  /** A built-in hidden for this company (only listed with includeHidden). */
-  hidden: boolean;
-  /** Workflows whose steps follow this playbook (switched-off custom ones too). */
-  used_by: { name: string; title: string; is_custom: boolean }[];
-}
-
-export interface SkillDetail extends SkillMeta {
-  body: string;
-}
-
-export interface SkillInput {
-  name: string;
-  category: string;
-  description: string;
-  when_to_use: string;
-  body: string;
-}
-
-/** What DELETE did: removed, reverted a customization, or hid a built-in. */
-export type SkillDeleteOutcome = "deleted" | "reverted" | "hidden";
-
-async function skillError(res: Response, fallback: string): Promise<Error> {
-  const err = await res.json().catch(() => ({}));
-  const detail = (err as { detail?: unknown }).detail;
-  return new Error(typeof detail === "string" ? detail : fallback);
-}
-
-export async function listSkills(includeHidden = false): Promise<SkillMeta[]> {
-  const qs = includeHidden ? "?include_hidden=true" : "";
-  const res = await fetch(`${API_BASE}/skills${qs}`);
-  if (!res.ok) throw new Error("Failed to list playbooks");
-  const data = await res.json();
-  return data.skills;
-}
-
-export async function getSkill(name: string): Promise<SkillDetail> {
-  const res = await fetch(`${API_BASE}/skills/${encodeURIComponent(name)}`);
-  if (!res.ok) throw await skillError(res, "Failed to load playbook");
-  return res.json();
-}
-
-/** Full replace. On a built-in this saves a customized copy. */
-export async function updateSkill(input: SkillInput): Promise<SkillDetail> {
-  const res = await fetch(`${API_BASE}/skills/${encodeURIComponent(input.name)}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  if (!res.ok) throw await skillError(res, "Failed to save playbook");
-  return res.json();
-}
-
-export async function deleteSkill(name: string): Promise<SkillDeleteOutcome> {
-  const res = await fetch(`${API_BASE}/skills/${encodeURIComponent(name)}`, {
-    method: "DELETE",
-  });
-  if (!res.ok) throw await skillError(res, "Failed to delete playbook");
-  const data = (await res.json()) as { outcome: SkillDeleteOutcome };
-  return data.outcome;
-}
-
 export interface SessionSummary {
   session_id: string;
   title: string;
@@ -3666,10 +3596,6 @@ export interface WorkflowMeta {
   // Run by the system itself (scheduler, onboarding, reflection); the catalog
   // files these under "System".
   background?: boolean;
-  /** Playbooks (skills) this workflow's steps follow: its "How it's done". */
-  playbooks?: string[];
-  /** One field, one document drafted by following a playbook nothing else follows. */
-  quick?: boolean;
 }
 
 // ---- User-created (dynamic) workflows ----
@@ -3691,7 +3617,8 @@ export type DynamicStep =
       specialist: string;
       goal: string;
       rag_query?: string;
-      /** Name of a playbook (skill) the step follows. */
+      /** Only on a definition saved before playbooks were retired: kept as
+       * saved, and followed when it names a guide in the knowledge library. */
       playbook?: string;
     }
   | {

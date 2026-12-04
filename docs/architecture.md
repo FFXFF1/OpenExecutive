@@ -475,7 +475,6 @@ Output: `company/profile.yaml` (gitignored).
 | `GET/PATCH/POST` | `/items/*` | Knowledge review queue |
 | `GET` | `/audit/logs` | Audit log read |
 | `GET/POST` | `/architecture/sections/*` | Self-documented architecture sections |
-| `GET/POST/PUT` | `/skills/*` | Skill registry |
 | `POST` | `/webhook/telegram` | Telegram webhook receiver |
 | `POST` | `/webhook/google-chat` | Google Chat webhook receiver |
 

@@ -1,10 +1,3 @@
----
-name: quarterly-okr-set
-description: Draft a set of quarterly OKRs at company or team level — objectives plus 3-5 key results each
-when_to_use: User asks to set OKRs for the quarter, draft team OKRs, or "what should our priorities be next quarter"
-category: strategy
----
-
 # Quarterly OKR Set
 
 OKRs operationalize strategy. The exercise of writing them is at least as valuable as the resulting document.

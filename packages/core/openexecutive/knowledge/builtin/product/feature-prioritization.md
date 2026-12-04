@@ -1,10 +1,3 @@
----
-name: feature-prioritization
-description: Apply a structured prioritization (RICE or similar) to a list of candidate features and produce a defensible ranking
-when_to_use: User asks to prioritize a backlog, decide what to build next, or evaluate competing feature requests
-category: product
----
-
 # Feature Prioritization
 
 A prioritization exercise produces a defensible ranking, not a single answer. The output should let the team explain WHY each item is where it is.

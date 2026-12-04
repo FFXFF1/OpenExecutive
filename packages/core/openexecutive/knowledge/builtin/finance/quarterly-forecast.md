@@ -1,10 +1,3 @@
----
-name: quarterly-forecast
-description: Build a 4-quarter cash flow forecast from current burn, pipeline, and headcount plan
-when_to_use: User asks for a cash forecast, runway projection, quarterly financial plan, or "are we going to run out of money"
-category: finance
----
-
 # Quarterly Cash Flow Forecast
 
 ## Inputs to gather first

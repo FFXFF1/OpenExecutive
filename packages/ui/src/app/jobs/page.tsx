@@ -576,12 +576,7 @@ function CatalogCard({ workflow: w, useFor }: { workflow: WorkflowMeta; useFor?:
         {useFor ?? w.description}
       </span>
       <span className="mt-1.5 block text-xs text-fg-subtle">
-        {w.quick ? (
-          <span className="mr-1.5 rounded-full bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-500">
-            Quick
-          </span>
-        ) : null}
-        {w.quick ? "One question, one document" : stepCount(w.steps)} · ~
+        {stepCount(w.steps)} · ~
         {w.estimated_minutes} min
       </span>
     </Link>

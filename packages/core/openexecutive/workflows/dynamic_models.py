@@ -96,13 +96,10 @@ class SpecialistStepSpec(BaseModel):
         default="",
         description="Optional retrieval query; when set, RAG chunks are fetched and passed in.",
     )
-    playbook: str = Field(
-        default="",
-        description=(
-            "Optional name of an existing playbook (skill) the step follows — its "
-            "steps are appended to the goal. Leave empty unless one clearly fits."
-        ),
-    )
+    # Kept so definitions saved before playbooks were retired still load. A
+    # step that names one of the shipped guides (workflows/guides.py) still
+    # follows it; any other name is ignored and the step runs on its goal.
+    playbook: str = ""
 
 
 class ApprovalGateStepSpec(BaseModel):
@@ -158,6 +155,12 @@ class SynthesisStepSpec(BaseModel):
     specialist: str = "cso"
 
 
+# Playbook lookups a saved action step may still name (see ActionStepSpec).
+RETIRED_STEP_TOOLS = frozenset(
+    {"oe__search_skills", "oe__load_skill", "search_skills", "load_skill"}
+)
+
+
 class ActionStepSpec(BaseModel):
     """Get something done with tools (send, update, file, look up…).
 
@@ -174,6 +177,16 @@ class ActionStepSpec(BaseModel):
     goal: str
     tools: list[str] = Field(default_factory=list)
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
+
+    @property
+    def usable_tools(self) -> list[str]:
+        """The tools the step runs with. A step saved before playbooks were
+        retired may list their two read-only lookups; they no longer exist, so
+        the step runs without them rather than the whole workflow failing on a
+        missing tool. The saved list itself stays as it was, so a run parked
+        before the upgrade still matches its workflow and the step saves again
+        unchanged."""
+        return [t for t in self.tools if t not in RETIRED_STEP_TOOLS]
 
 
 StepSpec = Annotated[
@@ -249,7 +262,9 @@ def _check_action_tools(step: ActionStepSpec) -> list[str]:
     """Shape rules for an action step's tool allowlist (existence is async —
     see ``tool_catalog.validate_tools_available``)."""
     errors: list[str] = []
-    if not step.tools:
+    # The retired playbook lookups don't count: a step left with only those
+    # would run with no tools at all.
+    if not step.usable_tools:
         errors.append(f"action step {step.id!r} must name at least one tool")
     if len(step.tools) > _MAX_STEP_TOOLS:
         errors.append(f"action step {step.id!r} names too many tools (max {_MAX_STEP_TOOLS})")
@@ -278,18 +293,6 @@ def _check_action_tools(step: ActionStepSpec) -> list[str]:
     return errors
 
 
-def _playbook_exists(name: str) -> bool:
-    """True when `name` is a playbook in effect (hidden built-ins don't count)."""
-    from openexecutive.knowledge.skills import SkillParseError
-    from openexecutive.knowledge.skills_repo import SkillNotFoundError, get_skill
-
-    try:
-        get_skill(name)
-    except (SkillNotFoundError, SkillParseError):
-        return False
-    return True
-
-
 def validate_definition(defn: DynamicWorkflowDef) -> list[str]:
     """Return a list of human-readable validation errors (empty == valid).
 
@@ -309,15 +312,6 @@ def validate_definition(defn: DynamicWorkflowDef) -> list[str]:
 
         if defn.name in WORKFLOW_REGISTRY:
             errors.append(f"name {defn.name!r} collides with a built-in workflow")
-        elif defn.name.startswith("quick_"):
-            # Reserved for the Quick workflows derived from playbooks
-            # (workflows/quick.py QUICK_PREFIX). One saved under it before
-            # the prefix was reserved keeps its name, so it can still be
-            # edited and switched on.
-            from openexecutive.workflows.dynamic_store import get_definition
-
-            if get_definition(defn.name) is None:
-                errors.append(f"name {defn.name!r} may not start with 'quick_'")
 
     if not defn.title.strip():
         errors.append("title must not be empty")
@@ -372,11 +366,6 @@ def validate_definition(defn: DynamicWorkflowDef) -> list[str]:
             errors.extend(_check_placeholders(step.id, step.goal, field_names))
             if step.rag_query:
                 errors.extend(_check_placeholders(step.id, step.rag_query, field_names))
-            if step.playbook and not _playbook_exists(step.playbook):
-                errors.append(
-                    f"step {step.id!r} names unknown playbook {step.playbook!r} "
-                    "(see the Playbooks tab for names)"
-                )
 
         elif isinstance(step, ApprovalGateStepSpec):
             if not step.question.strip():

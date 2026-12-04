@@ -125,7 +125,7 @@ GUIDE_FOR: dict[str, set[str]] = {
     "app/jobs/": {"jobs"},
     "components/jobs/": {"jobs"},
     "components/WorkflowRunner.tsx": {"jobs"},
-    "app/skills/": {"skills"},
+    "app/skills/": {"jobs"},
     "app/artifacts/": {"artifacts"},
     "components/ArtifactViewer.tsx": {"artifacts"},
     "app/watchlist/": {"watchlist"},

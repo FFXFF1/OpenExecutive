@@ -797,8 +797,8 @@ async def run_action_step(
 ) -> AsyncIterator[StepYield]:
     from openexecutive.providers.registry import get_provider
 
-    resolved = await tool_catalog.resolve(list(step.tools))
-    missing = [t for t in step.tools if t not in resolved]
+    resolved = await tool_catalog.resolve(list(step.usable_tools))
+    missing = [t for t in step.usable_tools if t not in resolved]
     if missing:
         # Names come from the stored definition (validated tool-name charset),
         # never from tool output, so they are safe to show.
@@ -825,12 +825,12 @@ async def run_action_step(
     resolved_model = model if model is not None else agent.effective_model()
     provider = get_provider(resolved_model)
     scripts = settings.workflow_step_scripts and step_script.available() and not reads_mail
-    tool_defs = [resolved[name].as_anthropic_tool() for name in step.tools if resolved[name].source != "server"]
+    tool_defs = [resolved[name].as_anthropic_tool() for name in step.usable_tools if resolved[name].source != "server"]
     if scripts:
         tool_defs.append(
             step_script.tool_definition(
-                list(step.tools),
-                step_script.usable_saved_tools(list(step.tools)),
+                list(step.usable_tools),
+                step_script.usable_saved_tools(list(step.usable_tools)),
                 call_budget=min(
                     step.max_tool_calls * _SCRIPT_BUDGET_MULTIPLIER, settings.workflow_script_max_calls
                 ),
@@ -838,7 +838,7 @@ async def run_action_step(
         )
     tools = sorted(tool_defs, key=lambda t: t["name"])
     # The model's own server tools (web search) go after the sorted list.
-    if any(resolved[name].source == "server" for name in step.tools):
+    if any(resolved[name].source == "server" for name in step.usable_tools):
         from openexecutive.orchestrator.web_search_tool import build_web_search_tool
 
         web_search = build_web_search_tool()
@@ -869,7 +869,7 @@ async def run_action_step(
     calls = _StepCalls(
         workflow_name=workflow_name,
         step_id=step.id,
-        allowed=set(step.tools),
+        allowed=set(step.usable_tools),
         resolved=resolved,
         budget=budget,
         script_budget=script_budget,
@@ -960,7 +960,7 @@ async def run_action_step(
                 async with contextlib.aclosing(
                     step_script.run_script_tool(
                         arguments,
-                        tools=list(step.tools),
+                        tools=list(step.usable_tools),
                         call=calls.script_call,
                         origin=f"workflow:{workflow_name}/{step.id}",
                         may_save=False,
@@ -1133,13 +1133,13 @@ async def run_held_calls(
     from openexecutive.orchestrator import levels
     from openexecutive.workflows.approved_targets import remember
 
-    resolved = await tool_catalog.resolve(list(step.tools)) if approved else {}
+    resolved = await tool_catalog.resolve(list(step.usable_tools)) if approved else {}
     lines = ["**Held for approval**", ""]
     for call in held:
         where = _held_where(call)
         if not approved:
             outcome = f"skipped ({skip_reason})"
-        elif call.tool not in step.tools or call.tool not in resolved:
+        elif call.tool not in step.usable_tools or call.tool not in resolved:
             outcome = "skipped (the tool is no longer available to this step)"
         else:
             remember(workflow_name, call.targets, run_id=run_id)

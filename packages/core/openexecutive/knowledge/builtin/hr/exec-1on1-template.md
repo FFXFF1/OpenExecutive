@@ -1,10 +1,3 @@
----
-name: exec-1on1-template
-description: Structured weekly 1:1 agenda for an executive and their direct report — recurring topics, rotating topics, decisions
-when_to_use: User asks for a 1:1 template, wants to improve their 1:1s, or asks "what should I cover in my 1:1 with [executive]"
-category: hr
----
-
 # Executive 1:1 Template
 
 The 1:1 is the highest-leverage 30 minutes in management. Most are run badly because they default to status updates. This template separates the recurring, the rotating, and the strategic — so the time actually moves the relationship and the work.

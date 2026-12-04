@@ -1,10 +1,3 @@
----
-name: weekly-review
-description: Close out the week — grade goals honestly, clear what is due, revive what went quiet, learn from past decisions, and pick next week's top three
-when_to_use: End of the week, or whenever the user asks "how did this week go?", "what should I focus on next week?", or wants a weekly review of their goals, commitments and decisions
-category: strategy
----
-
 # Weekly Review
 
 A weekly review is thirty minutes that decides whether next week is spent on what matters or on whatever shouts loudest. It works the same whether you run a business, lead a function inside a larger organisation, or work independently: look back honestly, then choose.

@@ -1,10 +1,3 @@
----
-name: post-mortem-template
-description: Blameless post-mortem for an incident, outage, or significant failure — timeline, root cause, action items
-when_to_use: User asks for a post-mortem (RCA), incident review, retrospective on a specific failure, or "what should we cover in the post-mortem for [incident]"
-category: operations
----
-
 # Post-Mortem Template
 
 A post-mortem turns failure into learning. Done well, it changes future behavior. Done badly, it generates a document nobody reads, with action items nobody completes, and the same incident happens again in 6 months.

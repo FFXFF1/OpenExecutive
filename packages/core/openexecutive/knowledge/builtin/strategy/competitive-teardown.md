@@ -1,10 +1,3 @@
----
-name: competitive-teardown
-description: Structured analysis of a competitor — positioning, GTM, product, and the threat they pose
-when_to_use: User asks about a specific competitor, mentions a new entrant in their space, or asks "how do we beat X"
-category: strategy
----
-
 # Competitive Teardown
 
 A competitive teardown is not a feature comparison chart. It is a strategic read on a company.

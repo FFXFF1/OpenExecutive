@@ -1,10 +1,3 @@
----
-name: fundraise-narrative
-description: Build the core narrative arc for a fundraising round — the story, the proof, the ask
-when_to_use: User is preparing to raise (Seed through Series C), needs help with pitch narrative, investor deck story, or one-pager
-category: finance
----
-
 # Fundraise Narrative
 
 A fundraising narrative is the story you tell investors over and over for 6-12 weeks. The pitch deck and one-pager flow from it; the answers to investor questions flow from it; the post-close press flows from it. Getting the narrative right makes every other artifact easier.

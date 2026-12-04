@@ -8,7 +8,7 @@ prose so the user can see *what happened* without it being buried in
 narrative.
 
 Read-only tools (`consult_specialist`, `lookup_person`, `list_people`,
-`search_skills`, `load_skill`, `search_tools`, `web_search`,
+`search_tools`, `web_search`,
 `ask_about_person`, `list_workflows`) deliberately produce no chip — only
 actions visible outside the chat get surfaced.
 """

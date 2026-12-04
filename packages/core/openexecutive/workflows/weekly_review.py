@@ -22,7 +22,7 @@ Steps
                     answer is recorded with ``record_decision_outcome``.
 6. ``assemble``     The Markdown review, ending with next week's top three
                     (one fast-model call following the ``weekly-review``
-                    playbook; a ranked pick in code when that call fails).
+                    guide; a ranked pick in code when that call fails).
 
 Wording is role-neutral: the principal may run a business, lead a function
 inside a larger organisation, or work independently.
@@ -115,7 +115,7 @@ class WeeklyReviewWorkflow(Workflow):
     section = WorkflowSection.OPERATING
     estimated_minutes = 3
     background = True
-    playbooks = ("weekly-review",)
+    guides = ("weekly-review",)
     # The principal's decision log, commitments and goals — and it re-grades
     # the goals — so in either mode only they may run it from chat.
     principal_only_modes: ClassVar[frozenset[str]] = frozenset({"solo", "team"})
@@ -508,18 +508,18 @@ def _render_sections(
 
 async def _next_weeks_top_three(body: str, period: str) -> str:
     """Next week's top three, as a numbered list, from one fast-model call
-    that follows the weekly-review playbook. "" on any failure."""
+    that follows the weekly-review guide. "" on any failure."""
     from openexecutive.agents.utility_fast import get_fast_model
     from openexecutive.audit.usage import log_model_usage
     from openexecutive.memory.facts import brief_reader, with_standing_facts
     from openexecutive.providers import get_provider
-    from openexecutive.workflows.playbooks import load_playbook, playbook_clause
+    from openexecutive.workflows.guides import guide_clause, load_guide
 
-    playbook = load_playbook("weekly-review")
+    guide = load_guide("weekly-review")
     user = await asyncio.to_thread(
         with_standing_facts,
         f"WEEKLY REVIEW — {period}\n\n{body}"
-        + playbook_clause(playbook, "Choose the three following this playbook"),
+        + guide_clause(guide, "Choose the three following this guide"),
         reader=brief_reader(),
     )
     # The principal's lessons that bear on the week (memory.lessons), only

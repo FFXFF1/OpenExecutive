@@ -1,10 +1,3 @@
----
-name: monthly-business-review
-description: Structured monthly business review document — financials, KPIs, variance analysis, decisions needed
-when_to_use: User asks for an MBR, monthly review, monthly operating review, or "what should we cover in our monthly business review"
-category: finance
----
-
 # Monthly Business Review (MBR)
 
 An MBR is a forcing function for honest assessment of how the business is performing against plan. The document is more important than the meeting — writing it surfaces what's actually happening; the meeting just confirms decisions.

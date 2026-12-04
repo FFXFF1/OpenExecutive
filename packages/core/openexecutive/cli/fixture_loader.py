@@ -729,9 +729,7 @@ def _reregister_surviving_user_knowledge(db_path: Path) -> int:
     registered = 0
     for md in sorted(BUILTIN_KNOWLEDGE_PATH.rglob("*.md")):
         rel = md.relative_to(BUILTIN_KNOWLEDGE_PATH).as_posix()
-        # Skills have separate management and are absent from the manifest by
-        # construction, so they must not be swept in here.
-        if rel.startswith("skills/") or rel in SHIPPED_BUILTIN_FILES:
+        if rel in SHIPPED_BUILTIN_FILES:
             continue
         content_type = (
             ContentType.FAILURE if rel.startswith("failures/") else ContentType.BUILTIN
@@ -833,29 +831,19 @@ async def reset_all_state(
 
         confluence_sync.reset_local_state(profile_path=settings.company_profile_path)
 
-        # 2b. Company-authored skills — delete the filesystem directory and
-        # the company-source rows from the shared `skills` ChromaDB
-        # collection. Built-in skills (source='builtin') are preserved so
-        # the box still has its default skill library after a reset.
-        from openexecutive.knowledge.skills_index import (
-            SKILLS_COLLECTION,
-            sync_builtin_skill_index,
-        )
+        # 2b. Playbooks a company wrote before they were retired, and the
+        # old search index of them.
+        from openexecutive.knowledge.retired_playbooks import OLD_COLLECTION
+
         company_skills_dir: Path = settings.company_profile_path.parent / "skills"
         if company_skills_dir.exists():
             shutil.rmtree(company_skills_dir)
+        store.drop_collection(OLD_COLLECTION)
         # Files people attached in chats (orchestrator/conversation_files.py)
         # and the scripts behind Python-job workflows (workflows/python_job.py):
         # their rows go in the sweep below, so their files go too.
         for files_dir in ("conversation_files", "python_jobs"):
             shutil.rmtree(settings.company_profile_path.parent / files_dir, ignore_errors=True)
-        store.delete_documents(
-            collection=SKILLS_COLLECTION,
-            where={"source": "company"},
-        )
-        # The wiped dir held the hidden list and any customizations, so every
-        # built-in is back in effect.
-        sync_builtin_skill_index(store)
 
         # 3. Every company table in the episodic DB: chats, memory, decisions,
         # tasks, alerts, watches, run and audit history, Act as me, Always in

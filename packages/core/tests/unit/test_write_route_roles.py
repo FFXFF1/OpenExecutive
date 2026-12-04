@@ -118,8 +118,6 @@ EVERYONE: frozenset[tuple[str, str]] = frozenset({
     ("DELETE", "/knowledge/builtin/{domain}/{filename}"), ("POST", "/knowledge/failures"),
     ("PUT", "/knowledge/failures/{domain}/{filename}"),
     ("DELETE", "/knowledge/failures/{domain}/{filename}"), ("POST", "/knowledge/search"),
-    ("POST", "/skills"), ("PUT", "/skills/{name}"), ("DELETE", "/skills/{name}"),
-    ("POST", "/skills/{name}/restore"),
     ("PATCH", "/review/items/{item_id}"), ("POST", "/review/bulk-approve"),
     ("POST", "/review/curate"), ("POST", "/review/items/{item_id}/annotations"),
     ("PATCH", "/review/annotations/{annotation_id}"),

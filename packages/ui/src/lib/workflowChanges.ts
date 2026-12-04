@@ -196,8 +196,8 @@ function stepChanges(a: DynamicStep, b: DynamicStep, labels: ChangeLabels): stri
     if (get(a, "playbook") !== get(b, "playbook"))
       out.push(
         b.playbook
-          ? `${name} now follows the “${b.playbook}” playbook`
-          : `${name} no longer follows a playbook`
+          ? `${name} now follows the “${b.playbook}” guide`
+          : `${name} no longer follows its old playbook`
       );
     if (get(a, "rag_query") !== get(b, "rag_query"))
       out.push(`${name} looks up different things in your documents`);

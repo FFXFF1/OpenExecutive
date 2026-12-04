@@ -1,10 +1,3 @@
----
-name: layoff-comms-plan
-description: Communication plan for a workforce reduction — affected employees, remaining team, customers, press
-when_to_use: User is planning a layoff or RIF and needs the communication plan, all-hands script, customer messaging, or remaining-team comms
-category: hr
----
-
 # Layoff Communications Plan
 
 *Note: A communication plan does not substitute for legal review, severance terms, or selection process discipline. Engage employment counsel before any layoff. See also `hr/layoffs_and_rifs.md` and `legal/employment_law_for_managers.md`.*

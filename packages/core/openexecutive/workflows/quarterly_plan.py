@@ -23,7 +23,7 @@ from openexecutive.workflows.base import (
     WorkflowSection,
     WorkflowStepDef,
 )
-from openexecutive.workflows.playbooks import load_playbook, playbook_clause
+from openexecutive.workflows.guides import guide_clause, load_guide
 
 _QP_EXAMPLE_RECAP = (
     "- Shipped v2 reporting, on time; adoption ahead of plan\n"
@@ -119,7 +119,7 @@ class QuarterlyPlanWorkflow(Workflow):
     )
     section = WorkflowSection.OPERATING
     estimated_minutes = 4
-    playbooks = ("quarterly-okr-set", "quarterly-forecast")
+    guides = ("quarterly-okr-set", "quarterly-forecast")
 
     def input_model(self) -> type[BaseModel]:
         return QuarterlyPlanInput
@@ -139,7 +139,7 @@ class QuarterlyPlanWorkflow(Workflow):
             WorkflowStepDef(
                 id="context",
                 title="Load context",
-                description="Pull company profile, OKR + forecasting playbooks, and relevant knowledge.",
+                description="Pull company profile, OKR + forecasting guides, and relevant knowledge.",
             ),
             WorkflowStepDef(
                 id="okrs",
@@ -179,8 +179,8 @@ class QuarterlyPlanWorkflow(Workflow):
         # --- Step 1: context ---
         yield WorkflowEvent(type="step_start", step_id="context", step_title="Load context")
         ctx.profile = load_or_create_profile()
-        ctx.okr_skill = load_playbook("quarterly-okr-set")
-        ctx.forecast_skill = load_playbook("quarterly-forecast")
+        ctx.okr_skill = load_guide("quarterly-okr-set")
+        ctx.forecast_skill = load_guide("quarterly-forecast")
         ctx.rag = retrieve(
             query=f"quarterly planning OKRs strategic priorities {ctx.inputs.quarter_label}",
             specialist_name="cso",
@@ -314,7 +314,7 @@ def _first_line(text: str, max_len: int = 140) -> str:
 
 
 def _build_okrs_prompt(ctx: _QuarterlyPlanContext) -> str:
-    skill_clause = playbook_clause(ctx.okr_skill, "Follow this playbook for OKR setting")
+    skill_clause = guide_clause(ctx.okr_skill, "Follow this guide for OKR setting")
     constraints = (
         f"\n\nKnown constraints:\n{ctx.inputs.known_constraints}"
         if ctx.inputs.known_constraints.strip()
@@ -349,7 +349,7 @@ def _build_okrs_prompt(ctx: _QuarterlyPlanContext) -> str:
 
 
 def _build_financial_frame_prompt(ctx: _QuarterlyPlanContext) -> str:
-    skill_clause = playbook_clause(ctx.forecast_skill, "Reference this forecasting playbook")
+    skill_clause = guide_clause(ctx.forecast_skill, "Reference this forecasting guide")
     revenue_context = (
         f"\n\nRevenue context:\n{ctx.inputs.revenue_target_context}"
         if ctx.inputs.revenue_target_context.strip()

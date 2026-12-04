@@ -6,7 +6,6 @@ import Link from "next/link";
 import WorkflowRunner from "@/components/WorkflowRunner";
 import Button, { buttonClass } from "@/components/ui/Button";
 import ApprovedTargets from "@/components/jobs/ApprovedTargets";
-import HowItsDone from "@/components/jobs/HowItsDone";
 import PendingWorkflowReview from "@/components/jobs/PendingWorkflowReview";
 import {
   DynamicWorkflowDef,
@@ -328,10 +327,6 @@ export default function JobDetailPage() {
               {workflow.description}
             </p>
           </div>
-
-          {!running && (workflow.playbooks?.length ?? 0) > 0 && (
-            <HowItsDone playbooks={workflow.playbooks!} workflowTitle={workflow.title} />
-          )}
 
           {!running && (steps.length > 0 || customDef) && (
             <section className="rounded-2xl border border-line bg-surface-elevated p-5 shadow-sm sm:p-7">

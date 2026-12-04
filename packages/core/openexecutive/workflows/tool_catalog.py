@@ -534,7 +534,7 @@ async def unavailable_step_tools(defn: DynamicWorkflowDef, start_index: int = 0)
             t
             for s in defn.steps[start_index:]
             if isinstance(s, ActionStepSpec)
-            for t in s.tools
+            for t in s.usable_tools
         }
     )
     if not wanted:

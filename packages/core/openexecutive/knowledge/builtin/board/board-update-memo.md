@@ -1,10 +1,3 @@
----
-name: board-update-memo
-description: Monthly written board update covering metrics, progress, asks, and risks
-when_to_use: User asks for a board update, monthly investor email, or "what should I tell the board this month"
-category: board
----
-
 # Board Update Memo
 
 A monthly update is a forcing function for your own thinking, not a status report. The audience is sophisticated and busy. Be specific, be honest, ask for help.

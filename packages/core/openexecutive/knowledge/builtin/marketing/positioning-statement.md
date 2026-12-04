@@ -1,10 +1,3 @@
----
-name: positioning-statement
-description: Produce a positioning statement following April Dunford's framework — competitive alternatives, unique attributes, value, best-fit customer, market category
-when_to_use: User asks for a positioning statement, wants to clarify how to position the product, or asks "how should we position against [competitor]"
-category: marketing
----
-
 # Positioning Statement
 
 A positioning statement is the most important paragraph the marketing team will ever write. It defines who you're for, what you compete against, and why customers should choose you. Every piece of marketing flows from it.

@@ -1905,119 +1905,50 @@ knowledge:
     guardrail. A caller that genuinely wants one gate for both collections
     says so with `builtin_distance_threshold`.
   skills: |
-    Skills are Markdown procedures with YAML frontmatter (name, description,
-    when_to_use, category). The UI shows each one as "How it's done" on the
-    page of the workflow that follows it (components/jobs/HowItsDone.tsx:
-    Edit = PUT /skills/{name}, a customized copy on a built-in; Reset to
-    original = DELETE on that copy); there is no separate Playbooks tab
-    any more, and `/skills` redirects to `/jobs`. The
-    mental model the UI and persona teach: a playbook is HOW the Executive
-    does a piece of work (method, template, checklist; no inputs, schedule or
-    side effects); a workflow is the runnable job that produces an artifact.
-    Every playbook belongs to a workflow: a built-in or custom one that
-    follows it, or else its own Quick workflow (below). Backend names
-    (`/skills`, the `search_skills` / `load_skill` tools, the `skills`
-    collection) are unchanged.
+    Playbooks are retired. There is no skill registry, no `/skills` API or
+    screen (an old `/skills` link redirects to `/jobs`), no Quick workflows,
+    no "How it's done" section and no `search_skills` / `load_skill` chat
+    tools. Know-how the Executive learns about how a person likes a job done
+    lives in learned skills (memory/learned_skills.py, keep_skill /
+    open_skill, the Memory page's "How I do things"; see memory).
 
-    Quick workflows (workflows/quick.py): one per playbook in effect that no
-    built-in or custom workflow follows (switched-off custom ones count),
-    derived whenever the catalog is read, never stored. Name
-    `quick_<playbook, dashes as underscores>` (custom workflows may not take
-    the `quick_` prefix, validate_definition); WorkflowMeta.quick is true.
-    One required field, `request`; steps context (profile + RAG for the
-    category's specialist) -> draft (that specialist follows the playbook
-    via playbook_clause, one Markdown document). Category -> specialist /
-    section: strategy cso (Growth), finance cfo (Capital), hr chro (People),
-    legal gc (Risk), operations coo (Operating), marketing cmo (Growth),
-    product cpo, board board_comms, sales (Growth), general cso
-    (Operating). list_workflows() = built-ins + Quick + active custom;
-    get_workflow resolves a Quick name after the registry. The 8 built-in
-    playbooks no built-in workflow follows are Quick: board-update-memo,
-    exec-1on1-template ("1:1 agenda"), layoff-comms-plan,
-    positioning-statement, post-mortem-template ("Post-mortem"),
-    customer-interview-plan, feature-prioritization, market-sizing. A
-    company's own playbook shows up as one; hiding a built-in drops it; a
-    custom workflow that starts following one replaces it. If the custom
-    store can't be read, no Quick workflows are offered (unknown followers).
-    Playbooks whose names map to one Quick name (market-sizing,
-    market_sizing) get none, so sort order never picks the method. A
-    custom workflow stored under a `quick_` name before the prefix was
-    reserved keeps it: no Quick workflow takes a name a built-in or stored
-    custom one already has. A run whose playbook can't be read (hidden or
-    broken since listing) ends with an error rather than a generic draft.
+    Guides: the 16 shipped playbook texts became plain knowledge docs under
+    knowledge/builtin/<area>/<name>.md (front matter stripped, listed in
+    shipped_manifest, indexed into BUILTIN like any other doc, shown in the
+    Knowledge library's built-in files). Built-in workflows still follow
+    theirs through workflows/guides.py: `load_guide(name)` reads the shipped
+    doc ("" when missing or unreadable, never raises; `failures/` are not
+    guides) and `guide_clause` appends it to a step prompt. Each workflow
+    declares `Workflow.guides`; test_workflow_guides.py holds it equal to the
+    module's load_guide("…") calls and checks each is shipped. Pairs:
+    board_prep→board-prep-deck, quarterly_plan→quarterly-okr-set +
+    quarterly-forecast, mbr→monthly-business-review,
+    competitive_teardown→competitive-teardown,
+    fundraising_prep→fundraise-narrative, exec_search_brief→role-scorecard,
+    weekly_review→weekly-review.
 
-    Storage: built-ins ship in git under knowledge/builtin/skills/<category>/;
-    company skills in company/skills/<category>/ (gitignored, copied with
-    client slots, wiped by fixture reset). One Chroma doc per skill in the
-    `skills` collection, id `skill::{source}::{name}`, text = name +
-    description + when_to_use; the body is only returned by load_skill.
+    Custom workflows saved before the retirement keep
+    SpecialistStepSpec.playbook (no longer offered or validated): a name that
+    is a shipped guide or one of the company's moved playbooks is still
+    followed through load_guide (appended AFTER {field} rendering); any other
+    name emits a `progress` event and the step runs on its goal.
 
-    Customize / hide / restore (knowledge/skills_repo.py):
-      - A company skill with a built-in's name CUSTOMIZES it — the company
-        file wins in get/list/load and in workflows that read a skill body
-        (board_prep, quarterly_plan via get_skill). `update_skill` on a
-        built-in writes that company copy with frontmatter
-        `customizes_builtin: true`; the built-in file is never touched. The
-        built-in's index row is dropped while shadowed. Only a flagged copy
-        of a built-in that is not hidden counts as `customized` — a company
-        skill that merely shares a name with a built-in shipped later is the
-        user's own, so deleting it reports "deleted", not "reverted".
-      - A malformed company file shadows nothing: lookups, listing and
-        index reconciliation all skip it, and the next write for that name
-        replaces it (one company file per name).
-      - `delete_skill` never raises for built-ins any more. It returns an
-        outcome: "deleted" (plain company skill), "reverted" (company
-        customization removed, built-in re-indexed) or "hidden" (built-in
-        added to company/skills/.hidden.yaml and dropped from the index).
-        `restore_skill` validates the built-in before editing the hidden
-        list, so a failed restore changes nothing.
-      - Hidden built-ins are invisible to search_skills/load_skill and to
-        list_skills unless include_hidden; `GET /skills/{name}` still reads
-        them so the UI can show one before `POST /skills/{name}/restore`.
-      - skills_repo.create_skill conflicts with every existing name, hidden
-        built-ins included (customizing goes through update).
-
-    Index reconciliation: `sync_builtin_skill_index` makes the built-in rows
-    match "built-ins in effect" (on disk, not hidden, not customized) —
-    dropping extra rows and (re)indexing missing or changed ones. It runs at
-    startup (seed_builtin_skills), after a client-slot restore, and after a
-    fixture reset. Before this, seeding skipped whenever the collection was
-    non-empty, so a built-in added in a release never reached an existing
-    install's index.
-
-    Chat does not change playbooks: it has only search_skills and
-    load_skill. Repeatable work is saved as a workflow (draft_workflow ->
-    the user confirms -> save_workflow), with the method in its steps; a
-    playbook's body is changed by a person (How it's done on the workflow
-    page; the HTTP API also keeps hide / restore). Workflows read playbooks at run
-    time, including approved scheduled custom ones whose later action steps
-    write to already-approved targets unattended, and the tool loop also
-    runs on inbound email/Slack/etc., so no model a crafted message could
-    steer may rewrite one. (The old create/update/delete_skill chat tools
-    and their draft review queue, /skill-drafts, are removed; a leftover
-    company/skills/.drafts/ folder is ignored.)
-
-    Workflows follow playbooks (workflows/playbooks.py): `load_playbook`
-    returns the body in effect ("" when hidden, missing or malformed — never
-    raises) and `playbook_clause` appends it to a step prompt. Built-ins
-    declare `Workflow.playbooks`; test_workflow_playbooks.py asserts the
-    declaration equals the module's load_playbook("…") calls, so the "used
-    by" reporting can't drift. Pairs: board_prep→board-prep-deck,
-    quarterly_plan→quarterly-okr-set + quarterly-forecast,
-    mbr→monthly-business-review, competitive_teardown→competitive-teardown,
-    fundraising_prep→fundraise-narrative, exec_search_brief→role-scorecard.
-    (board_prep used to also load board-update-memo and never use it; that
-    dead load is gone.) Custom workflows: SpecialistStepSpec.playbook,
-    validated at save, appended AFTER {field} rendering. playbook_users()
-    feeds SkillMeta.used_by, search_skills hits' `workflows` (Quick ones
-    included), and the UI's hide/revert/delete warnings; it counts
-    switched-off custom workflows (list_definitions(active_only=False)), and
-    followed_by_workflows() is the same set without the Quick ones.
-    load_playbook catches every exception; a
-    custom step whose playbook is unavailable emits a `progress` event.
-    Persona routing: a hit with `workflows` +
-    a request for the finished deliverable -> run/offer the workflow;
-    otherwise follow the playbook inline.
+    A company's own playbooks (company/skills/**.md, customized copies
+    included) move once into company/docs/ as ordinary documents
+    (knowledge/retired_playbooks.py: front matter dropped, a title added when
+    missing, `<name>-playbook.md` when a document of that name exists), at
+    boot before the company-docs reconcile indexes them, and on a client-slot
+    restore. company/skills/ is removed once empty and the old `skills`
+    Chroma collection is dropped; a file that can't move is retried next boot.
+    The move also writes company/docs/.retired-playbooks.json: {followed:
+    {playbook name: moved document} for every moved playbook}. Built-ins the
+    company had hidden are not carried over (nothing could turn them back
+    on), so they are followed again. load_guide reads the record first, so a
+    workflow keeps following the company's version and falls back to the
+    shipped guide once that document is deleted. DELETE /documents/{filename}
+    moves the entry to removed (forget_document), so a later upload with that
+    name is never followed; putting back the copy kept at that
+    removal (by its earlier-copy id) restores it (remember_document).
   collections:
     - name: BUILTIN
       what: |
@@ -6285,7 +6216,7 @@ chat:
     - "progress — what a long turn shows while it works (orchestrator/turn_progress.py). Fields: type, task (the job in a few words), now (what it is doing right now, naming the real thing), used (everything it has read, by name, newest 20, deduped case-insensitively), found (findings worth knowing early, newest 12). Sent when the Executive calls show_progress, which it does on work that takes several steps, alongside a round's calls; each event carries the whole picture so far (used and found add up, task and now replace). The loop answers the call itself (nothing runs) and yields this before the round's activity, and the progress call never names the round. The web chat shows one card that stays the same size: the task as its title, one live line (the turn's own `now` for that round, otherwise the activity label, or 'Writing the answer' once WRITING_FROM_CHARS of reply text came since the last tool round), the first 3 sources then '+N more', and the newest 3 findings with '+N earlier'. A turn that sends no progress still gets the card after two different activities, titled 'Working on it', with the activity label as its live line and its Used row from the activity `reads` counts ('3 emails', '2 files')."
     - "phase — committee phase transition (drafting | reviewing | finalizing) when committee_review=true. Fields: type, phase, session_id."
     - "committee_critique — severity preview from a committee reviewer. Fields: type, reviewer, severity."
-    - "action_taken — emitted whenever the Executive's tool-use loop completes a side-effecting tool call. Fields: type, tool, summary (≤80 chars, human-readable), target (person / channel ref / resource), link (optional in-app path the UI drills into), iteration. See `openexecutive.orchestrator.action_chips.SIDE_EFFECTING_TOOLS` for the canonical instrumented set; read-only tools (consult_specialist, lookup_person, list_people, search_skills, load_skill, search_tools, web_search, ask_about_person, list_workflows) never emit this event. The chip is suppressed when the handler returned an error payload — no green ✓ over a red outcome."
+    - "action_taken — emitted whenever the Executive's tool-use loop completes a side-effecting tool call. Fields: type, tool, summary (≤80 chars, human-readable), target (person / channel ref / resource), link (optional in-app path the UI drills into), iteration. See `openexecutive.orchestrator.action_chips.SIDE_EFFECTING_TOOLS` for the canonical instrumented set; read-only tools (consult_specialist, lookup_person, list_people, search_tools, web_search, ask_about_person, list_workflows) never emit this event. The chip is suppressed when the handler returned an error payload — no green ✓ over a red outcome."
     - "debug_event — internal observability for the Agent Activity panel (knowledge_retrieved, routing_decision, specialist_start/done, synthesis_start, skill_invocation, mcp_invocation, web_search_invocation, committee_*). Not part of the user-visible conversation."
     - "form_patch — emitted when the Executive calls `propose_form_values` (Ask OE panel form-fill tier). Fields: type, form_id, fields (name → proposed value map), rationale, iteration. The panel applies the values into the registered on-screen form as highlighted suggestions; nothing is saved server-side and the user submits through the form's normal Save. NOT persisted with the assistant message (same deferred-persistence bucket as the action-chip note below predating chip persistence) — reopening a panel session loses the proposal cards, though values already applied to a form are unaffected."
     - "stopped — the user halted the turn via POST /chat/stop. Carries type + session_id. ALWAYS followed by `done` over the same still-open stream: the server winds the turn down and reports, rather than the connection simply dying, so a consumer's state machine reaches its normal terminal state and there is no abort path to special-case. Deliberately NOT an `error` — a stop is a user decision, not a failure — so a consumer that ignores the event degrades to 'the turn ended normally', which is the safe reading. Whatever the Executive produced before the stop is persisted and flagged (chat_messages.stopped)."
@@ -8773,7 +8704,7 @@ workflows:
     - "morning_brief — Shift 3 recurring workflow. Fires once per day from the scheduler (default 08:00 in the user's zone; an explicit PRINCIPAL_BRIEF_MORNING_TIME env var is read as UTC). Targets the principal: utility_fast model renders a ≤200-word Markdown briefing. CHANGE-AWARE: the window is 'since the last DELIVERED morning brief' (`briefing.brief_state.since_for`, 24 h on a cold store, clamped to 7 d); activity comes from `_build_activity(20, since=…)`; proposals (action category only) split into NEW SINCE LAST BRIEF (enumerated, with why_now / next move) vs a one-line CARRIED OVER count (with the likely-stale count); a REWRITTEN block lists carried items the review rewrote in the window (`brief_state.rewritten_since`: verdict `changed`, still open — reported under 'what changed', never as done); a HANDLED OVERNIGHT block lists the alert review's completed moves (`brief_state.handled_since`, `changed` excluded). Section order: top call → what changed → handled overnight → needs you (new only) → waiting on → at risk. A fingerprint of the inputs (`build_brief_fingerprint`, date-free) is compared to the last delivered one: unchanged ⇒ the artifact is the one-liner 'Nothing new since yesterday's brief — N items still waiting on you.' and no model call (`PRINCIPAL_BRIEF_SUPPRESS_UNCHANGED`, bypass with `force_full=true` on a manual run). The workflow yields a `result` event `{brief_fingerprint, suppressed, since}`; only `_run_principal_brief` records the fingerprint, after a successful delivery (`brief_state.record_delivered`, stored in `briefing_narrative` under scope `brief:<kind>`). Delivery (`scheduler.runner._deliver_to_principal`, also used for the client-rotation digest): the principal's `preferred_channel` (slack / discord / telegram / email / any) maps to slack_dm / discord_dm / telegram / email and is tried first, then the other chat channels they have an id for in the order slack_dm → discord_dm → telegram. Email goes through the active MCP gateway when it runs the Google Workspace server (`runner.email_ready()`: another MCP server alone does not make email ready) (`google_workspace__send_gmail_message`, `user_google_email` = the Executive's own address, `to` = the principal's email, subject `<workflow title> — <local date>` in the user's zone, e.g. 'Morning Brief — Fri 25 Sep' (`_email_subject`; a UTC date put tomorrow's date on an evening digest west of UTC); body_format html, the Markdown rendered by `utils.markdown_email` (markdown-it-py: raw HTML off, so quoted outside text shows as text; images off, so opening the email loads nothing remote; javascript:/vbscript:/file:/data: links dropped); an in-band error counts as failed, `workflows.action_step.looks_like_error`). Email is tried first when the preference is `email`, and otherwise last, as the backup after every chat channel: delivery stops at the first channel that sends, so an owner linked by email at setup (`any`) with a working Slack still gets no email — only when every chat channel is missing or fails. Email is not a DM, so the per-Person outbound guard does not apply; the gateway's roster egress gate does. `_deliver_to_principal` returns a `PrincipalDelivery(ok, detail, reason, channel)`; reason is delivered | no_owner | no_channel | gateway_down | send_failed. `gateway_down` is email set up (the mail server in the MCP config, the principal has an address) but no active gateway: the Executive's fault, recorded with the supervisor's start failure (`mcp_gateway.gateway_problem`) instead of `no_channel`, which told the owner to connect what they had. A `send_failed` detail quotes each channel's own error (`email: invalid_grant …; slack_dm: channel_not_found`), stored with the outcome (`record_delivery_outcome(detail=…)`, JSON in the row's text, older bare-channel rows still read) and repeated by the notice and the Daily brief light (`brief_state.describe_problem`, whose fix says to reconnect when the detail shows a dead grant). Before planning, `_deliver_to_principal` / `deliver_to_person` run the lazy re-check `runner.ensure_email_ready` → `mcp_gateway.ensure_active_gateway`: with the gateway down and no attempt running, the supervisor (`orchestrator.gateway_boot.GatewaySupervisor`) tries a start now rather than waiting for its next backoff retry, so a gateway that failed at boot can still carry this brief; `_execute_action` resolves the gateway the same way instead of keeping the None boot handed the scheduler. The order comes from `runner.delivery_order` via `runner.principal_delivery_plan()` — public, because the Briefing notice and the Setup status light use them too. When no channel can deliver (e.g. a web-only principal, or email-only with no gateway) the brief is still generated and stored as a run with its artifact, exactly as before; it is not delivered (audited `delivery_failed`), so the window and fingerprint do not advance, and the next occurrence is chained. Every run's outcome is recorded (`brief_state.record_delivery_outcome`, scope `brief_delivery:<kind>`: the reason, and the channel that sent it — a channel name, never an address), including `not_written` when the workflow raised, emitted an error or produced no artifact (then nothing is sent), and `send_failed` when delivery itself raised. `last_delivery_outcome()` returns the latest of the two briefs and the (solo) weekly review (`brief_state.DELIVERY_KINDS`; `BRIEF_KINDS` stays the two daily briefs, whose send times the Setup page lists). `current_problem(outcome, has_owner, can_deliver)` says what still keeps it from the owner: send_failed and not_written stay reported until the next brief records a new outcome; having nowhere to send it is judged from now, so a fix clears it and a partial fix reports what is left (an owner added but still no channel reads no_channel). `GET /today/brief-delivery` (the Briefing's notice, owner only, null while the scheduler is off) and the Setup status 'Daily brief' light read it; brief names come from `scheduler.action_phrasing.KIND_LABEL` (`brief_state.brief_name`). SOLO: with effective_workspace_mode solo it uses STANDALONE_BRIEF_SOLO_SYSTEM (top call → what changed → handled overnight → needs you → due this week → goals at risk, named by area; no waiting-on or department sections) over the solo context render, which adds today_data['due_soon'] (open_loops.principal_due_soon: the principal's open loops overdue or due within 7 days) as a DUE THIS WEEK block, and the fingerprint carries the mode, drops the people-awaiting set and, when there are due items, carries them as (loop_id, state) pairs. TOP THREE TODAY (solo only, the DM brief only): `briefing.top_three.build_top_three` picks up to three in code — overdue then due-today commitments, off-track then at-risk goals (by area), commitments due later this week, then active initiatives stalest first — and renders them as a TOP THREE TODAY block the solo prompt turns into a 'Top three today' section right after the top call. When `runner.google_workspace_ready()` (gateway up and the Google Workspace server configured) and the principal has an email, ONE `google_workspace__get_events` call (asyncio.wait_for, 4 s) lists today's events (local midnight to midnight, sent as UTC) on the principal's calendar — `calendar_id` = their address, read as the Executive's account (`user_google_email` = EXEC_EMAIL_ADDRESS), or `primary` when that IS the principal's address; `parse_events` reads workspace-mcp's text listing or JSON and treats an error, a timeout or an unknown shape as NO calendar (never as a free day). With a calendar each item gets its own free block (an hour, never under 30 min) inside CALENDAR_BUSINESS_HOURS_START/_END, not before now, all-day events not blocking, plus a TODAY'S CALENDAR block (titles quoted as data); without one there are no slots and no calendar block. The calendar is read only when something was picked, and nothing here can fail the brief. The fingerprint adds the items' keys (`loop:N:state`, `goal:N:status`, `project:N` — no dates, no slot times) and only a coarse `calendar_hash` (busy blocks rounded to 15 min + the all-day count, no titles, no dates), each only when present, so an unchanged day still suppresses and a solo install with nothing picked keeps its old fingerprint. A day whose calendar read times out after one that did not (or the reverse) changes the fingerprint once — accepted. No slots on a non-business day (`calendar_tools.is_business_day`, shared with the booking caps), though the day's events are still listed. Only a date-only event is all day; a zero-length timed event is listed but blocks nothing; an event whose times cannot be read is dropped from the listing, the busy time and the all-day count, and a reply that lists events but none readable counts as no calendar (never a free day). Logs carry only the reply's length or the exception type — never reply text. OWN CALENDAR: with Act as me and Read my calendar on for the principal (and their mailbox opening as theirs), `read_todays_calendar` also reads their own calendar through their own sign-in (delegation.calendar.events_for, Gmail or Outlook, declined events dropped), concurrently with the Executive's read, and merges them (same title and times listed once; either read alone is enough). `build_top_three(include_own=private_ok)` adds it only on a run for the principal; `live_signals.refresh_calendar` (principal-private cache) always includes it."
     - "morning_brief (live world, since the principal-brief rework) — besides the board it reads `live_signals.gather_live_signals(since)`: inbound, stuck, the principal's chats, and today's calendar read fresh in BOTH modes (`refresh_calendar(max_age=0)`) unless the solo top three already rendered TODAY'S CALENDAR. It carries the latest executive_reflection run's 'Flagged for the brief' bullets finished inside the window (`brief_state.reflection_flags_since`, via `persistence.get_run` since list_runs omits the artifact) and drops rhythm runs from its activity (`_build_activity(exclude_workflows=RHYTHM_WORKFLOWS)`): their dated titles moved the fingerprint daily so suppression never fired. Team section order: top call → today → what changed (inbound first) → handled overnight → needs you → waiting on → at risk (the slipping goal or the department left out). Period is the local date. PRIVACY: private rows (the principal's contacts' alerts via `_build_today(include_private=True)`, private audit rows, drafts, chats, the calendar) are read only when `morning_brief.PRINCIPAL_DELIVERY` is set (the scheduler sets it around `_run_principal_brief`) or on the principal's own verified chat turn in a conversation only they can read (`is_principal_on_verified_surface` AND `delegation.settings.private_conversation`: web chat, Slack/Discord DM, private Telegram — never a shared channel, where the reply is posted for everyone). A run that used one reports `private_to_principal` on its result event; the scheduler, `run_workflow` and `POST /workflows/{name}/runs` then store `persistence.PRIVATE_RUN_ARTIFACT` via `stored_artifact` (private_used compares every key and count of the live read with the shared one), because /workflows/runs is readable by every signed-in user. The fingerprint adds `live_keys` (time-free: sender|subject|count, stuck lines, drafts count, conversation titles, calendar shape) and the reflection flags only when non-empty, so a caller passing neither keeps its old fingerprint. INFO log 'morning_brief: context since=… inbound=… stuck=… private_used=… suppressed=…'."
     - "end_of_day_digest — Shift 3 recurring workflow. Fires once per day from the scheduler (default 18:00 in the user's zone; an explicit PRINCIPAL_BRIEF_EOD_TIME is read as UTC). Same shape as morning_brief but framed as a recap since the last DELIVERED digest (`brief_state.since_for`, 24 h on a cold store): what OE did today (activity since), alerts it handled today (completed moves only; rewritten-but-open items render as a REWRITTEN block under still pending), what's still pending (NEW SINCE LAST BRIEF, action category only, carried-over as one line), what's at risk for tomorrow, one optional 'sleep on this' question. Same fingerprint / one-liner suppression and `force_full` as morning_brief, under scope `brief:principal_brief_eod`. SOLO: _EOD_DIGEST_SOLO_SYSTEM (what I did today → open decisions → goals at risk tomorrow by area → sleep on this) over a context with GOALS AT RISK BY AREA and no people-waiting block."
-    - "weekly_review — the principal's weekly look back and ahead (background; inputs all defaulted; playbook `weekly-review`). Steps: goals (every area with goals graded concurrently by its own specialist with the check-in's verdict contract `_parse_verdicts` and write-back `department_check_in.persist_goal_verdicts` → `record_goal_review`, one `goal_status_review` audit row per area with actor `weekly_review`; no goals → skipped, no specialist → listed ungraded, specialist failure → shown as last recorded) → commitments (`open_loops.principal_due_soon`, overdue or due within 7 days) → projects (active initiatives with no update for 7+ days) → decisions (`episodic.decisions_since`, the last 7 days) → revisit (`episodic.decisions_awaiting_outcome`: at most 3 decisions older than 30 days with an empty or whitespace outcome, newest first, shown as [decision N]) → assemble. Every section always renders, with a one-line note when empty. Next week's top 3 comes from one fast-model call (constant `WEEKLY_TOP_THREE_SYSTEM`; the playbook and the review ride in the user turn) trimmed to at most three list items, or — on failure or an empty reply — the ranked pick `briefing.top_three` uses. Yields a `result` event (areas graded/ungraded, due count, quiet project ids, the week's and the revisit decision ids). Role-neutral wording; says area in solo and department in team. Scheduled weekly in solo only (`principal_weekly_review`, see the scheduler key). The artifact starts with `TITLE_PREFIX` + the period and ends with the `TOP_THREE_HEADING` section; `summarize_review(artifact)` reads those back as plain text ({period, top_three, excerpt}) for the solo Briefing's 'This week's review' card (GET /today/weekly-review, see the today key). Evals: `workflow_weekly_review_001`."
+    - "weekly_review — the principal's weekly look back and ahead (background; inputs all defaulted; guide `weekly-review`). Steps: goals (every area with goals graded concurrently by its own specialist with the check-in's verdict contract `_parse_verdicts` and write-back `department_check_in.persist_goal_verdicts` → `record_goal_review`, one `goal_status_review` audit row per area with actor `weekly_review`; no goals → skipped, no specialist → listed ungraded, specialist failure → shown as last recorded) → commitments (`open_loops.principal_due_soon`, overdue or due within 7 days) → projects (active initiatives with no update for 7+ days) → decisions (`episodic.decisions_since`, the last 7 days) → revisit (`episodic.decisions_awaiting_outcome`: at most 3 decisions older than 30 days with an empty or whitespace outcome, newest first, shown as [decision N]) → assemble. Every section always renders, with a one-line note when empty. Next week's top 3 comes from one fast-model call (constant `WEEKLY_TOP_THREE_SYSTEM`; the guide and the review ride in the user turn) trimmed to at most three list items, or — on failure or an empty reply — the ranked pick `briefing.top_three` uses. Yields a `result` event (areas graded/ungraded, due count, quiet project ids, the week's and the revisit decision ids). Role-neutral wording; says area in solo and department in team. Scheduled weekly in solo only (`principal_weekly_review`, see the scheduler key). The artifact starts with `TITLE_PREFIX` + the period and ends with the `TOP_THREE_HEADING` section; `summarize_review(artifact)` reads those back as plain text ({period, top_three, excerpt}) for the solo Briefing's 'This week's review' card (GET /today/weekly-review, see the today key). Evals: `workflow_weekly_review_001`."
     - "executive_reflection — Shift 5 recurring workflow. Fires once per day ~30 minutes before the morning brief (default 07:30 in the user's zone; an explicit PRINCIPAL_REFLECTION_TIME is read as UTC). The first workflow OE runs ON ITSELF — not for a department, not for the principal, but for its own org-coordination judgment. Three steps: (1) gather /today + /today/activity + recent open alerts, (2) single LLM call with the full outbound toolkit (schedule_followup, send_*_dm, send_department_message, send_company_broadcast, suggest_workflow, create_alert, etc.) bounded to ≤4 iterations — the model decides per signal whether to act now, notify the right audience via the persona's 'Choosing Who to Tell' rule, raise it for the morning brief, or ignore, (3) emit a short Markdown summary with a structured tool-call log. MEMORY: the context carries a YESTERDAY'S STANDUP block (the previous done run's artifact, capped at 1500 chars) and the prompt forbids re-acting on or re-notifying about anything listed there unless it changed; open alerts render with `alert_id`, the review verdict, note and recommended move. Reflection never closes alerts (the alert review does, with evidence) — the prompt does not instruct `ack_alert`. The artifact is stored via complete_run but NOT DM'd — the morning brief surfaces what was decided via /today/activity. This operationalizes the 'When You Notice Something on Your Own' persona section (Shift 1). SOLO: the role-neutral solo prompt, no team tools, a YOUR PRINCIPAL line instead of the roster — see routing.reflection_then_decide."
 
 artifacts:
