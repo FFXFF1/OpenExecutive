@@ -6059,8 +6059,23 @@ chat:
     unattended and private-to-principal turns, listed in TURN_OWN, and their
     dispatch rows are private. to_skill_md writes the open Agent Skills
     format (SKILL.md front matter name and description). 100 per person,
-    least recently used pruned; LEARNED_SKILLS_ENABLED. Next: the
-    conversation review writes and fixes skills from graded turns.
+    least recently used pruned; LEARNED_SKILLS_ENABLED.
+    Looking back (chat_review): turns that ran MIN_STEPS other tools or
+    opened a skill are marked JOB (learned_skills.job_turn, only when a skill
+    may be kept for that person in that chat); the grade's keep_how says
+    whether one is worth keeping (the chat didn't keep it) or fixing (a
+    followed skill's step failed or was corrected). Only then does the
+    fixing pass run for it (no new background run), with keep_skill (the
+    chat schema plus the JOB turn), the person's skill names and the text of
+    the skills those turns opened. from_outside/private skills are counted,
+    never named, and not overwritten unless the turn opened them; an opened
+    one is shown untrusted and queued as QUOTED (private only on a mail
+    chat's pass) and a skill kept after that is from_outside. Changes are
+    recorded under chat-review:<chat>, apart from the chat's own Undo. keep_from_look_back applies the chat's checks (own private
+    conversation, check_skill, a JOB turn or the same skill opened), notes
+    "Learned by looking back at a chat." on the change, marks it private /
+    from_outside like the chat would, and saves under the same name, so a fix
+    can be undone. At most 2 per review, as per reply.
     Outside text: a skill written on a turn that read anything from outside
     (mail, a web page, a file, quoted words; read_outside of the turn's
     outside_content record, or touched mail) is marked from_outside, and
