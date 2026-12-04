@@ -236,12 +236,19 @@
     if (aria) return aria;
     const by = el.getAttribute("aria-labelledby");
     if (by) {
-      const t = by.split(/\s+/).map((id) => document.getElementById(id)?.innerText || "").join(" ").trim();
+      const t = by.split(/\s+/).map((id) => (el.getRootNode()?.getElementById?.(id) || document.getElementById(id))?.innerText || "").join(" ").trim();
       if (t) return t;
     }
     if (el.labels && el.labels.length) return Array.from(el.labels).map((l) => l.innerText).join(" ");
+    // A box inside a component: the component often carries the label. The
+    // box's own placeholder comes first, as one component may hold several
+    // boxes; a button in a component keeps its own text.
+    const box = el.tagName === "INPUT" || el.tagName === "TEXTAREA";
+    const host = box && el.getRootNode && el.getRootNode().host;
+    const hostLabel = host && (host.getAttribute("label") || host.getAttribute("aria-label"));
     return (
       el.getAttribute("placeholder") ||
+      hostLabel ||
       el.innerText ||
       el.getAttribute("title") ||
       el.getAttribute("alt") ||
@@ -352,7 +359,8 @@
 
   function signInFields() {
     const inputs = [];
-    for (const el of document.querySelectorAll("input")) {
+    // Inside components too: some sites keep their sign-in boxes in them.
+    for (const el of OE.deepFind(document.documentElement, (x) => x.tagName === "INPUT", Infinity)) {
       if (el.disabled || el.readOnly || !visible(el)) continue;
       if (!TEXTLIKE.has(String(el.getAttribute("type") || "").toLowerCase())) continue;
       const kind = OE.signInFieldKind(attrs(el));
@@ -363,9 +371,11 @@
     // Its form, or for one outside any form the fields right around it.
     const all = inputs.map((f) => f.el);
     const areas = secrets.map((f) => f.el.form || OE.signInAreaOf(f.el, all, document.body)).filter(Boolean);
-    const inArea = (el) => (el.form ? areas.includes(el.form) : areas.some((a) => a.tagName !== "FORM" && a.contains(el)));
+    // A box inside a component has no form (el.form stays null across a
+    // shadow root), so a form around the components is an area like any box.
+    const inArea = (el) => (el.form ? areas.includes(el.form) : areas.some((a) => OE.composedContains(a, el)));
     const picked = OE.pickSignInFields(inputs.filter((f) => inArea(f.el)), MAX_FIELDS);
-    const typingIn = document.hasFocus() ? document.activeElement : null;
+    const typingIn = document.hasFocus() ? OE.deepActive(document) : null;
     const here = picked.find((f) => f.el === typingIn);
     return {
       fields: picked.map((f) => ({
@@ -380,7 +390,7 @@
   // What a step acts on: the focused element for a key, the element at a
   // point of the screenshot for click_at, else the one with that number.
   function targetOf(action, args) {
-    if (action === "key") return document.activeElement;
+    if (action === "key") return OE.deepActive(document);
     if (action === "click_at") return elementAt(args.cx, args.cy);
     return element(args.ref);
   }
@@ -418,15 +428,20 @@
     const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
     if (setter) setter.call(el, text);
     else el.value = text;
-    el.dispatchEvent(new Event("input", { bubbles: true }));
+    // composed: a box inside a component is heard outside it, as typing is.
+    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
   function pressEnter(el) {
-    const opts = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
+    const opts = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
     const go = el.dispatchEvent(new KeyboardEvent("keydown", opts));
     el.dispatchEvent(new KeyboardEvent("keypress", opts));
     el.dispatchEvent(new KeyboardEvent("keyup", opts));
+    // Only a box the form owns is sent here, as the browser does for a key a
+    // person presses. A box inside a component has no form of its own: the
+    // component hears Enter (composed) and sends the form itself, so sending
+    // it here too would send it twice.
     if (go && el.form && el.tagName === "INPUT") el.form.requestSubmit();
   }
 
@@ -471,7 +486,7 @@
       return { now: { ok: true, done: true } };
     }
     if (action === "key") {
-      const el = document.activeElement || document.body;
+      const el = OE.deepActive(document) || document.body;
       if (args.key === "Enter") return { now: { ok: true, done: true }, after: () => pressEnter(el) };
       if (args.key === "Backspace" && (el.tagName === "INPUT" || el.tagName === "TEXTAREA")) {
         if (OE.sensitiveField(attrs(el))) return { now: { ok: false, error: "That's a sensitive field. Ask them to do it." } };
@@ -479,12 +494,13 @@
         return { now: { ok: true, done: true } };
       }
       if (args.key === "Tab") {
-        const all = Array.from(document.querySelectorAll(INTERACTIVE)).filter(visible);
+        // In page order, boxes inside components too, as a person's Tab goes.
+        const all = OE.deepFind(document.documentElement, (x) => x.matches(INTERACTIVE) && visible(x), Infinity);
         const i = all.indexOf(el);
         all[(i + 1) % Math.max(1, all.length)]?.focus();
         return { now: { ok: true, done: true } };
       }
-      const opts = { key: args.key, code: args.key, bubbles: true, cancelable: true };
+      const opts = { key: args.key, code: args.key, bubbles: true, cancelable: true, composed: true };
       el.dispatchEvent(new KeyboardEvent("keydown", opts));
       el.dispatchEvent(new KeyboardEvent("keyup", opts));
       return { now: { ok: true, done: true } };
@@ -616,10 +632,12 @@
       if (r.top > innerHeight || r.left > innerWidth) return;
       out.push({ x: r.left - 2, y: r.top - 2, w: r.width + 4, h: r.height + 4 });
     };
-    for (const el of document.querySelectorAll("input, textarea")) {
+    // Inside components too, as the sign-in list finds them.
+    // No cap: a mask must reach every field, however long the page.
+    for (const el of OE.deepFind(document.documentElement, (x) => x.tagName === "INPUT" || x.tagName === "TEXTAREA", Infinity)) {
       if (OE.sensitiveField(attrs(el))) add(el);
     }
-    for (const el of document.querySelectorAll("iframe")) {
+    for (const el of OE.deepFind(document.documentElement, (x) => x.tagName === "IFRAME", Infinity)) {
       if (OE.paymentFrame(el.src, el.title || el.name)) add(el);
     }
     return out.slice(0, 200);
@@ -630,7 +648,8 @@
   /** Whether a sign-in form is on the page now (a password, a code, an
    * account name a sign-in asks for first). */
   function hasSignIn() {
-    for (const el of document.querySelectorAll("input:not([type=hidden])")) {
+    for (const el of OE.deepFind(document.documentElement, (x) => x.tagName === "INPUT", Infinity)) {
+      if (String(el.getAttribute("type") || "").toLowerCase() === "hidden") continue;
       if (visible(el) && OE.signInField(attrs(el))) return true;
     }
     return false;

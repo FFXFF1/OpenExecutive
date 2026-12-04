@@ -116,6 +116,84 @@ test("a sign-in outside any form takes only the fields right around it", () => {
   assert.equal(OE.signInAreaOf(onPage, [search, onPage], body), onPage);
 });
 
+// A page built of components: each box sits in its own shadow root, inside
+// a host element in the page (as on Reddit's sign-in page).
+function el(tag, parent = null) {
+  const n = { tagName: tag, children: [], parentElement: null, parentNode: parent, shadowRoot: null };
+  if (parent) {
+    parent.children.push(n);
+    if (!parent.host) n.parentElement = parent;
+  }
+  return n;
+}
+function shadow(host) {
+  const root = { host, children: [], activeElement: null };
+  host.shadowRoot = root;
+  return root;
+}
+
+test("boxes a component shows through its slot come where the slot is", () => {
+  const html = el("HTML");
+  const host = el("LOGIN-CARD", el("BODY", html));
+  const user = el("INPUT", host); // the page's own box, given to the component
+  const inside = shadow(host);
+  const slot = el("SLOT", inside);
+  slot.assignedElements = () => [user];
+  const pass = el("INPUT", inside);
+  const found = OE.deepFind(html, (x) => x.tagName === "INPUT");
+  assert.ok(found.length === 2 && found[0] === user && found[1] === pass, "user box first, where the page shows it");
+});
+
+test("a closed component's boxes are found too, where the browser lets the extension in", () => {
+  const html = el("HTML");
+  const host = el("CARD-FIELD", el("BODY", html));
+  const closed = { host, children: [], activeElement: null };
+  const card = el("INPUT", closed);
+  assert.equal(OE.deepFind(html, (x) => x.tagName === "INPUT").length, 0, "the page alone can't see in");
+  sandbox.chrome = { dom: { openOrClosedShadowRoot: (x) => (x === host ? closed : null) } };
+  try {
+    const found = OE.deepFind(html, (x) => x.tagName === "INPUT");
+    assert.ok(found.length === 1 && found[0] === card, "masked like any other box");
+    closed.activeElement = card;
+    assert.equal(OE.deepActive({ activeElement: host }), card);
+  } finally {
+    delete sandbox.chrome;
+  }
+});
+
+test("sign-in boxes inside components are found, in page order, with their sign-in area", () => {
+  const html = el("HTML");
+  const body = el("BODY", html);
+  const search = el("INPUT", el("HEADER", body));
+  const card = el("FORM-CARD", body);
+  const userHost = el("FACEPLATE-TEXT-INPUT", card);
+  const user = el("INPUT", shadow(userHost));
+  const passHost = el("FACEPLATE-TEXT-INPUT", card);
+  const pass = el("INPUT", el("DIV", shadow(passHost)));
+  const found = OE.deepFind(html, (x) => x.tagName === "INPUT");
+  assert.equal(found.length, 3);
+  assert.ok(found[0] === search && found[1] === user && found[2] === pass, "in page order");
+  assert.equal(OE.composedParent(user), userHost);
+  assert.ok(OE.composedContains(card, pass) && !OE.composedContains(userHost, pass));
+  const area = OE.signInAreaOf(pass, found, body);
+  assert.equal(area, card, "the box holding both components, not the page");
+  assert.ok(OE.composedContains(area, user) && !OE.composedContains(area, search));
+  // The keyboard is in the password box: the page names only its component.
+  passHost.shadowRoot.activeElement = pass;
+  assert.equal(OE.deepActive({ activeElement: passHost }), pass);
+  assert.equal(OE.deepActive({ activeElement: search }), search);
+  // Components inside a <form>: their boxes have no form, and the form
+  // around them is their area.
+  const form = el("FORM", body);
+  const emailHost = el("SL-INPUT", form);
+  const email = el("INPUT", el("DIV", el("DIV", shadow(emailHost))));
+  const pwHost = el("SL-INPUT", form);
+  const pw = el("INPUT", el("DIV", el("DIV", el("DIV", shadow(pwHost)))));
+  const inForm = OE.signInAreaOf(pw, [email, pw], body);
+  assert.equal(inForm, form);
+  assert.ok(OE.composedContains(inForm, email) && OE.composedContains(inForm, pw));
+});
+
 test("a checkout form has no sign-in fields; a sign-in form keeps its password past the limit", () => {
   const text = (n) => ({ n, kind: "text" });
   // Card fields are never listed, so what is left has no password or code.
@@ -133,10 +211,26 @@ test("a page's sign-in fields are listed by number, label and kind, never by wha
   const listing = content.slice(content.indexOf("function refOf"), content.indexOf("// What a step acts on"));
   assert.ok(!listing.includes("look();"), "listing them leaves a look's numbers as they were");
   assert.ok(listing.includes("OE.signInFieldKind(") && listing.includes("OE.pickSignInFields(") && listing.includes("OE.signInAreaOf("));
-  assert.ok(listing.includes('a.tagName !== "FORM"'), "a fieldset outside a form is an area like any box");
+  assert.ok(listing.includes("areas.some((a) => OE.composedContains(a, el))"), "a box with no form: any area holding it, a form around components too");
   assert.ok(!/\.value\b/.test(listing), "never reads a field's value");
   assert.ok(content.includes('if (action === "fields") return { now: { ok: true, url: location.href, ...signInFields() } };'));
-  assert.ok(listing.includes("document.hasFocus() ? document.activeElement : null"), "says where the keyboard really types");
+  assert.ok(listing.includes("document.hasFocus() ? OE.deepActive(document) : null"), "says where the keyboard really types");
+  assert.ok(listing.includes('OE.deepFind(document.documentElement, (x) => x.tagName === "INPUT", Infinity)'), "finds boxes inside components");
+  assert.ok(!content.includes("document.activeElement"), "every key goes to the box the keyboard is in, inside components too");
+  const keys = content.slice(content.indexOf("function setValue"), content.indexOf("function click("));
+  assert.equal((keys.match(/composed: true/g) || []).length, 2, "typing and Enter are heard outside the component the box is in");
+  assert.ok(keys.includes('if (go && el.form && el.tagName === "INPUT") el.form.requestSubmit();'), "Enter sends only a form the box belongs to");
+  assert.ok(!keys.includes("OE.composedParent("), "never a form around a component, which sends it itself: once, not twice");
+  assert.ok(content.includes("{ key: args.key, code: args.key, bubbles: true, cancelable: true, composed: true }"), "other keys too");
+  assert.ok(content.includes("OE.deepFind(document.documentElement, (x) => x.matches(INTERACTIVE) && visible(x), Infinity)"), "Tab goes on to the next box inside components too");
+  const masking = content.slice(content.indexOf("function masks()"), content.indexOf("let handBar"));
+  assert.ok(!masking.includes("document.querySelectorAll(\"input"), "masks and the sign-in check look inside components too");
+  assert.equal((masking.match(/OE\.deepFind\(document\.documentElement[^\n]*, Infinity\)\)/g) || []).length, 3, "with no cap on a mask");
+  assert.ok(!masking.includes('document.querySelectorAll("iframe")'), "card frames inside components are masked too");
+  assert.ok(content.includes("el.getRootNode()?.getElementById?.(id) || document.getElementById(id)"), "a label inside the component names its box");
+  const naming = content.slice(content.indexOf("function labelOf"), content.indexOf("function nameOf"));
+  assert.ok(naming.indexOf('el.getAttribute("placeholder")') < naming.indexOf("hostLabel ||"), "a box's own placeholder before its component's label, as one component may hold several boxes");
+  assert.ok(naming.includes('const host = box && el.getRootNode'), "only a box takes its component's label; a button keeps its own text");
   const background = readFileSync(new URL("../../extension/background.js", import.meta.url), "utf8");
   assert.ok(background.includes('const SHOWS = new Set(["look", "scroll", "point", "fields"]);'), "listing them changes nothing on the page");
 });
