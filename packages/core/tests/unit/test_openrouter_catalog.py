@@ -451,3 +451,16 @@ def test_openrouter_provider_resolves_specs_by_rule(
     assert not spec.supports_thinking
     assert spec.supports_web_search
     assert spec.supports_tool_use
+
+
+def test_default_catalog_offers_the_open_model_makers_with_names() -> None:
+    """The picker lists the open-model makers whose models can use tools
+    (Qwen, Kimi, GLM, MiniMax, Mistral) beside the original six, and each
+    default maker shows a readable group name, not its raw prefix."""
+    from openexecutive.config import _DEFAULT_OPENROUTER_CATALOG_PROVIDERS
+
+    for maker in ("qwen", "moonshotai", "z-ai", "minimax", "mistralai"):
+        assert maker in _DEFAULT_OPENROUTER_CATALOG_PROVIDERS
+    assert len(set(_DEFAULT_OPENROUTER_CATALOG_PROVIDERS)) == len(_DEFAULT_OPENROUTER_CATALOG_PROVIDERS)
+    for maker in _DEFAULT_OPENROUTER_CATALOG_PROVIDERS:
+        assert maker in registry_mod._PROVIDER_LABELS, maker

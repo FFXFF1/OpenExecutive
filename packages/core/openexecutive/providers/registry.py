@@ -357,6 +357,9 @@ _PROVIDER_LABELS: dict[str, str] = {
     "x-ai": "xAI",
     "mistralai": "Mistral",
     "qwen": "Qwen",
+    "moonshotai": "Moonshot (Kimi)",
+    "z-ai": "Z.ai (GLM)",
+    "minimax": "MiniMax",
     "local": "Local",
 }
 # ``anthropic/claude-opus-4.8`` → family ``opus``, version ``4.8``.

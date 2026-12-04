@@ -70,6 +70,11 @@ _DEFAULT_OPENROUTER_CATALOG_PROVIDERS: tuple[str, ...] = (
     "meta-llama",
     "deepseek",
     "x-ai",
+    "qwen",
+    "moonshotai",
+    "z-ai",
+    "minimax",
+    "mistralai",
 )
 # Six hours: OpenRouter adds models a few times a month, so anything tighter
 # is wasted requests; a restart also refreshes.
