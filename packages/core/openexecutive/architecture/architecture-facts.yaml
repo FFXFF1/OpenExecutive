@@ -3389,6 +3389,13 @@ memory:
       never a teammate's notes. A run that used any is private_to_principal
       (the run history keeps PRIVATE_RUN_ARTIFACT) and the note ids with
       their state enter the fingerprint.
+    - Take-on Hide learning (briefing.take_on.turned_down_kinds): Not useful
+      twice on one kind within MUTE_DAYS (7) rests that kind for that week.
+      Of the kinds the daily pass offered that week, KEEP_OPEN (2) always
+      stay on offer (the ones turned down longest ago); watch neither holds
+      a place nor takes one first, since watch suggestions are never
+      quieted, so the list never goes empty. Topic
+      memory (about_already) still keeps turned-down ideas away for 30 days.
     - First look (briefing.first_look) learns from a person's own mail once,
       the first time they turn Act as me on with their mailbox connected (and,
       once, for anyone who already had it on when it shipped): their

@@ -22,8 +22,9 @@ sets those hooks, and everything else stays as it is here.
 One state table records what each person did with each offer: Do it (its
 run, and what came of it), Or tell me (the offer as they changed it), and
 Hide with a reason. Hide learns across the whole list: a kind of step
-turned down as not useful twice in ``LEARN_DAYS`` stops being offered for
-that long; Already done keeps that offer away; Later holds it for
+turned down as not useful twice in ``MUTE_DAYS`` rests for that long, and
+at least ``KEEP_OPEN`` kinds always stay on offer, so the list never goes
+quiet for good; Already done keeps that offer away; Later holds it for
 ``LATER_DAYS``. And whatever was turned down, done or set aside is
 remembered by what it is about, not by its words (``close_to``): the same
 idea, reworded or offered as another kind of step, is never offered again
@@ -91,10 +92,17 @@ KEEP_DAYS = 3
 DONE_DAYS = 1
 # Later holds an offer for a week.
 LATER_DAYS = 7
-# Not useful twice on one kind of step, within this many days, stops that
-# kind for as long.
+# How far back what was done or turned down is remembered.
 LEARN_DAYS = 30
+# Not useful twice on one kind of step, within this many days, rests that
+# kind until those marks are older than that.
+MUTE_DAYS = 7
 LEARN_AFTER = 2
+# However many kinds were turned down, this many of the kinds the daily pass
+# writes (not watch, whose suggestions are never quieted) stay on offer: the
+# ones turned down longest ago. Resting every kind would leave the list empty
+# with nothing to learn from.
+KEEP_OPEN = 2
 # A run still "working" past ``config.background_turn_limit`` lost its turn
 # (a restart). It may have done part of the step, so its chat is the place to look.
 STALE_OUTCOME = "It stopped before it finished. Check its chat before trying again."
@@ -565,20 +573,43 @@ def _ensure(conn: sqlite3.Connection, person: str, key: str, kind: str, now: dat
 
 def turned_down_kinds(email: str, *, db_path: Path | None = None, now: datetime | None = None) -> set[str]:
     """Kinds of step this person called not useful ``LEARN_AFTER`` times in
-    the last ``LEARN_DAYS``: none of that kind is offered for now."""
+    the last ``MUTE_DAYS``: none of that kind is offered for now. Of the
+    kinds this person was offered in that time (some, like a meeting or an
+    app step, only come with a calendar or a connected app), the ``KEEP_OPEN`` turned
+    down longest ago (or never) stay out of it."""
     now = now or _now()
-    since = (now - timedelta(days=LEARN_DAYS)).isoformat()
+    since = (now - timedelta(days=MUTE_DAYS)).isoformat()
     try:
         with _connect(db_path) as conn:
             rows = conn.execute(
-                f"SELECT kind, COUNT(*) AS n FROM {STATE_TABLE} "  # noqa: S608 — constant table name
+                f"SELECT kind, COUNT(*) AS n, MAX(hidden_at) AS last FROM {STATE_TABLE} "  # noqa: S608 — constant table name
                 "WHERE person = ? AND hidden_reason = 'not_useful' AND hidden_at >= ? GROUP BY kind",
                 (who(email), since),
             ).fetchall()
+            offered = {
+                r["kind"]
+                for r in conn.execute(
+                    f"SELECT DISTINCT kind FROM {STATE_TABLE} "  # noqa: S608 — constant table name
+                    "WHERE person = ? AND (first_seen >= ? OR hidden_at >= ?)",
+                    (who(email), since, since),
+                ).fetchall()
+                # Watch suggestions are never quieted, so watch keeps no place open.
+                if r["kind"] in KINDS and r["kind"] != "watch"
+            }
     except (sqlite3.Error, OSError):
         logger.warning("take_on: couldn't read what was turned down", exc_info=True)
         return set()
-    return {r["kind"] for r in rows if int(r["n"]) >= LEARN_AFTER and r["kind"]}
+    # Newest turned down first, so the ones left open are the oldest. Watch
+    # suggestions are never quieted (``offers_for``), so watch goes last and
+    # never takes a rest from a kind it would actually hide.
+    rested = sorted(
+        ((r["kind"] != "watch", str(r["last"]), r["kind"])
+         for r in rows if int(r["n"]) >= LEARN_AFTER and r["kind"] in KINDS),
+        reverse=True,
+    )
+    # With ``KEEP_OPEN`` kinds or fewer offered so far, none rests.
+    most = max(len(offered) - KEEP_OPEN, 0)
+    return {kind for _, _, kind in rested[:most]}
 
 
 def recent_titles(email: str, *, db_path: Path | None = None, days: int = LEARN_DAYS) -> dict[str, list[str]]:
