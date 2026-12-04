@@ -10,6 +10,7 @@ Routes:
   GET    /memories/skills/{id}/skill-md   — one skill as a SKILL.md (Agent Skills format)
   PATCH  /memories/skills/{id}            — change it to their own wording
   POST   /memories/skills/{id}/undo       — put back what the latest change replaced
+  POST   /memories/skills/{id}/bring-back — offer a set-aside skill again
   DELETE /memories/skills/{id}            — remove it
 """
 from __future__ import annotations
@@ -48,6 +49,9 @@ class SkillOut(BaseModel):
     updated_at: str
     uses: int
     last_used_at: str | None
+    # When the look-back set it aside (the jobs that followed it kept going
+    # wrong); None while it is in use.
+    retired_at: str | None = None
     changes: list[SkillChangeOut] = []
 
 
@@ -84,7 +88,7 @@ def _with_changes(skill_id: int, person_id: int) -> SkillOut:
 async def list_learned_skills(request: Request) -> SkillsOut:
     person = _caller(request)
     assert person.id is not None
-    return SkillsOut(skills=[_skill(r) for r in learned_skills.list_skills(person.id)])
+    return SkillsOut(skills=[_skill(r) for r in learned_skills.list_skills(person.id, set_aside=True)])
 
 
 @router.get("/memories/skills/{skill_id}", response_model=SkillOut)
@@ -122,6 +126,17 @@ async def edit_learned_skill(request: Request, skill_id: int, body: SkillEdit,
     if row is None:
         raise _refuse(404, "not_found", _GONE)
     _audit("learned_skill_edited", f"Person {person.id} edited one of their skills",
+           {"person_id": person.id, "skill_id": skill_id})
+    return _with_changes(skill_id, person.id)
+
+
+@router.post("/memories/skills/{skill_id}/bring-back", response_model=SkillOut)
+async def bring_back_learned_skill(request: Request, skill_id: int) -> SkillOut:
+    person = _caller(request)
+    assert person.id is not None
+    if learned_skills.bring_back(skill_id, person_id=person.id) is None:
+        raise _refuse(404, "not_found", _GONE)
+    _audit("learned_skill_brought_back", f"Person {person.id} brought back one of their skills",
            {"person_id": person.id, "skill_id": skill_id})
     return _with_changes(skill_id, person.id)
 

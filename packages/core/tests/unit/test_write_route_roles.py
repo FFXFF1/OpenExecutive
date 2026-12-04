@@ -150,7 +150,7 @@ EVERYONE: frozenset[tuple[str, str]] = frozenset({
     ("DELETE", "/memories/reflection/lessons/{lesson_id}"),
     # A person's own skills (How I do things).
     ("PATCH", "/memories/skills/{skill_id}"), ("DELETE", "/memories/skills/{skill_id}"),
-    ("POST", "/memories/skills/{skill_id}/undo"),
+    ("POST", "/memories/skills/{skill_id}/undo"), ("POST", "/memories/skills/{skill_id}/bring-back"),
     ("DELETE", "/memories/reflection/misses/{miss_id}"),
     ("DELETE", "/memories/worked-out/{figure_id}"), ("PATCH", "/memories/worked-out/{figure_id}"),
     # Cards, approvals and the work in front of each person.

@@ -6076,6 +6076,13 @@ chat:
     "Learned by looking back at a chat." on the change, marks it private /
     from_outside like the chat would, and saves under the same name, so a fix
     can be undone. At most 2 per review, as per reply.
+    Setting aside: the review counts each graded turn (fine/miss) toward the
+    skills it opened (note_outcome, own person's only), like lessons'
+    note_outcome; after RETIRE_AFTER (5) graded turns with more misses than
+    fine, retired_at is set: not offered, open_skill says not found, listed
+    under "Stopped using" with Bring back (POST /memories/skills/{id}/bring-back).
+    New steps (keep, edit, undo) reset the counts and clear it. Counts are
+    never shown (Rufus 2026-12-04: not helpful to people).
     Outside text: a skill written on a turn that read anything from outside
     (mail, a web page, a file, quoted words; read_outside of the turn's
     outside_content record, or touched mail) is marked from_outside, and

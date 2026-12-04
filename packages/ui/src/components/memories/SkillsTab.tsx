@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import Button from "@/components/ui/Button";
 import { PageSpinner } from "@/components/ui/Spinner";
 import {
+  bringBackLearnedSkill,
   editLearnedSkill,
   forgetLearnedSkill,
   getLearnedSkill,
@@ -23,7 +24,9 @@ const LINE_MAX = 240;
 // the signed-in person (memory.learned_skills), each with its steps, what to
 // watch out for, how it checks it worked, and what changed in it. Theirs
 // alone; each can be edited, its latest change undone, or removed. Removing
-// asks on the row itself, not in a browser dialog.
+// asks on the row itself, not in a browser dialog. The ones I stopped using
+// (the jobs that followed them kept going wrong) are listed apart, each with
+// Bring back.
 
 const NOTHING_YET =
   "Nothing here yet. When I finish a job that takes a few steps, I keep how I did it here, so the next time goes quicker.";
@@ -60,16 +63,33 @@ export default function SkillsTab() {
   }
   if (skills.length === 0) return <EmptyState message={NOTHING_YET} />;
 
+  const row = (s: LearnedSkill) => (
+    <SkillRow
+      key={s.id}
+      skill={s}
+      onChanged={(next) => setSkills((rows) => (rows ?? []).map((r) => (r.id === next.id ? next : r)))}
+      onRemoved={() => setSkills((rows) => (rows ?? []).filter((r) => r.id !== s.id))}
+    />
+  );
+  const inUse = skills.filter((s) => !s.retired_at);
+  const setAside = skills.filter((s) => s.retired_at);
+
   return (
-    <div className="divide-y divide-line">
-      {skills.map((s) => (
-        <SkillRow
-          key={s.id}
-          skill={s}
-          onChanged={(next) => setSkills((rows) => (rows ?? []).map((r) => (r.id === next.id ? next : r)))}
-          onRemoved={() => setSkills((rows) => (rows ?? []).filter((r) => r.id !== s.id))}
-        />
-      ))}
+    <div>
+      {inUse.length > 0 ? (
+        <div className="divide-y divide-line">{inUse.map(row)}</div>
+      ) : (
+        <EmptyState message={setAside.length > 0 ? "None in use right now." : NOTHING_YET} />
+      )}
+      {setAside.length > 0 && (
+        <div className="mt-6">
+          <h3 className="text-sm font-semibold text-fg-muted">Stopped using</h3>
+          <p className="text-sm text-fg-muted mt-0.5">
+            The jobs that followed these kept going wrong, so I don&apos;t use them now. Bring one back to use it again.
+          </p>
+          <div className="divide-y divide-line">{setAside.map(row)}</div>
+        </div>
+      )}
     </div>
   );
 }
@@ -100,7 +120,7 @@ function SkillRow({
   const [error, setError] = useState<string | null>(null);
 
   const shown = full ?? skill;
-  const badge = skillBadge(shown);
+  const badge = shown.retired_at ? null : skillBadge(shown);
 
   const run = async (what: () => Promise<void>, fallback: string) => {
     setBusy(true);
@@ -140,6 +160,9 @@ function SkillRow({
       }
     }, "Couldn't undo it.");
 
+  const bringBack = () =>
+    run(async () => changed(await bringBackLearnedSkill(skill.id)), "Couldn't bring it back.");
+
   const remove = () =>
     run(async () => {
       await forgetLearnedSkill(skill.id);
@@ -170,7 +193,9 @@ function SkillRow({
           {badge && <Badge text={badge} />}
         </div>
         <div className="text-sm text-fg-muted mt-0.5 break-words">{shown.when_to_use}</div>
-        <div className="text-sm text-fg-muted mt-0.5">{skillUseLine(shown)}</div>
+        <div className="text-sm text-fg-muted mt-0.5">
+          {shown.retired_at ? `Stopped using it ${shortWhen(shown.retired_at)}` : skillUseLine(shown)}
+        </div>
       </button>
 
       {open && (
@@ -252,6 +277,11 @@ function SkillRow({
               </>
             ) : (
               <>
+                {shown.retired_at && (
+                  <Button variant="primary" size="sm" className="!h-10" disabled={busy} onClick={() => void bringBack()}>
+                    Bring back
+                  </Button>
+                )}
                 <Button variant="secondary" size="sm" className="!h-10" disabled={busy || !full} onClick={() => setEditing(true)}>
                   Edit
                 </Button>

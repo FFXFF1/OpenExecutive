@@ -154,7 +154,7 @@ def _open_skill(tool_input: dict[str, Any]) -> str:
             or not _their_own_turn(session, person_id)):
         return json.dumps({"status": "not_found", "message": "No skill of this person's by that id."})
     skill = learned_skills.get_skill(skill_id, person_id=person_id)
-    if skill is None:
+    if skill is None or skill.get("retired_at"):
         return json.dumps({"status": "not_found", "message": "No skill of this person's by that id."})
     if skill.get("private"):
         # Kept on a turn that touched their mailbox: this turn becomes private

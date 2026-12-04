@@ -714,3 +714,16 @@ def test_renaming_a_skill_to_another_ones_name_says_so() -> None:
     with pytest.raises(ValueError, match="already have one by that name"):
         ls.edit_skill(water, person_id=1, changes={"name": "Pay the power bill"})
     assert ls.edit_skill(water, person_id=1, changes={"name": "Check the water bill online"}) is not None
+
+
+def test_a_set_aside_skill_is_listed_and_brought_back_by_its_person(client: TestClient, ids: dict[str, int]) -> None:
+    mine = _save(ids["principal"])
+    for _ in range(ls.RETIRE_AFTER):
+        ls.note_outcome(ids["principal"], ["Pay the power bill"], "miss")
+    [listed] = client.get("/memories/skills", headers=OWNER).json()["skills"]
+    assert listed["id"] == mine and listed["retired_at"]
+    assert "fine_after" not in listed and "miss_after" not in listed
+    assert client.post(f"/memories/skills/{mine}/bring-back", headers=TEAMMATE).status_code == 404
+    res = client.post(f"/memories/skills/{mine}/bring-back", headers=OWNER)
+    assert res.status_code == 200 and res.json()["retired_at"] is None
+    assert ls.skills_for(ids["principal"], "please pay the power bill")

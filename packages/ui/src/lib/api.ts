@@ -8365,6 +8365,9 @@ export interface LearnedSkill {
   updated_at: string;
   uses: number;
   last_used_at: string | null;
+  /** When I stopped using it (the jobs that followed it kept going wrong);
+   *  null while in use. */
+  retired_at?: string | null;
   changes: LearnedSkillChange[];
 }
 
@@ -8417,6 +8420,13 @@ export async function undoLearnedSkill(
     which.changeId !== undefined ? `?change_id=${which.changeId}` : which.expected !== undefined ? `?expected=${which.expected}` : "";
   const res = await fetch(`${API_BASE}/memories/skills/${id}/undo${query}`, { method: "POST" });
   if (!res.ok) throw await learnedSkillError(res, "Couldn't undo it.");
+  return res.json();
+}
+
+/** Use a skill I stopped using again. */
+export async function bringBackLearnedSkill(id: number): Promise<LearnedSkill> {
+  const res = await fetch(`${API_BASE}/memories/skills/${id}/bring-back`, { method: "POST" });
+  if (!res.ok) throw await learnedSkillError(res, "Couldn't bring it back.");
   return res.json();
 }
 
