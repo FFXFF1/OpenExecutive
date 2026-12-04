@@ -3017,6 +3017,7 @@ async def _run_principal_brief(action: ScheduledAction, now: datetime) -> None:
         complete_run,
         create_run,
         fail_run,
+        keep_private_artifact,
         stored_artifact,
     )
 
@@ -3088,6 +3089,8 @@ async def _run_principal_brief(action: ScheduledAction, now: datetime) -> None:
             stored_artifact(artifact, private_to_principal=private_to_principal)
             or "(no artifact)",
         )
+        # The principal's own copy, for their Documents page.
+        keep_private_artifact(run_id, artifact, private_to_principal=private_to_principal)
 
         held_text: str = ""
         quiet_held: list[int] = []

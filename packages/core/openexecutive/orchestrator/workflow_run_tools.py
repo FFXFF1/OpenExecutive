@@ -423,6 +423,7 @@ async def handle_run_workflow(tool_input: dict[str, Any]) -> str:
         complete_run,
         create_run,
         fail_run,
+        keep_private_artifact,
         stored_artifact,
     )
     from openexecutive.workflows.wait_for_human import WaitForHumanEvent
@@ -612,6 +613,7 @@ async def handle_run_workflow(tool_input: dict[str, Any]) -> str:
         complete_run(
             run_id, stored_artifact(artifact, private_to_principal=private_to_principal)
         )
+        keep_private_artifact(run_id, artifact, private_to_principal=private_to_principal)
     _audit(
         "run_workflow", "write", True,
         f"run_workflow {name} ok run_id={run_id}",

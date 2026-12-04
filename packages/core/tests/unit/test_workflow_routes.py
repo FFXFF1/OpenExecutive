@@ -854,7 +854,9 @@ class _PrivateBriefWorkflow(_GateRouteWorkflow):
 def test_http_run_keeps_a_private_artifact_out_of_run_history(temp_db: Path) -> None:
     """The stream carries the text to the caller; the shared run history keeps
     a stand-in, as the scheduler and the chat tool do."""
-    from openexecutive.workflows.persistence import PRIVATE_RUN_ARTIFACT
+    from types import SimpleNamespace
+
+    from openexecutive.workflows.persistence import PRIVATE_RUN_ARTIFACT, private_artifact
 
     with patch("openexecutive.workflows.persistence.DB_PATH", temp_db), \
          patch("openexecutive.api.routes.workflows.create_run",
@@ -863,6 +865,7 @@ def test_http_run_keeps_a_private_artifact_out_of_run_history(temp_db: Path) -> 
                side_effect=lambda **kw: complete_run(db_path=temp_db, **kw)), \
          patch("openexecutive.api.routes.workflows.get_workflow",
                lambda name: _PrivateBriefWorkflow()), \
+         patch("openexecutive.people.registry.get_principal", lambda: SimpleNamespace(id=7)), \
          TestClient(create_app()) as c:
         r = c.post("/workflows/private_brief/runs", json={"topic": "x"})
     events = _sse_events(r.text)
@@ -872,6 +875,8 @@ def test_http_run_keeps_a_private_artifact_out_of_run_history(temp_db: Path) -> 
     run = get_run(run_id, db_path=temp_db)
     assert run is not None and run["status"] == "done"
     assert run["artifact"] == PRIVATE_RUN_ARTIFACT
+    # The principal's own copy, for their Documents page.
+    assert private_artifact(run_id, 7, db_path=temp_db) == "PRIVATE TEXT"
 
 
 class _CrashingWorkflow(_GateRouteWorkflow):

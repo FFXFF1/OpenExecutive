@@ -53,6 +53,7 @@ from openexecutive.workflows.persistence import (
     fail_run,
     get_run,
     initialize_runs_db,
+    keep_private_artifact,
     list_runs,
     run_visible_to,
     stored_artifact,
@@ -854,6 +855,7 @@ async def start_workflow_run(name: str, request: Request) -> StreamingResponse:
                     run_id=run_id,
                     artifact=stored_artifact(artifact, private_to_principal=private_to_principal),
                 )
+                keep_private_artifact(run_id, artifact, private_to_principal=private_to_principal)
                 yield _sse({"type": "done", "run_id": run_id})
             else:
                 fail_run(run_id=run_id, error="Workflow finished without producing an artifact")

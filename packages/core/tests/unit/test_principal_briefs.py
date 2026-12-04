@@ -817,6 +817,9 @@ def test_a_private_brief_is_delivered_whole_but_kept_out_of_run_history(
         delivered.append(text)
         return runner.PrincipalDelivery(True, "discord_dm → 1", "delivered", "discord_dm")
 
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("openexecutive.people.registry.get_principal", lambda: SimpleNamespace(id=7))
     _run_brief(tmp_path, monkeypatch, workflow=_Private(), deliver=_deliver)
 
     assert seen_flag == [True]
@@ -825,6 +828,8 @@ def test_a_private_brief_is_delivered_whole_but_kept_out_of_run_history(
     runs = wf_persistence.list_runs(workflow_name="morning_brief")
     stored = wf_persistence.get_run(runs[0]["run_id"])
     assert stored is not None and stored["artifact"] == wf_persistence.PRIVATE_RUN_ARTIFACT
+    # The principal's own copy, for their Documents page.
+    assert wf_persistence.private_artifact(runs[0]["run_id"], 7) == "PRIVATE BRIEF"
 
 
 def test_a_delivered_brief_is_recorded_as_a_brief_not_as_work_done(
