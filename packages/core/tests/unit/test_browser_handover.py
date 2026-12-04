@@ -698,3 +698,84 @@ def test_no_chat_ask_while_the_browser_isnt_connected(chat_turn: None, monkeypat
     assert browser_tools.hand_over_asks(
         [{"id": "t1", "name": "browser_hand_over", "input": {"need": "sign in"}}], "s1"
     ) == []
+
+
+def test_the_chats_sign_in_form_reads_and_fills_only_its_own_open_hand_over(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = client.pid  # type: ignore[attr-defined]
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def extension(person_id: int, action: str, args: dict[str, Any], **_: Any) -> dict[str, Any]:
+        assert person_id == pid
+        sent.append((action, args))
+        if action == "signin_fields":
+            return {"ok": True, "url": "https://www.vrbo.com/login", "fields": [
+                {"ref": 4, "label": "Email", "kind": "email"},
+                {"ref": "x", "label": "bad", "kind": "email"},
+                {"ref": 5, "label": "Card", "kind": "card"},
+            ]}
+        return {"ok": True, "done": True, "filled": 1}
+
+    monkeypatch.setattr(browser_relay, "run", extension)
+    handover = browser_handover.start(pid, "sign in to Vrbo")
+    got = client.get(f"/browser/hand-over/{handover.id}/fields").json()
+    assert got == {"ok": True, "site": "vrbo.com", "fields": [{"ref": 4, "kind": "email", "label": "Email"}]}
+    assert sent[-1] == ("signin_fields", {"id": handover.id})
+
+    filled = client.post(f"/browser/hand-over/{handover.id}/fill", json={
+        "site": "vrbo.com", "fields": [{"ref": 4, "label": "Email", "kind": "email", "value": "dana@example.com"}],
+    })
+    assert filled.json() == {"ok": True, "filled": 1}
+    action, args = sent[-1]
+    assert action == "signin_fill" and args["site"] == "vrbo.com" and args["submit"] is True
+    assert args["fields"] == [{"ref": 4, "kind": "email", "label": "Email", "value": "dana@example.com"}]
+    # What was typed is never in the answer.
+    assert "dana@example.com" not in filled.text
+    # A partly filled sign-in is never sent (an empty or overlong answer).
+    sent.clear()
+    partly = client.post(f"/browser/hand-over/{handover.id}/fill", json={"site": "vrbo.com", "fields": [
+        {"ref": 4, "label": "Email", "kind": "email", "value": "dana@example.com"},
+        {"ref": 5, "label": "Password", "kind": "password", "value": "x" * 301},
+    ]})
+    assert partly.status_code == 422 and sent == []
+
+
+def test_a_long_sign_in_label_comes_back_whole_so_the_fill_matches_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = client.pid  # type: ignore[attr-defined]
+    long_label = "Email address or mobile phone number associated with your a" + "\u2026"
+    sent: list[dict[str, Any]] = []
+
+    async def extension(person_id: int, action: str, args: dict[str, Any], **_: Any) -> dict[str, Any]:
+        sent.append(args)
+        if action == "signin_fields":
+            return {"ok": True, "url": "https://example.com/", "fields": [{"ref": 1, "label": long_label, "kind": "email"}]}
+        return {"ok": True, "done": True, "filled": 1}
+
+    monkeypatch.setattr(browser_relay, "run", extension)
+    handover = browser_handover.start(pid, "sign in")
+    field = client.get(f"/browser/hand-over/{handover.id}/fields").json()["fields"][0]
+    assert field["label"] == long_label
+    client.post(f"/browser/hand-over/{handover.id}/fill", json={"site": "example.com", "fields": [{**field, "value": "x@y.z"}]})
+    assert sent[-1]["fields"][0]["label"] == long_label
+
+    # Nothing to type, or someone else's, or one that finished: nothing is sent.
+    before = len(sent)
+    assert client.post(f"/browser/hand-over/{handover.id}/fill", json={"site": "vrbo.com", "fields": []}).status_code == 422
+    other = browser_handover.start(pid + 1, "sign in")
+    assert client.get(f"/browser/hand-over/{other.id}/fields").status_code == 404
+    assert client.post(f"/browser/hand-over/{other.id}/fill", json={
+        "site": "vrbo.com", "fields": [{"ref": 4, "label": "Email", "kind": "email", "value": "x"}],
+    }).status_code == 404
+    browser_handover.finish(handover.id, pid, "done")
+    assert client.get(f"/browser/hand-over/{handover.id}/fields").status_code == 404
+    assert len(sent) == before
+
+
+def test_the_executives_browser_tools_can_never_fill_a_sign_in() -> None:
+    # The person's own form sends these; no browser tool is named for them.
+    names = set(browser_tools.TOOLS)
+    assert not any(name.removeprefix("browser_") in {"signin_fields", "signin_fill", "fill"} for name in names)
+    assert {"signin_fields", "signin_fill"} <= browser_relay.ACTIONS

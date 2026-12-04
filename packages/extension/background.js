@@ -1050,6 +1050,36 @@ async function handOver(args, relayTab, own, side, origins, chat = "") {
   return { ok: true, done: true, url: tab.url, title: tab.title, sign_in: all[tab.id].signIn };
 }
 
+// The chat's sign-in form for a page handed over to them: the sign-in boxes
+// of the page it was handed over on (by its hand-over's id), and what they
+// typed in that form into them. Only on that tab, while the hand-over is
+// open, and only on the site the form showed.
+async function handoverForm(action, args, origins, late = { on: false }) {
+  const id = String(args.id || "").slice(0, 64);
+  const all = await handovers();
+  const tabId = Number(Object.keys(all).find((t) => all[t] && all[t].id === id));
+  if (!id || !Number.isInteger(tabId)) return { ok: false, error: "That sign-in already finished." };
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab) return { ok: false, error: "That page was closed." };
+  if (OE.onConnected(tab.url, origins) || OE.blockedUrl(tab.url)) {
+    return { ok: false, error: "That page can't be used by the extension." };
+  }
+  if (action === "signin_fields") {
+    const out = await sendToPage(tab.id, { type: "act", action: "fields", args: {} }).catch(() => null);
+    return out && typeof out === "object" ? out : { ok: false, error: "The page didn't answer." };
+  }
+  const site = String(args.site || "").toLowerCase().replace(/^www\./, "");
+  if (!OE.sameSite(tab.url, site)) return { ok: false, error: "The page moved to another site. Look at it again." };
+  await shotsRestored;
+  forgetShot(tab.id);
+  // Answered "didn't finish" already: the form said so, so nothing is typed late.
+  if (late.on) return { ok: false, error: "Too late." };
+  // Typed by the person, so not held as the Executive's typing on a mail site.
+  const fill = { fields: Array.isArray(args.fields) ? args.fields : [], site, submit: args.submit === true, send_ok: true };
+  const out = await sendToPage(tab.id, { type: "act", action: "fill", args: fill }).catch(() => null);
+  return out && typeof out === "object" ? out : { ok: false, error: "The page didn't answer." };
+}
+
 // Done or Stop: the bar comes down and the Open Executive site hears it,
 // through one of its tabs (it's signed in there).
 async function finishHandover(tabId, outcome) {
@@ -1132,6 +1162,7 @@ async function run(step, relayTab, late = { on: false }) {
   const NO_PAGE = "Nothing is open in its own window yet. Open a page first (browser_open_tab).";
   if (action === "hand_over") return await handOver(args, relayTab, own, side, origins, chat);
   if (action === "hand_over_end") return await endHandover(String(args.id || ""));
+  if (action === "signin_fields" || action === "signin_fill") return await handoverForm(action, args, origins, late);
   if (action === "tabs") {
     const tab = await targetTab(own, side, chat);
     // From a chat: every window, so a page it opened (or one they point to)
@@ -1305,6 +1336,9 @@ async function run(step, relayTab, late = { on: false }) {
       return stop;
     }
   }
+  // Typing into the page's sign-in boxes comes only through handoverForm
+  // (the person's own chat form), never as one of the Executive's steps.
+  if (action === "fill") return { ok: false, error: "Unknown step." };
   if (action !== "look" && action !== "point" && action !== "fields") {
     // Anything that can move or change the page makes the last screenshot
     // stale: a click on it needs a new look first.

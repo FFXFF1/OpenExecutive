@@ -364,13 +364,17 @@
       if (el.disabled || el.readOnly || !visible(el)) continue;
       if (!TEXTLIKE.has(String(el.getAttribute("type") || "").toLowerCase())) continue;
       const kind = OE.signInFieldKind(attrs(el));
-      if (kind) inputs.push({ el, kind });
+      const user = /\b(username|webauthn)\b/i.test(el.getAttribute("autocomplete") || "");
+      if (kind) inputs.push({ el, kind, user });
     }
     const secrets = inputs.filter((f) => f.kind === "password" || f.kind === "code");
-    if (!secrets.length) return { fields: [], focused: null };
+    // A sign-in that asks who you are first (the password comes next): its
+    // email, phone or username box stands for the form.
+    const anchors = secrets.length ? secrets : OE.signInAnchor(inputs);
+    if (!anchors.length) return { fields: [], focused: null };
     // Its form, or for one outside any form the fields right around it.
     const all = inputs.map((f) => f.el);
-    const areas = secrets.map((f) => f.el.form || OE.signInAreaOf(f.el, all, document.body)).filter(Boolean);
+    const areas = anchors.map((f) => f.el.form || OE.signInAreaOf(f.el, all, document.body)).filter(Boolean);
     // A box inside a component has no form (el.form stays null across a
     // shadow root), so a form around the components is an area like any box.
     const inArea = (el) => (el.form ? areas.includes(el.form) : areas.some((a) => OE.composedContains(a, el)));
@@ -422,6 +426,35 @@
   }
 
   const GONE = { ok: false, error: "That element isn't on the page any more. Look again." };
+
+  // What the person typed in the chat's sign-in form, into the page's own
+  // sign-in boxes (each matched again by number, label and kind, so a page
+  // that moved on gets nothing), then Enter. Only the person's own form
+  // sends this, never the Executive's steps; what is typed isn't answered back.
+  function fillSignIn(args) {
+    // Checked again here: the tab may have moved to another site since.
+    if (!OE.sameSite(location.href, args.site)) {
+      return { now: { ok: false, error: "The page moved to another site. Look at it again." } };
+    }
+    const given = Array.isArray(args.fields) ? args.fields : [];
+    const pairs = OE.matchSignInFields(given, signInFields().fields, MAX_FIELDS)
+      .map((p) => ({ el: element(p.ref), value: p.value }));
+    // Every box or none: a sign-in is never sent half filled.
+    if (!given.length || given.length > MAX_FIELDS || pairs.length !== given.length || pairs.some((p) => !p.el)) {
+      return { now: { ok: false, error: "The sign-in boxes on the page changed. Look at it again." } };
+    }
+    let last = null;
+    let filled = 0;
+    for (const { el, value } of pairs) {
+      el.focus();
+      setValue(el, value);
+      last = el;
+      filled += 1;
+    }
+    if (!filled) return { now: { ok: false, error: "The sign-in boxes on the page changed. Look at it again." } };
+    const done = { ok: true, done: true, filled };
+    return args.submit === true ? { now: done, after: () => pressEnter(last) } : { now: done };
+  }
 
   function setValue(el, text) {
     const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -475,6 +508,7 @@
     const { action, args = {} } = msg;
     if (action === "look") return { now: look() };
     if (action === "fields") return { now: { ok: true, url: location.href, ...signInFields() } };
+    if (action === "fill") return fillSignIn(args);
     if (action === "scroll") {
       if (args.ref != null) {
         const el = element(args.ref);
