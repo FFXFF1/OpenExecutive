@@ -17,6 +17,7 @@ wrapper here.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import contextvars
@@ -708,9 +709,12 @@ FIND_ALERTS_TOOL: dict[str, Any] = {
         "have already opened (status 'read'), one they snoozed, or one older than "
         "the board shows. Searches headline and body across every status and "
         "returns each match's alert_id, headline, status and can_ack.\n"
-        "Works only in the principal's own conversation with you (the web app, "
-        "or their direct messages) — anywhere else it returns an error, and you "
-        "should point them at the briefing page.\n"
+        "Works wherever someone on the team asks: they see only the items "
+        "that are theirs to see, and where others can read the conversation "
+        "what it finds is sent to the person asking privately (the result "
+        "says sent_privately; then say only that). Items can be cleared (can_ack) only in the "
+        "principal's own conversation with you (the web app, or their direct "
+        "messages).\n"
         "When the principal asks you to approve or dismiss such an item, call this "
         "first rather than telling them you cannot. A match with can_ack=true "
         "becomes a valid ack_alert argument for the rest of this turn — the server "
@@ -2817,6 +2821,9 @@ _FIND_ALERTS_MAX_LIMIT = 25
 # ackable in a single turn.
 _FIND_ALERTS_MAX_PER_TURN = 25
 _FIND_ALERTS_MIN_WORD = 3
+# How a look-up pages through matches until it has enough the asker may see.
+_FIND_ALERTS_PAGE = 100
+_FIND_ALERTS_MAX_PAGES = 20
 
 
 def _may_search_alerts(session: Any) -> bool:
@@ -2855,12 +2862,14 @@ async def handle_find_alerts(tool_input: dict[str, Any]) -> str:
 
     The bounds, each shown refusing in tests/unit/test_find_alerts.py:
 
-    - Only where the principal's own board was shown this turn
-      (`_may_search_alerts`). Everywhere else it answers nothing: the board is
-      company-wide and is kept out of shared channels, Google Chat and other
-      people's DMs, and an empty `trusted_alert_ids` is how those turns refuse
-      every ack — every `Session` starts with one, so "widen if a set exists"
-      would have let any of them find-then-ack anything.
+    - Made ackable only where the principal's own board was shown this turn
+      (`_may_search_alerts`). Everywhere else it is a look-up only: someone on
+      the team sees what `visible_alert` shows them (sent to them alone
+      where others read the conversation), a turn with no one on the team
+      asking, or an unattended run, sees nothing, and an empty `trusted_alert_ids` is how
+      those turns refuse every ack — every `Session` starts with one, so
+      "widen if a set exists" would have let any of them find-then-ack
+      anything.
     - Only ids this function's SQL returned, never anything from the model's
       arguments. `query` steers WHICH rows come back; it cannot name an id.
     - Only open rows (`_FIND_ALERTS_ACKABLE_STATUSES`), never roster-request
@@ -2879,12 +2888,10 @@ async def handle_find_alerts(tool_input: dict[str, Any]) -> str:
     from openexecutive.people.roster_requests import ALERT_SOURCE as _ROSTER_SOURCE
 
     session = current_session.get()
-    if not _may_search_alerts(session):
-        return json.dumps({"error": (
-            "Briefing items can only be looked up in the principal's own "
-            "conversation with me — the web app or their direct messages. "
-            "Point them at the briefing page."
-        )})
+    # A look-up runs for anyone on the team, wherever they ask: privacy
+    # decides what they see (``visible_alert`` for the person asking), and
+    # only a turn that was shown the board can clear what it finds.
+    board = _may_search_alerts(session)
 
     query = str(tool_input.get("query") or "").strip()
     if not any(len(w) >= _FIND_ALERTS_MIN_WORD for w in query.split()):
@@ -2898,28 +2905,73 @@ async def handle_find_alerts(tool_input: dict[str, Any]) -> str:
         limit = _FIND_ALERTS_DEFAULT_LIMIT
     limit = max(1, min(limit, _FIND_ALERTS_MAX_LIMIT))
 
-    try:
-        matches = alert_store.search_alerts(
-            query, limit=limit, exclude_source=_ROSTER_SOURCE,
-        )
-    except Exception:
-        logger.exception("find_alerts: search_alerts failed")
-        return json.dumps({"error": "could not read the alerts store"})
-
     # A teammate's drafted artifact is theirs alone, the principal's search
     # included.
     from openexecutive.alerts import own_chat
-    from openexecutive.alerts.models import visible_alert
+    from openexecutive.alerts.models import is_private_alert, visible_alert
     from openexecutive.orchestrator.artifact_records import current_viewer
 
     viewer = current_viewer()
-    own = own_chat.readers(matches)  # once for the list, not once per card
-    matches = [a for a in matches if visible_alert(a, viewer, own_chat_readers=own)]
+    asker = getattr(viewer, "person_id", None)
+    asking = board or (
+        asker is not None
+        and getattr(session, "unattended", False) is not True
+        and _asker_proven(session, viewer)
+    )
+    # The principal's private items are theirs alone.
+    hide_private = not board and not getattr(viewer, "is_principal", False)
 
-    found: set[int] = session.found_alert_ids
-    trusted: set[int] = session.trusted_alert_ids
+    def _theirs(page: list[Any]) -> list[Any]:
+        if hide_private:
+            page = [a for a in page if not is_private_alert(a)]
+        own = own_chat.readers(page)  # once for the page, not once per card
+        return [a for a in page if visible_alert(a, viewer, own_chat_readers=own)]
+
+    def _pages() -> list[Any]:
+        found: list[Any] = []
+        seen: set[Any] = set()
+        for page_no in range(_FIND_ALERTS_MAX_PAGES):
+            page = alert_store.search_alerts(
+                query, limit=_FIND_ALERTS_PAGE, offset=page_no * _FIND_ALERTS_PAGE,
+                exclude_source=_ROSTER_SOURCE,
+            )
+            # A row written or removed between pages shifts the next page by
+            # one: never the same item twice.
+            for a in _theirs(page):
+                if a.id not in seen:
+                    seen.add(a.id)
+                    found.append(a)
+            if len(found) >= limit or len(page) < _FIND_ALERTS_PAGE:
+                break
+        return found
+
+    matches: list[Any] = []
+    if asking:
+        # Paged: what this person may not see is filtered out, and must not
+        # push out older items they may. Bounded by _FIND_ALERTS_MAX_PAGES,
+        # and off the event loop (the reads are synchronous).
+        try:
+            matches = await asyncio.to_thread(_pages)
+        except Exception:
+            logger.exception("find_alerts: search_alerts failed")
+            return json.dumps({"error": "could not read the alerts store"})
+    # Otherwise no one on the team is asking (an outside sender, a From line
+    # or name nobody proved, a scheduled or workflow run whose output may go
+    # to someone else): there is no one whose items these are, so privacy
+    # hides them all.
+    matches = matches[:limit]
+
+    if asking and asker is not None and not board and not _conversation_is_theirs(session):
+        # Others read this conversation (a shared thread or chat, a call, an
+        # email with more people on it): what was found goes to the person
+        # asking alone, and the reply here only says so, whether or not
+        # anything matched (the reply would otherwise tell the room).
+        return await _send_found_privately(int(asker), query, matches)
+
+    found: set[int] = session.found_alert_ids if board else set()
+    trusted: set[int] = session.trusted_alert_ids if board else set()
     capped = False
-    for a in matches:
+    for a in matches if board else ():
         if a.id is None or a.status not in _FIND_ALERTS_ACKABLE_STATUSES:
             continue
         aid = int(a.id)
@@ -2945,6 +2997,13 @@ async def handle_find_alerts(tool_input: dict[str, Any]) -> str:
             for a in matches
         ],
     }
+    if not asking:
+        # Not "nothing matches": no one it could answer for was proven here.
+        result["note"] = (
+            "It isn't known who is asking here, so no briefing items can be "
+            "shown. Suggest they ask in their own chat with you, or look at "
+            "their briefing page."
+        )
     if capped:
         result["note"] = (
             f"Only {_FIND_ALERTS_MAX_PER_TURN} items can be made clearable per "
@@ -2952,6 +3011,104 @@ async def handle_find_alerts(tool_input: dict[str, Any]) -> str:
             "their next message, or to use the briefing page."
         )
     return json.dumps(result)
+
+
+def _asker_proven(session: Any, viewer: Any) -> bool:
+    """Whether the surface proved the person asking is ``viewer``: the
+    principal on a verified surface, or that teammate on one
+    (``people_tools``). Fails closed."""
+    from openexecutive.orchestrator.people_tools import (
+        is_principal_on_verified_surface,
+        teammate_on_verified_surface,
+    )
+
+    try:
+        if getattr(viewer, "is_principal", False):
+            return is_principal_on_verified_surface(session)
+        teammate = teammate_on_verified_surface(session)
+        return teammate is not None and getattr(teammate, "id", None) == getattr(viewer, "person_id", None)
+    except Exception:
+        logger.warning("find_alerts: could not tell who is asking", exc_info=True)
+        return False
+
+
+def _conversation_is_theirs(session: Any) -> bool:
+    """Whether only the person asking reads this conversation
+    (``delegation.settings.private_conversation``). Fails closed: shared."""
+    try:
+        from openexecutive.delegation.settings import private_conversation
+
+        if session is None:
+            return False
+        return getattr(session, "from_cli", False) is True or private_conversation(session)
+    except Exception:
+        logger.warning("find_alerts: could not tell who reads this conversation", exc_info=True)
+        return False
+
+
+async def _send_found_privately(person_id: int, query: str, matches: list[Any]) -> str:
+    """Send what ``find_alerts`` found to ``person_id`` alone
+    (``message_person``), and tell the model only that it went."""
+    # The query is the model's, which others in the conversation may have
+    # steered: only a short echo of it goes into a message in our voice.
+    asked = " ".join(query.split())
+    asked = asked if len(asked) <= 60 else asked[:59].rstrip() + "…"
+    if not matches:
+        lines = [f"Nothing on your briefing list matches \"{asked}\"."]
+    else:
+        lines = [f"What I found on your briefing list for \"{asked}\":"]
+    for a in matches:
+        status = "" if a.status in ("unread", "read") else f" ({a.status})"
+        lines.append(f"- {' '.join(str(a.headline or '').split())}{status}")
+    from openexecutive.audit.context import private_rows, rows_for_person
+    from openexecutive.orchestrator.artifact_records import viewer_for_person
+
+    # The send's audit row is theirs alone (a teammate's own, the principal's
+    # private), which also keeps it off the activity rail others read.
+    theirs = private_rows() if viewer_for_person(person_id).is_principal else rows_for_person(person_id)
+    with theirs:
+        # Never the card fallback: a card is read by more people than them.
+        result = await message_person({"person_id": person_id, "text": "\n".join(lines)}, alert_fallback=False)
+    try:
+        outcome = json.loads(result)
+        sent = outcome.get("status")
+        why = str(outcome.get("reason") or "")
+    except (ValueError, TypeError, AttributeError):
+        sent, why = None, ""
+    if sent == "held":
+        # Saved for later (their quiet hours): say when, never what it holds.
+        return json.dumps({
+            "query": query,
+            "matches": [],
+            "sent_privately": True,
+            "note": (
+                "Others can read this conversation, so the answer goes to the "
+                f"person asking privately. It was held: {why} Tell them that, "
+                "and don't name any of it here."
+            ),
+        })
+    if sent == "sent":
+        # No count: everyone here would read it.
+        return json.dumps({
+            "query": query,
+            "matches": [],
+            "sent_privately": True,
+            "note": (
+                "Others can read this conversation, so what was found was sent "
+                "to the person asking privately. Tell them you sent it to them "
+                "privately, and don't name any of it here."
+            ),
+        })
+    return json.dumps({
+        "query": query,
+        "matches": [],
+        "sent_privately": False,
+        "note": (
+            "Others can read this conversation, and it could not be sent to the "
+            "person asking privately. Don't name any of it here; tell them "
+            "to ask you in their own chat with you."
+        ),
+    })
 
 
 async def handle_ack_alert(tool_input: dict[str, Any]) -> str:
