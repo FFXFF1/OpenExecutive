@@ -82,9 +82,7 @@ MAIL_TOUCHED_ALLOWED_TOOLS: frozenset[str] = frozenset({
     "list_saved_tools",
     "list_watchlist",
     "list_workflows",
-    "load_skill",
     "lookup_person",
-    "search_skills",
     "search_tools",
     "recall_history",
     "search_past_chats",
@@ -147,6 +145,8 @@ MAIL_TOUCHED_ALLOWED_TOOLS: frozenset[str] = frozenset({
     # A figure kept for the speaker alone, private when the turn read their
     # mail (figure_tools, memory.worked_out).
     "keep_figure",
+    "keep_skill",
+    "open_skill",
     # The speaker's own bookkeeping (correction_tools: their own follow-ups
     # and drafts; a brief item kept out only in the principal's quoted words).
     "cancel_followup",

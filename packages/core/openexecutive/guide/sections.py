@@ -86,11 +86,6 @@ GUIDE_SECTIONS: list[GuideSection] = [
         sub="Your company files, so the Executive can ground its answers in your context.",
     ),
     GuideSection(
-        id="skills",
-        title="How it's done",
-        sub="The method behind each workflow, which the Executive also follows in chat. Edit it on the workflow's page.",
-    ),
-    GuideSection(
         id="custom_tools",
         title="Tools I Built",
         sub="When the Executive lacks a tool, it builds one — and keeps the ones it will need again.",

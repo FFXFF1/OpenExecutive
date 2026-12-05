@@ -8,7 +8,6 @@ DM yesterday").
 """
 from __future__ import annotations
 
-import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -22,7 +21,7 @@ from openexecutive.briefing.header_context import (
     tags_in,
 )
 from openexecutive.briefing.live_signals import LiveSignals
-from openexecutive.briefing.narrative import NOTHING_NEW, brief_model
+from openexecutive.briefing.narrative import brief_model
 from openexecutive.briefing.reader import Reader
 from openexecutive.config import get_settings
 
@@ -306,33 +305,6 @@ def test_briefs_use_the_executives_model(isolated_overrides: Path) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_an_old_open_item_writes_the_nothing_new_line_without_a_model_call(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from openexecutive.briefing import narrative as briefing_narrative
-    from tests.unit.test_today_route import (
-        _make_client,
-        _seed_live_action_alert,
-        _setup_isolated_db,
-    )
-
-    db = tmp_path / "rn-old.db"
-    _setup_isolated_db(db, monkeypatch)
-    _seed_live_action_alert(db)
-    # The route reads the real clock: six days before now, not before NOW.
-    last_week = (datetime.now(UTC) - timedelta(days=6)).isoformat()
-    with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE alerts SET created_at = ?, last_seen_at = ?", (last_week, last_week))
-
-    async def _boom(**_kw: object) -> str:
-        raise AssertionError("no model call when nothing moved today")
-
-    monkeypatch.setattr(briefing_narrative, "synthesize_briefing_narrative", _boom)
-    c = _make_client()
-    c.get("/today")
-    assert c.get("/today").json()["narrative"] == NOTHING_NEW
-
-
 def test_a_follow_up_due_today_on_an_otherwise_empty_board_reaches_the_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -357,33 +329,6 @@ def test_a_follow_up_due_today_on_an_otherwise_empty_board_reaches_the_model(
         narrative_cache.COMPANY_SCOPE, reader=None,
     )
     assert quiet == narrative_cache.QUIET_CONTEXT
-
-
-def test_a_draft_left_empty_is_cached_as_the_nothing_new_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from openexecutive.briefing import narrative as briefing_narrative
-    from tests.unit.test_today_route import (
-        _make_client,
-        _seed_live_action_alert,
-        _setup_isolated_db,
-    )
-
-    db = tmp_path / "rn-empty.db"
-    _setup_isolated_db(db, monkeypatch)
-    _seed_live_action_alert(db)
-    calls: list[int] = []
-
-    async def _untagged(**_kw: object) -> str:
-        calls.append(1)
-        return "- **Budget** — no tag here."
-
-    monkeypatch.setattr(briefing_narrative, "synthesize_briefing_narrative", _untagged)
-    c = _make_client()
-    c.get("/today")
-    assert c.get("/today").json()["narrative"] == NOTHING_NEW
-    c.get("/today")
-    assert len(calls) == 1  # cached: no second model call on the same input
 
 
 def test_a_meetings_only_day_is_quiet_without_a_model_call(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -511,36 +456,6 @@ def test_inbox_lines_and_cards_raised_today_carry_what_they_are_about() -> None:
         ("**Loan figures** — Andy sent them.", ref),
         ("**Acme quote** — waiting on you.", {"kind": "alert", "alert_id": 12}),
     ]
-
-
-def test_a_point_on_home_says_which_email_it_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from openexecutive.api.routes import today as today_route
-    from openexecutive.briefing import narrative as briefing_narrative
-    from tests.unit.test_today_route import (
-        _make_client,
-        _seed_live_action_alert,
-        _setup_isolated_db,
-    )
-
-    db = tmp_path / "rn-source.db"
-    _setup_isolated_db(db, monkeypatch)
-    _seed_live_action_alert(db)
-    ref = {"kind": "mail", "message_id": "m1", "thread_id": "t1"}
-    live = LiveSignals(inbox=('[14:12] from Andy Agee (andy@svn.test): "Re: loan figures"',), inbox_refs=(ref,))
-    monkeypatch.setattr(today_route, "_header_live", lambda **_kw: (live, "today so far", "NOW"))
-
-    async def _draft(**_kw: object) -> str:
-        return "**Andy sent the figures.**\n\n- **Loan figures** — Andy sent them. [M1]"
-
-    monkeypatch.setattr(briefing_narrative, "synthesize_briefing_narrative", _draft)
-    c = _make_client()
-    c.get("/today")
-    points = c.get("/today").json()["narrative_points"]
-    assert points[0]["text"] == "**Loan figures** — Andy sent them."
-    assert points[0]["source"] == {
-        "kind": "mail", "message_id": "m1", "thread_id": "t1", "decision_id": None, "alert_id": None,
-        "url": None, "app": None,
-    }
 
 
 # --------------------------------------------------------------------------- #

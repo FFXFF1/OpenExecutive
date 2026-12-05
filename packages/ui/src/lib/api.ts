@@ -532,6 +532,21 @@ export async function answerHandOver(id: string, outcome: "done" | "stop"): Prom
   }
 }
 
+// "Open it in my browser" on the chat's ask: the page handed over in the chat
+// (left where it is in their browser) brought up in front of them.
+export async function showHandOver(id: string): Promise<{ ok: boolean; error?: string }> {
+  const failed = { ok: false, error: "Your browser didn't answer. Open the page there to do it." };
+  try {
+    const res = await fetch(`${API_BASE}/browser/hand-over/${encodeURIComponent(id)}/show`, { method: "POST" });
+    if (res.status === 404) return { ok: false, error: "It isn't open in your browser right now." };
+    if (!res.ok) return failed;
+    const body = await res.json().catch(() => ({}));
+    return body.ok === true ? { ok: true } : { ok: false, error: typeof body.error === "string" ? body.error : failed.error };
+  } catch {
+    return failed;
+  }
+}
+
 // Hand a message to the turn that is still running, so its answer takes it
 // into account. False when the turn won't take it (finished, stopped, full):
 // the caller then sends it as the next turn.
@@ -833,6 +848,52 @@ export async function uploadDocument(
     throw new Error(detail || `Failed to upload ${file.name}`);
   }
   return res.json();
+}
+
+/** A file in a work folder (api/routes/work_folder.py). */
+export interface WorkFile {
+  name: string;
+  bytes: number;
+  made_at: string;
+  made_by: string;
+  made_in: string;
+  used_at: string | null;
+  used_by: string | null;
+  used_in: string | null;
+}
+
+export type WorkFolderScope = "yours" | "company";
+
+export async function listWorkFolder(): Promise<Record<WorkFolderScope, WorkFile[]>> {
+  const res = await fetch(`${API_BASE}/work-folder`);
+  if (!res.ok) throw new Error("Couldn't load the work folder");
+  return res.json();
+}
+
+export function workFileUrl(scope: WorkFolderScope, name: string): string {
+  return `${API_BASE}/work-folder/${scope}/${encodeURIComponent(name)}`;
+}
+
+export async function removeWorkFile(scope: WorkFolderScope, name: string): Promise<void> {
+  const res = await fetch(workFileUrl(scope, name), { method: "DELETE" });
+  if (!res.ok && res.status !== 404) throw new Error(`Couldn't remove ${name}`);
+}
+
+export async function addWorkFiles(files: File[], scope: WorkFolderScope = "yours"): Promise<string[]> {
+  const form = new FormData();
+  for (const f of files) form.append("files", f);
+  const res = await fetch(`${API_BASE}/work-folder/${scope}`, { method: "POST", body: form });
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const data = await res.json();
+      if (typeof data?.detail === "string") detail = data.detail;
+    } catch {
+      // not JSON
+    }
+    throw new Error(detail || "Couldn't add the files");
+  }
+  return (await res.json()).kept;
 }
 
 export interface CompanyDoc {
@@ -1232,76 +1293,6 @@ export async function peekExternalSource(
   return res.json();
 }
 
-export interface SkillMeta {
-  name: string;
-  category: string;
-  description: string;
-  when_to_use: string;
-  source: "builtin" | "company";
-  filename: string;
-  /** A company skill that replaces a built-in of the same name. */
-  customized: boolean;
-  /** A built-in hidden for this company (only listed with includeHidden). */
-  hidden: boolean;
-  /** Workflows whose steps follow this playbook (switched-off custom ones too). */
-  used_by: { name: string; title: string; is_custom: boolean }[];
-}
-
-export interface SkillDetail extends SkillMeta {
-  body: string;
-}
-
-export interface SkillInput {
-  name: string;
-  category: string;
-  description: string;
-  when_to_use: string;
-  body: string;
-}
-
-/** What DELETE did: removed, reverted a customization, or hid a built-in. */
-export type SkillDeleteOutcome = "deleted" | "reverted" | "hidden";
-
-async function skillError(res: Response, fallback: string): Promise<Error> {
-  const err = await res.json().catch(() => ({}));
-  const detail = (err as { detail?: unknown }).detail;
-  return new Error(typeof detail === "string" ? detail : fallback);
-}
-
-export async function listSkills(includeHidden = false): Promise<SkillMeta[]> {
-  const qs = includeHidden ? "?include_hidden=true" : "";
-  const res = await fetch(`${API_BASE}/skills${qs}`);
-  if (!res.ok) throw new Error("Failed to list playbooks");
-  const data = await res.json();
-  return data.skills;
-}
-
-export async function getSkill(name: string): Promise<SkillDetail> {
-  const res = await fetch(`${API_BASE}/skills/${encodeURIComponent(name)}`);
-  if (!res.ok) throw await skillError(res, "Failed to load playbook");
-  return res.json();
-}
-
-/** Full replace. On a built-in this saves a customized copy. */
-export async function updateSkill(input: SkillInput): Promise<SkillDetail> {
-  const res = await fetch(`${API_BASE}/skills/${encodeURIComponent(input.name)}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  if (!res.ok) throw await skillError(res, "Failed to save playbook");
-  return res.json();
-}
-
-export async function deleteSkill(name: string): Promise<SkillDeleteOutcome> {
-  const res = await fetch(`${API_BASE}/skills/${encodeURIComponent(name)}`, {
-    method: "DELETE",
-  });
-  if (!res.ok) throw await skillError(res, "Failed to delete playbook");
-  const data = (await res.json()) as { outcome: SkillDeleteOutcome };
-  return data.outcome;
-}
-
 export interface SessionSummary {
   session_id: string;
   title: string;
@@ -1617,6 +1608,8 @@ export interface LiveTurnSnapshot {
   content: string;
   reply: string;
   actions: ActionTaken[];
+  /** The reply is being written again: the next chunk replaces it. */
+  rewriting?: boolean;
 }
 
 /** What GET /sessions/{id}/live sends (`api/chat_live.py`). */
@@ -3603,10 +3596,6 @@ export interface WorkflowMeta {
   // Run by the system itself (scheduler, onboarding, reflection); the catalog
   // files these under "System".
   background?: boolean;
-  /** Playbooks (skills) this workflow's steps follow: its "How it's done". */
-  playbooks?: string[];
-  /** One field, one document drafted by following a playbook nothing else follows. */
-  quick?: boolean;
 }
 
 // ---- User-created (dynamic) workflows ----
@@ -3628,7 +3617,8 @@ export type DynamicStep =
       specialist: string;
       goal: string;
       rag_query?: string;
-      /** Name of a playbook (skill) the step follows. */
+      /** Only on a definition saved before playbooks were retired: kept as
+       * saved, and followed when it names a guide in the knowledge library. */
       playbook?: string;
     }
   | {
@@ -8348,20 +8338,120 @@ export async function forgetWorkedOut(id: number): Promise<void> {
   if (!res.ok && res.status !== 404) throw new Error("Couldn't remove it.");
 }
 
+// ---------------------------------------------------------------------------
+// How I do things: the signed-in person's own learned skills
+// (/memories/skills, memory.learned_skills). Each person sees only theirs.
+// ---------------------------------------------------------------------------
+
+export interface LearnedSkillChange {
+  id: number;
+  at: string;
+  /** "executive" when it learned or updated it, "person" for their own edit. */
+  by: "executive" | "person";
+  note: string;
+  /** The change that made it: undoing it removes the skill. */
+  made: boolean;
+}
+
+export interface LearnedSkill {
+  id: number;
+  name: string;
+  when_to_use: string;
+  steps: string[];
+  watch_out: string[];
+  check: string;
+  private: boolean;
+  created_at: string;
+  updated_at: string;
+  uses: number;
+  last_used_at: string | null;
+  /** When I stopped using it (the jobs that followed it kept going wrong);
+   *  null while in use. */
+  retired_at?: string | null;
+  changes: LearnedSkillChange[];
+}
+
+export type LearnedSkillEdit = Partial<Pick<LearnedSkill, "name" | "when_to_use" | "steps" | "watch_out" | "check">>;
+
+async function learnedSkillError(res: Response, fallback: string): Promise<Error> {
+  const body = (await res.json().catch(() => null)) as { detail?: { message?: string } | string } | null;
+  const detail = body?.detail;
+  return new Error(typeof detail === "object" && detail?.message ? detail.message : fallback);
+}
+
+/** The caller's skills, most recently used first; null for someone with none
+ *  to keep (not signed in, or not on the People list). */
+export async function listLearnedSkills(): Promise<LearnedSkill[] | null> {
+  const res = await fetch(`${API_BASE}/memories/skills`);
+  if (res.status === 403 || res.status === 404) return null;
+  if (!res.ok) throw new Error("Couldn't load how I do things.");
+  return ((await res.json()) as { skills: LearnedSkill[] }).skills;
+}
+
+/** One skill with what changed in it, newest first. */
+export async function getLearnedSkill(id: number): Promise<LearnedSkill> {
+  const res = await fetch(`${API_BASE}/memories/skills/${id}`);
+  if (!res.ok) throw await learnedSkillError(res, "Couldn't load it.");
+  return res.json();
+}
+
+/** Save the person's edit. `expected`: the newest change the editor showed,
+ *  refused (409) when a newer one came in. */
+export async function editLearnedSkill(id: number, patch: LearnedSkillEdit, expected?: number): Promise<LearnedSkill> {
+  const query = expected === undefined ? "" : `?expected=${expected}`;
+  const res = await fetch(`${API_BASE}/memories/skills/${id}${query}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw await learnedSkillError(res, "Couldn't save that change.");
+  return res.json();
+}
+
+/** Put back what its latest change replaced; `removed` when that change made
+ *  it. With `changeId` (a chat's "Memory updated" chip), take back what that
+ *  chat did from that change on, refused when it has changed since. */
+export async function undoLearnedSkill(
+  id: number,
+  which: { changeId?: number; expected?: number } = {},
+): Promise<{ removed: boolean; skill: LearnedSkill | null }> {
+  // expected: the change shown as latest, so a newer one is never undone unseen.
+  const query =
+    which.changeId !== undefined ? `?change_id=${which.changeId}` : which.expected !== undefined ? `?expected=${which.expected}` : "";
+  const res = await fetch(`${API_BASE}/memories/skills/${id}/undo${query}`, { method: "POST" });
+  if (!res.ok) throw await learnedSkillError(res, "Couldn't undo it.");
+  return res.json();
+}
+
+/** Use a skill I stopped using again. */
+export async function bringBackLearnedSkill(id: number): Promise<LearnedSkill> {
+  const res = await fetch(`${API_BASE}/memories/skills/${id}/bring-back`, { method: "POST" });
+  if (!res.ok) throw await learnedSkillError(res, "Couldn't bring it back.");
+  return res.json();
+}
+
+export async function forgetLearnedSkill(id: number): Promise<void> {
+  const res = await fetch(`${API_BASE}/memories/skills/${id}`, { method: "DELETE" });
+  if (!res.ok && res.status !== 404) throw new Error("Couldn't remove it.");
+}
+
 // --- What it remembered lately (memory.changes) ----------------------------
 // The chat's "Memory updated" chip and the Memory page's "New since your last
 // visit". Only the caller's own; null for someone with none to see.
 
 export interface MemoryChange {
-  kind: "fact" | "decision" | "worked_out" | "lesson" | "note";
+  kind: "fact" | "decision" | "worked_out" | "lesson" | "note" | "skill";
   id: number;
   title: string;
-  // Where a worked-out figure came from; "" for the other kinds.
+  // Where a worked-out figure came from; for a skill, "Saved how I did this"
+  // or "Updated how I do this"; "" for the other kinds.
   source: string;
   // "proposed" is a fact waiting for the owner's OK.
   status: "active" | "proposed";
   created_at: string;
   can_undo: boolean;
+  // For a skill: the change its Undo stands for.
+  change_id?: number | null;
 }
 
 export async function listMemoryChanges(since: string, sessionId?: string): Promise<MemoryChange[] | null> {
@@ -8386,6 +8476,9 @@ export async function undoMemoryChange(change: MemoryChange): Promise<void> {
       return forgetReflectionLesson(change.id);
     case "note":
       return forgetHistoryNote(change.id);
+    case "skill":
+      await undoLearnedSkill(change.id, { changeId: change.change_id ?? undefined });
+      return;
   }
 }
 

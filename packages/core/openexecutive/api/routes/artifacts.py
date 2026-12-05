@@ -358,7 +358,9 @@ def _viewer(request: Request) -> Viewer:
 
 def _load(composite_id: str, request: Request) -> ArtifactRecord:
     try:
-        return load_artifact(composite_id, viewer=_viewer(request))
+        # The caller's own Documents page: a private brief opens as its text
+        # for the principal.
+        return load_artifact(composite_id, viewer=_viewer(request), private_text=True)
     except MalformedArtifactId as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ArtifactNotFound as exc:

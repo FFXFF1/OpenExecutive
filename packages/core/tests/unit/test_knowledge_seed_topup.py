@@ -110,18 +110,19 @@ async def test_first_boot_indexes_the_whole_tree(tree) -> None:
     root, ship = tree
     _write(root, "finance/a.md")
     _write(root, "sales/b.md")
-    _write(root, "skills/general/s.md")
+    _write(root, "strategy/weekly-review.md")
     _write(root, "failures/finance/f.md")
-    ship("finance/a.md", "sales/b.md", "failures/finance/f.md")
+    ship("finance/a.md", "sales/b.md", "strategy/weekly-review.md", "failures/finance/f.md")
     store = _Store()
 
     written = await loader.seed_builtin_knowledge(store=store)  # type: ignore[arg-type]
 
     assert written > 0
     rels = {loader._builtin_relative_source(s) for s in store.sources(BUILTIN)}
-    assert rels == {"finance/a.md", "sales/b.md"}, "skills and failures have their own collections"
+    # The guides workflows follow are ordinary knowledge; failures have their own collection.
+    assert rels == {"finance/a.md", "sales/b.md", "strategy/weekly-review.md"}
     domains = {m["domain"] for m in store.cols[BUILTIN].values()}
-    assert domains == {"finance", "sales"}
+    assert domains == {"finance", "sales", "strategy"}
 
 
 @pytest.mark.asyncio

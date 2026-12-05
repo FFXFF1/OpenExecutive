@@ -45,10 +45,12 @@ from openexecutive.orchestrator.artifact_formats import (
     get_format,
 )
 from openexecutive.workflows.persistence import (
+    PRIVATE_RUN_ARTIFACT,
     delete_run,
     get_run,
     initialize_runs_db,
     list_artifact_runs,
+    private_artifact,
     run_visible_to,
     set_run_archived,
 )
@@ -330,19 +332,42 @@ def _require_alert(native_id: str, composite_id: str, viewer: Viewer) -> Alert:
     return alert
 
 
-def _require_run(native_id: str, composite_id: str, viewer: Viewer) -> dict[str, Any]:
+def _private_to_others(run: dict[str, Any], viewer: Viewer) -> bool:
+    """A run that drew on what is private to the principal (their own
+    briefs): only theirs to see, so someone else doesn't find it at all."""
+    return run.get("artifact") == PRIVATE_RUN_ARTIFACT and not viewer.is_principal
+
+
+def _require_run(
+    native_id: str, composite_id: str, viewer: Viewer, *, private_text: bool = False,
+) -> dict[str, Any]:
     run = get_run(native_id)
     # An empty body counts as no artifact.
-    if run is None or not run.get("artifact") or not run_visible_to(run, viewer.person_id):
+    if (
+        run is None
+        or not run.get("artifact")
+        or not run_visible_to(run, viewer.person_id)
+        or _private_to_others(run, viewer)
+    ):
         raise ArtifactNotFound(f"Artifact {composite_id!r} not found")
+    if private_text and run.get("artifact") == PRIVATE_RUN_ARTIFACT:
+        # The principal reads the text itself on their own Documents page (a
+        # run from before it was kept shows the stand-in).
+        run = {**run, "artifact": private_artifact(native_id, viewer.person_id) or PRIVATE_RUN_ARTIFACT}
     return run
 
 
-def load_artifact(composite_id: str, *, viewer: Viewer) -> ArtifactRecord:
+def load_artifact(composite_id: str, *, viewer: Viewer, private_text: bool = False) -> ArtifactRecord:
+    """One artifact as ``viewer`` may see it. ``private_text``: the principal's
+    own Documents page (``api/routes/artifacts.py``), where a run that drew on
+    what is private to them opens as its text. Every other read (the
+    Executive's tools, which can answer where others read along, and share
+    links) gets ``PRIVATE_RUN_ARTIFACT`` in its place."""
     kind, native_id = parse_artifact_id(composite_id)
     if kind == "alert":
         return _record_from_alert(_require_alert(native_id, composite_id, viewer))
-    return _record_from_run(_require_run(native_id, composite_id, viewer), with_body=True)
+    run = _require_run(native_id, composite_id, viewer, private_text=private_text)
+    return _record_from_run(run, with_body=True)
 
 
 def list_artifacts(
@@ -376,6 +401,8 @@ def list_artifacts(
             visible_to=viewer.person_id,
             exclude_workflows=exclude_workflows,
             search=search,
+            # The principal's own briefs are theirs alone (_private_to_others).
+            private_too=viewer.is_principal,
         )
     )
     items.sort(key=lambda a: a.created_at, reverse=True)

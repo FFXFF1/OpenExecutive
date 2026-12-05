@@ -602,3 +602,411 @@ def test_an_email_watch_card_joins_the_card_of_its_mail_thread(mail_turn: Sessio
         assert other is not None and _get(other).superseded_by_alert_id is None
     finally:
         current_session.reset(token)
+
+
+def _run(
+    workflow: str, headline: str, *, severity: str = "medium", joins: int | None = None, run: str = "",
+    person: int | None = None, own_words: bool = False, **kw: Any,
+) -> int:
+    """A message passed on by a run of ``workflow`` (a new session each run;
+    its own run unless ``run`` names one)."""
+    from openexecutive.workflows.chat_tools import in_workflow
+
+    token = current_session.set(Session(caller_person_id=person))
+    try:
+        with one_card.in_run(run or f"run-{headline}"), in_workflow(workflow, None):
+            thread = one_card.chat_conversation(own_words=own_words)
+            with one_card.about(thread=thread, raised=True, joins=joins, own_words=own_words):
+                alert_id = alerts_store.insert_alert(
+                    source="message", external_id=f"{headline}-{severity}", severity=severity, headline=headline,
+                    body=f"{headline} body", routed_to_person_id=OWNER, topic_tags=[], **kw,
+                )
+    finally:
+        current_session.reset(token)
+    assert alert_id is not None
+    return alert_id
+
+
+def _seen(alert_id: int) -> None:
+    """Its reader opened the card."""
+    import sqlite3
+
+    with sqlite3.connect(alerts_store.DB_PATH) as conn:
+        conn.execute("UPDATE alerts SET status = 'read' WHERE id = ?", (alert_id,))
+
+
+def test_a_workflows_runs_are_one_card_saying_where_it_stands_now() -> None:
+    """Each run of a workflow is a new session. An hourly check that keeps
+    passing on "couldn't check" is one card; once its reader has seen it, a
+    later run's words take its place rather than a "Then:" for every run.
+    Another workflow's stays apart."""
+    first = _run("Vrbo check", "Kissimmee house Vrbo check blocked by a bot page at 1 AM")
+    _seen(first)
+    second = _run("Vrbo check", "Kissimmee house Vrbo check blocked by a bot page at 5 AM")
+    other = _run("Lease watch", "The lease came back signed")
+    assert _get(second).status == "dismissed" and _get(second).superseded_by_alert_id == first
+    card = _get(first)
+    assert card.headline == "Kissimmee house Vrbo check blocked by a bot page at 5 AM"
+    assert card.body == "Kissimmee house Vrbo check blocked by a bot page at 5 AM body"
+    assert "Then: " not in card.body
+    assert card.status == "unread"
+    # Restated, so the pipeline doesn't tell them again for this run.
+    assert one_card.quiet(_get(second), card)
+    assert _get(other).status == "unread" and _get(other).superseded_by_alert_id is None
+
+
+def test_another_matter_from_the_same_workflow_keeps_its_own_card() -> None:
+    blocked = _run("Daily watch", "Vrbo blocked the Kissimmee house check")
+    lease = _run("Daily watch", "The lease came back signed")
+    assert _get(lease).status == "unread" and _get(lease).superseded_by_alert_id is None
+    assert _get(blocked).headline == "Vrbo blocked the Kissimmee house check"
+
+
+def test_a_later_run_never_writes_over_a_waiting_question() -> None:
+    asked = _run(
+        "Vrbo check", "Kissimmee house Vrbo check blocked: retry the sign-in?", severity="high",
+        needs="choice", question="Renew it?", choices=["Yes", "No"],
+    )
+    blocked_again = _run("Vrbo check", "Kissimmee house Vrbo check still blocked: retry the sign-in", severity="low")
+    card = _get(asked)
+    assert card.needs == "choice" and card.question == "Renew it?"
+    assert "Then: " in card.body
+    # They were told when the question came and haven't opened it since.
+    assert one_card.quiet(_get(blocked_again), card)
+
+
+def test_a_later_run_on_an_opened_question_tells_them() -> None:
+    """The question they opened stays; the FYI joins below it as new text
+    on a card they had looked at, so they are told."""
+    asked = _run(
+        "Vrbo check", "Kissimmee house Vrbo check blocked: retry the sign-in?",
+        needs="choice", question="Renew it?", choices=["Yes", "No"],
+    )
+    _seen(asked)
+    blocked_again = _run("Vrbo check", "Kissimmee house Vrbo check blocked: sign-in retry failed", severity="low")
+    card = _get(asked)
+    assert card.question == "Renew it?" and "Then: " in card.body and card.status == "unread"
+    assert not one_card.quiet(_get(blocked_again), card)
+
+
+def test_a_later_run_keeps_the_graver_severity() -> None:
+    first = _run("Vrbo check", "Kissimmee house Vrbo check blocked by a bot page", severity="high")
+    _seen(first)
+    _run("Vrbo check", "Kissimmee house Vrbo check blocked again this hour", severity="low")
+    card = _get(first)
+    assert card.headline == "Kissimmee house Vrbo check blocked again this hour"
+    assert card.severity == "high"
+
+
+def test_two_messages_from_one_turn_of_a_workflow_both_stay() -> None:
+    """Only a later run restates: two things said on one turn join as "Then:"."""
+    with set_turn(session_id="s", turn_id="t1"):
+        first = _run("Vrbo check", "Kissimmee house Vrbo check: booking confirmed by Lechel")
+        _run("Vrbo check", "Kissimmee house Vrbo check: Lechel asks about parking")
+    card = _get(first)
+    assert card.headline == "Kissimmee house Vrbo check: booking confirmed by Lechel"
+    assert "Then: " in card.body and "parking" in card.body
+
+
+def test_a_shared_place_alone_is_not_the_same_matter() -> None:
+    lease = _run("Daily watch", "Kissimmee house: lease signed")
+    blocked = _run("Daily watch", "Kissimmee house: Vrbo blocked")
+    assert _get(blocked).superseded_by_alert_id is None
+    assert _get(lease).headline == "Kissimmee house: lease signed"
+
+
+@pytest.mark.parametrize(
+    ("older", "newer"),
+    [
+        ("Vrbo booking for Dec 23-26 cancelled", "Vrbo booking for Jan 2-5 cancelled"),
+        (
+            "Kissimmee house: guest arriving Dec 23 not confirmed",
+            "Kissimmee house: guest arriving Jan 23 not confirmed",
+        ),
+        ("Vrbo booking for December 23-26 cancelled", "Vrbo booking for Jan 23-26 cancelled"),
+        ("Vrbo booking for 2026-12-23 cancelled again", "Vrbo booking for 2027-01-02 cancelled again"),
+        ("Vrbo check for the Kissimmee house blocked", "Vrbo check for the Orlando condo blocked"),
+        (
+            "Kissimmee house Vrbo check: new booking for the week of the 23rd",
+            "Kissimmee house Vrbo check: guest cancelled their stay",
+        ),
+        ("Kissimmee house Vrbo check: payout of 1200 failed", "Kissimmee house Vrbo check blocked by a bot page"),
+        ("Kissimmee house Vrbo check: renewal is due", "Kissimmee house Vrbo check blocked by a bot page"),
+        ("Daily sales report: Acme deal closed", "Daily sales report: pipeline is down"),
+        ("Vrbo check: payout failed", "Vrbo check: blocked"),
+    ],
+)
+def test_another_matter_keeps_its_card(older: str, newer: str) -> None:
+    first = _run("Vrbo check", older)
+    _seen(first)
+    _run("Vrbo check", newer)
+    assert _get(first).headline == older
+
+
+@pytest.mark.parametrize(
+    ("older", "newer"),
+    [
+        ("Invoice 1042 from Acme overdue", "Invoice 1043 from Acme overdue"),
+        ("Kissimmee house Vrbo check blocked by bot page", "Orlando condo Vrbo check blocked by bot page"),
+        ("Lease renewal signed by Acme tenant", "Lease renewal signed by Beta tenant"),
+        ("Rental watch: invoice 1042 overdue", "Rental watch: invoice 1043 overdue"),
+        ("Rent payment overdue for Unit 4B", "Rent payment overdue for Unit 7C"),
+        ("Rent payment overdue for unit 4b", "Rent payment overdue for unit 7c"),
+        ("Room 12 heater broken", "Room 14 heater broken"),
+        ("Shipment for order 88 delayed", "Shipment for order 92 delayed"),
+        ("Tenant at 12 Oak St late on rent", "Tenant at 14 Oak St late on rent"),
+    ],
+)
+@pytest.mark.parametrize("opened", [True, False])
+def test_a_matter_named_apart_keeps_its_card(older: str, newer: str, opened: bool) -> None:
+    """A name or number only one says ("Acme" / "Beta", "1042" / "1043")
+    is another matter, however many words they share."""
+    first = _run("Rental watch", older)
+    if opened:
+        _seen(first)
+    later = _run("Rental watch", newer)
+    assert _get(first).headline == older and "Then: " not in _get(first).body
+    assert _get(later).superseded_by_alert_id is None
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_one_teammates_own_words_never_take_in_anothers(opened: bool) -> None:
+    """Two teammates running one shared workflow: each one's own words keep
+    their own card, however alike."""
+    first = _run("Vrbo check", "Kissimmee house Vrbo check blocked by a bot page", person=2, own_words=True)
+    if opened:
+        _seen(first)
+    later = _run("Vrbo check", "Kissimmee house Vrbo check still blocked by a bot page", person=3, own_words=True)
+    assert _get(first).headline == "Kissimmee house Vrbo check blocked by a bot page"
+    assert "Then: " not in _get(first).body
+    assert _get(later).superseded_by_alert_id is None
+
+
+def test_one_persons_own_words_from_a_later_run_still_restate() -> None:
+    first = _run("Vrbo check", "Kissimmee house Vrbo check blocked by a bot page", person=2, own_words=True)
+    _seen(first)
+    later = _run("Vrbo check", "Kissimmee house Vrbo check still blocked by a bot page", person=2, own_words=True)
+    assert _get(later).superseded_by_alert_id == first
+
+
+def test_a_runs_end_message_after_its_step_message_tells_them_once() -> None:
+    """Each hourly run messages from a step and again as it ends: the step
+    message restates the card and tells them; the end message adds nothing."""
+    first = _run("Vrbo check", "Vrbo check: blocked by bot page", run="run-1")
+    _seen(first)
+    step = _run("Vrbo check", "Vrbo check: payout blocked by bot page", run="run-2")
+    assert _get(first).headline == "Vrbo check: payout blocked by bot page"
+    assert not one_card.quiet(_get(step), _get(first))
+    end = _run("Vrbo check", "Vrbo check: still blocked by bot page", run="run-2")
+    assert "Then: " in _get(first).body
+    assert one_card.quiet(_get(end), _get(first))
+
+
+def test_a_runs_end_message_with_news_tells_them() -> None:
+    first = _run("Vrbo check", "Vrbo check: blocked by bot page", run="run-1")
+    _seen(first)
+    _run("Vrbo check", "Vrbo check: still blocked by bot page", run="run-2")
+    end = _run("Vrbo check", "Vrbo check: blocked by bot page, booking cancelled", run="run-2")
+    assert not one_card.quiet(_get(end), _get(first))
+
+
+def test_a_new_number_on_the_same_matter_tells_them() -> None:
+    first = _run("Vrbo check", "Kissimmee house Vrbo check: payout failed")
+    _seen(first)
+    later = _run("Vrbo check", "Kissimmee house Vrbo check: payout 1200 failed")
+    assert _get(first).headline == "Kissimmee house Vrbo check: payout 1200 failed"
+    assert not one_card.quiet(_get(later), _get(first))
+
+
+@pytest.mark.parametrize(
+    ("older", "newer"),
+    [
+        ("Kissimmee house Vrbo check blocked at 3 PM", "Kissimmee house Vrbo check blocked at 4 PM"),
+        ("Kissimmee house Vrbo check blocked 3 times in a row", "Kissimmee house Vrbo check blocked 4 times in a row"),
+        ("Vrbo check (Kissimmee, Dec 23-26) blocked 3 times", "Vrbo check (Kissimmee, Dec 23-26) blocked 4 times"),
+        ("Kissimmee House Vrbo Check Blocked By Captcha", "Kissimmee House Vrbo Check Still Blocked By Captcha"),
+        ("Vrbo check: blocked by bot check", "Vrbo check:  Blocked by bot check."),
+        ("Vrbo check blocked by bot check", "Vrbo check still blocked by bot check"),
+        ("Kissimmee house: Vrbo check blocked", "Kissimmee house: Vrbo check blocked again"),
+        ("Kissimmee house inbox check blocked at 3/5 attempts", "Kissimmee house inbox check blocked at 4/5 attempts"),
+        ("Vrbo check: booking declined 3 times overnight", "Vrbo check: booking declined 4 times overnight"),
+        ("Kissimmee house Vrbo check blocked at 3pm", "Kissimmee house Vrbo check blocked at 4pm"),
+        ("Kissimmee house Vrbo check blocked at 10:30", "Kissimmee house Vrbo check blocked at 11:30"),
+        ("Kissimmee house Vrbo check blocked, 2 attempts", "Kissimmee house Vrbo check blocked, 3 attempts"),
+        ("Kissimmee house Vrbo check 80% blocked", "Kissimmee house Vrbo check 90% blocked"),
+        ("Kissimmee house Vrbo check blocked on the 3rd try", "Kissimmee house Vrbo check blocked on the 4th try"),
+    ],
+)
+def test_wording_that_changes_each_run_is_not_another_matter(older: str, newer: str) -> None:
+    first = _run("Vrbo check", older)
+    _seen(first)
+    _run("Vrbo check", newer)
+    assert _get(first).headline == newer
+
+
+@pytest.mark.parametrize(
+    ("older", "newer"),
+    [
+        ("Backup completed for prod database", "Backup failed for prod database"),
+        ("Kissimmee house payment received", "Kissimmee house payment failed"),
+        ("Kissimmee house lease signed", "Kissimmee house lease cancelled"),
+        ("Acme invoice paid", "Acme invoice overdue"),
+        ("Nightly backup completed", "Nightly backup not completed"),
+        ("Kissimmee house lease signed", "Kissimmee house lease isn't signed"),
+        ("Kissimmee house booking not confirmed", "Kissimmee house booking confirmed"),
+    ],
+)
+@pytest.mark.parametrize("opened", [True, False])
+def test_a_later_run_with_news_tells_them(older: str, newer: str, opened: bool) -> None:
+    """Whether it takes the card's place or joins below, a run that says
+    something the card didn't (failed after completed) is told."""
+    first = _run("Daily watch", older)
+    if opened:
+        _seen(first)
+    later = _run("Daily watch", newer)
+    assert not one_card.quiet(_get(later), _get(first))
+
+
+@pytest.mark.parametrize("acted", ["replied", "changed the plan"])
+def test_a_later_run_never_writes_over_what_they_worked_on(acted: str) -> None:
+    """A card they replied on or replanned keeps their words and plan; a
+    later run joins it as "Then:" (or, once the plan waits on their OK,
+    keeps a card of its own)."""
+    from openexecutive.alerts import card_talk, replan
+
+    first = _run(
+        "Vrbo check", "Kissimmee house Vrbo check blocked by a bot page", suggested_action="Retry with the backup login",
+    )
+    _seen(first)
+    if acted == "replied":
+        card_talk.add_turn(first, "you", "use the office login instead")
+    else:
+        assert replan.apply_change(
+            first, expected="Retry with the backup login", plan="Retry with the office login", person_id=OWNER,
+        )
+    _run("Vrbo check", "Kissimmee house Vrbo check blocked again this hour")
+    card = _get(first)
+    assert card.headline == "Kissimmee house Vrbo check blocked by a bot page"
+    if acted == "replied":
+        assert "Then: " in card.body and card.suggested_action == "Retry with the backup login"
+    else:
+        assert card.suggested_action == "Retry with the office login"
+
+
+def test_a_run_started_inside_a_run_is_part_of_it() -> None:
+    with one_card.in_run("outer"):
+        with one_card.in_run("inner"):
+            assert one_card._run.get() == "outer"
+        assert one_card._run.get() == "outer"
+    with one_card.in_run("alone"):
+        assert one_card._run.get() == "alone"
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_a_graver_later_run_tells_them(opened: bool) -> None:
+    first = _run("Vrbo check", "Kissimmee house Vrbo check blocked by a bot page", severity="low")
+    if opened:
+        _seen(first)
+    later = _run("Vrbo check", "Kissimmee house Vrbo check still blocked by a bot page", severity="medium")
+    assert not one_card.quiet(_get(later), _get(first))
+
+
+def test_a_later_run_with_no_words_to_go_by_tells_them() -> None:
+    failed = _run("Daily watch", "Backup failed")
+    later = _run("Daily watch", "All OK", joins=failed)
+    assert _get(later).superseded_by_alert_id == failed
+    assert not one_card.quiet(_get(later), _get(failed))
+
+
+def test_a_restated_card_keeps_its_steps_button_words() -> None:
+    first = _run("Vrbo check", "Kissimmee house Vrbo check blocked by a bot page")
+    _seen(first)
+    _run(
+        "Vrbo check", "Kissimmee house Vrbo check blocked again this hour",
+        suggested_action="Sign in on Vrbo", action_label="Sign in on Vrbo",
+    )
+    card = _get(first)
+    assert card.suggested_action == "Sign in on Vrbo" and card.action_label == "Sign in on Vrbo"
+
+
+def test_a_later_run_takes_its_own_plan() -> None:
+    first = _run(
+        "Vrbo check", "Kissimmee house Vrbo check blocked by a bot page", suggested_action="Sign in on Vrbo",
+    )
+    _seen(first)
+    _run("Vrbo check", "Kissimmee house Vrbo check blocked again this hour")
+    assert not _get(first).suggested_action
+
+
+def test_a_card_named_as_the_same_matter_is_added_not_written_over() -> None:
+    """Whatever matched them, a different subject joins as "Then:"."""
+    lease = _run("Daily watch", "Kissimmee house: lease signed")
+    _run("Daily watch", "Vrbo blocked the check this hour", joins=lease)
+    card = _get(lease)
+    assert card.headline == "Kissimmee house: lease signed" and "Then: " in card.body
+
+
+def test_a_run_back_from_a_pause_never_writes_over_its_own_words() -> None:
+    """A restated card takes the run's id, so the same run after a pause
+    adds "Then:" instead of writing over what it said before."""
+    first = _run("Vrbo check", "Kissimmee house Vrbo check blocked by a bot page", run="r1")
+    _seen(first)
+    _run("Vrbo check", "Kissimmee house Vrbo check blocked: waiting for you to sign in", run="r2")
+    _seen(first)
+    _run("Vrbo check", "Kissimmee house Vrbo check blocked: still waiting for you to sign in", run="r2")
+    card = _get(first)
+    assert card.headline == "Kissimmee house Vrbo check blocked: waiting for you to sign in"
+    assert "still waiting" in card.body
+
+
+def test_a_later_run_writes_over_only_what_its_reader_has_seen() -> None:
+    """On a card not yet opened a later run joins below "Then:", so nothing
+    unseen is lost, and waits there for them (they were told when the card
+    came). Once opened, the next run's words take the card's place."""
+    blocked = _run("Vrbo check", "Kissimmee house Vrbo check blocked by a bot page", run="r1")
+    again = _run("Vrbo check", "Kissimmee house Vrbo check still blocked by a bot page", run="r2")
+    card = _get(blocked)
+    assert card.headline == "Kissimmee house Vrbo check blocked by a bot page"
+    assert "Then: " in card.body and "still blocked" in card.body
+    assert one_card.quiet(_get(again), card)
+    _seen(blocked)
+    later = _run("Vrbo check", "Kissimmee house Vrbo check blocked again this hour", run="r3")
+    card = _get(blocked)
+    assert card.headline == "Kissimmee house Vrbo check blocked again this hour"
+    assert card.body == "Kissimmee house Vrbo check blocked again this hour body"
+    assert one_card.quiet(_get(later), card)
+
+
+def test_two_messages_from_one_scheduled_run_both_stay() -> None:
+    """A scheduled run's steps have no turn: the run keeps its two messages
+    apart from a restate."""
+    first = _run("Vrbo check", "Kissimmee house Vrbo check blocked by a bot page", run="r1")
+    _seen(first)
+    _run("Vrbo check", "Kissimmee house Vrbo check still blocked by a bot page", run="r1")
+    card = _get(first)
+    assert card.headline == "Kissimmee house Vrbo check blocked by a bot page"
+    assert "Then: " in card.body and "still blocked" in card.body
+
+
+def test_a_workflow_run_from_chat_keeps_another_matter_apart() -> None:
+    """Runs started from someone's chat carry who they are for: that alone
+    doesn't make Tuesday's lease news part of Monday's blocked check."""
+    blocked = _run("Daily watch", "Kissimmee house: Vrbo blocked", person=OWNER)
+    lease = _run("Daily watch", "The lease came back signed", person=OWNER)
+    assert _get(lease).superseded_by_alert_id is None
+    assert "Then: " not in _get(blocked).body
+
+
+def test_a_restated_card_drops_the_answers_written_for_the_older_run() -> None:
+    from openexecutive.alerts import card_talk
+
+    first = _run("Vrbo check", "Kissimmee house Vrbo check blocked: retry the sign-in?", needs="choice",
+                 question="Retry now?", choices=["Yes", "No"])
+    assert card_talk.keep_options(first, "", "Vrbo showed a bot check.", [card_talk.CardOption(label="Retry now")])
+    assert card_talk.read([_get(first)])[first].happened == "Vrbo showed a bot check."
+    _seen(first)
+    _run("Vrbo check", "Kissimmee house Vrbo check blocked: retry the sign-in now?", needs="choice",
+         question="Which dates?", choices=["Dec 23", "Dec 24"])
+    assert _get(first).question == "Which dates?"
+    talk = card_talk.read([_get(first)])[first]
+    assert talk.happened == "" and talk.options == []

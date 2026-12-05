@@ -215,8 +215,6 @@ class HealthResponse(BaseModel):
     builtin_knowledge_chunks: int
     company_profile_loaded: bool
     company_name: str | None = None
-    builtin_skills: int = 0
-    company_skills: int = 0
     # The pinned Google tools startup priming could not find. `[]` is the only
     # value that asserts every one is present; `null` means no answer — Google
     # Workspace is not configured, or the probe has not finished, or it failed.
@@ -238,61 +236,6 @@ class VersionResponse(BaseModel):
     update_available: bool = False
     release_url: str | None = None
     check_enabled: bool = True
-
-
-class SkillWorkflowRef(BaseModel):
-    name: str
-    title: str
-    is_custom: bool = False
-
-
-class SkillMeta(BaseModel):
-    name: str
-    category: str
-    description: str
-    when_to_use: str
-    source: str
-    filename: str
-    customized: bool = False
-    hidden: bool = False
-    # Workflows whose steps follow this playbook (switched-off custom ones too).
-    used_by: list[SkillWorkflowRef] = []
-
-
-class SkillDetail(SkillMeta):
-    body: str
-
-
-class SkillCreate(BaseModel):
-    name: str
-    category: str
-    description: str
-    when_to_use: str
-    body: str
-
-
-class SkillListResponse(BaseModel):
-    skills: list[SkillMeta]
-
-
-class SkillDeleteResponse(BaseModel):
-    name: str
-    # "deleted" (company skill removed), "reverted" (customization removed,
-    # the built-in is back) or "hidden" (built-in hidden for this company).
-    outcome: Literal["deleted", "reverted", "hidden"]
-
-
-class SkillSearchHit(BaseModel):
-    name: str
-    category: str
-    description: str
-    when_to_use: str
-    source: str
-    score: float
-
-
-class SkillSearchResponse(BaseModel):
-    results: list[SkillSearchHit]
 
 
 class CarriedFrom(BaseModel):

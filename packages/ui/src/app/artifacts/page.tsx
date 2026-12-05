@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import {
   ArtifactSummary,
@@ -18,6 +19,7 @@ import Button from "@/components/ui/Button";
 import OverflowMenu from "@/components/ui/OverflowMenu";
 import { formatRelativeTime } from "@/lib/relativeTime";
 import { PageSpinner } from "@/components/ui/Spinner";
+import WorkFolderPanel from "@/components/workFolder/WorkFolderPanel";
 
 // "c:<name>" is an installed extension's collection (e.g. its own kind of
 // document); drafts in a collection show under it, not under Drafts.
@@ -28,6 +30,9 @@ function filterKey(a: ArtifactSummary): KindFilter {
   return a.kind;
 }
 type View = "active" | "archived";
+// The page's two tabs: what the Executive made, and the work folder
+// (`?tab=work-folder`), the files kept between jobs.
+type Tab = "documents" | "work-folder";
 
 // How long the "Archived — Undo" toast stays before auto-dismissing.
 const UNDO_TIMEOUT_MS = 6000;
@@ -193,7 +198,15 @@ interface UndoToast {
   item: ArtifactSummary;
 }
 
-export default function ArtifactsPage() {
+function ArtifactsPage() {
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const tab: Tab = searchParams.get("tab") === "work-folder" ? "work-folder" : "documents";
+  const switchTab = useCallback(
+    (t: Tab) => router.replace(t === "work-folder" ? `${pathname}?tab=work-folder` : pathname, { scroll: false }),
+    [pathname, router]
+  );
   const [artifacts, setArtifacts] = useState<ArtifactSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -472,12 +485,34 @@ export default function ArtifactsPage() {
         <div className="max-w-5xl mx-auto">
           <div className="mb-6 min-w-0 max-w-2xl">
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-fg mb-2">
-              {view === "archived" ? "Archived documents" : "Made for you"}
+              {tab === "work-folder" ? "Work folder" : view === "archived" ? "Archived documents" : "Made for you"}
             </h1>
             <p className="text-[15px] text-fg-muted">
-              Documents, drafts and workflow outputs the Executive made for you. Archive what you&apos;re done with.
+              {tab === "work-folder"
+                ? "Files kept between jobs, so work in one chat, workflow or background run can pick up where another left off."
+                : "Documents, drafts and workflow outputs the Executive made for you. Archive what you’re done with."}
             </p>
           </div>
+          <div role="tablist" aria-label="Documents or work folder" className="mb-6 flex gap-6 border-b border-line">
+            {(["documents", "work-folder"] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                aria-selected={tab === t}
+                onClick={() => switchTab(t)}
+                className={`min-h-11 -mb-px border-b-2 text-[15px] font-medium cursor-pointer ${
+                  tab === t ? "border-accent text-fg" : "border-transparent text-fg-muted hover:text-fg"
+                }`}
+              >
+                {t === "documents" ? "Documents" : "Work folder"}
+              </button>
+            ))}
+          </div>
+          {tab === "work-folder" ? (
+            <WorkFolderPanel />
+          ) : (
+          <>
           <div className="mb-6 flex flex-wrap items-center gap-2">
             <label className="relative w-full sm:w-80">
               <span className="sr-only">Search documents</span>
@@ -638,6 +673,8 @@ export default function ArtifactsPage() {
               </div>
             </>
           )}
+          </>
+          )}
         </div>
       </main>
 
@@ -663,5 +700,14 @@ export default function ArtifactsPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function DocumentsPage() {
+  return (
+    // useSearchParams (for ?tab=work-folder) needs a Suspense boundary.
+    <Suspense>
+      <ArtifactsPage />
+    </Suspense>
   );
 }

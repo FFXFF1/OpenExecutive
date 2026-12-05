@@ -423,6 +423,7 @@ async def handle_run_workflow(tool_input: dict[str, Any]) -> str:
         complete_run,
         create_run,
         fail_run,
+        keep_private_artifact,
         stored_artifact,
     )
     from openexecutive.workflows.wait_for_human import WaitForHumanEvent
@@ -513,9 +514,11 @@ async def handle_run_workflow(tool_input: dict[str, Any]) -> str:
     last_error = ""
     private_to_principal = False
     awaiting: dict[str, Any] | None = None
+    from openexecutive.alerts import one_card
     from openexecutive.delegation.workflow_reads import private_run
 
-    with private_run(name):
+    # Its messages are this run's, as a scheduled run's are (``one_card.in_run``).
+    with private_run(name), one_card.in_run(run_id):
         try:
             async for event in run_control.watch(run_id, workflow.run(inputs=wf_inputs, store=store)):
                 # An approval-gate step yields a WaitForHumanEvent (not a
@@ -612,6 +615,7 @@ async def handle_run_workflow(tool_input: dict[str, Any]) -> str:
         complete_run(
             run_id, stored_artifact(artifact, private_to_principal=private_to_principal)
         )
+        keep_private_artifact(run_id, artifact, private_to_principal=private_to_principal)
     _audit(
         "run_workflow", "write", True,
         f"run_workflow {name} ok run_id={run_id}",

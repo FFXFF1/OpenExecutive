@@ -16,7 +16,6 @@ trusted defaults. Anything else in the tree belongs to the user and reaches
 Regenerate after adding or removing a built-in knowledge doc:
 
     git ls-files 'packages/core/openexecutive/knowledge/builtin/**/*.md' \
-      | grep -v '/skills/' \
       | sed 's#packages/core/openexecutive/knowledge/builtin/##' | sort
 
 `tests/unit/test_review_store.py::test_shipped_manifest_matches_git` fails if
@@ -29,6 +28,8 @@ from __future__ import annotations
 SHIPPED_BUILTIN_FILES: frozenset[str] = frozenset(
     (
         "board/audit_and_comp_committees.md",
+        "board/board-prep-deck.md",
+        "board/board-update-memo.md",
         "board/board_communication.md",
         "board/board_composition_and_governance.md",
         "board/ceo_succession.md",
@@ -57,19 +58,25 @@ SHIPPED_BUILTIN_FILES: frozenset[str] = frozenset(
         "finance/capital_allocation.md",
         "finance/financial_modeling.md",
         "finance/financial_statements.md",
+        "finance/fundraise-narrative.md",
         "finance/fundraising.md",
         "finance/ipo_and_late_stage_readiness.md",
+        "finance/monthly-business-review.md",
+        "finance/quarterly-forecast.md",
         "finance/saas_metrics.md",
         "finance/unit_economics.md",
         "finance/valuation_methods.md",
         "hr/compensation_design.md",
         "hr/culture_and_values.md",
+        "hr/exec-1on1-template.md",
         "hr/first_contractor_vs_first_employee.md",
         "hr/hiring_frameworks.md",
+        "hr/layoff-comms-plan.md",
         "hr/layoffs_and_rifs.md",
         "hr/manager_effectiveness.md",
         "hr/org_design.md",
         "hr/performance_management.md",
+        "hr/role-scorecard.md",
         "hr/talent_development.md",
         "legal/ai_and_data_law.md",
         "legal/commercial_contracts.md",
@@ -85,18 +92,22 @@ SHIPPED_BUILTIN_FILES: frozenset[str] = frozenset(
         "marketing/customer_marketing.md",
         "marketing/demand_generation.md",
         "marketing/go_to_market.md",
+        "marketing/positioning-statement.md",
         "marketing/positioning_and_messaging.md",
         "marketing/pricing_a_solo_offer.md",
         "marketing/pricing_and_packaging.md",
         "operations/ai_and_automation.md",
         "operations/business_continuity.md",
         "operations/customer_support_operations.md",
+        "operations/post-mortem-template.md",
         "operations/procurement_and_vendor_management.md",
         "operations/project_management.md",
         "operations/quality_and_process.md",
         "operations/scaling_operations.md",
         "operations/security_operations.md",
+        "product/customer-interview-plan.md",
         "product/experimentation.md",
+        "product/feature-prioritization.md",
         "product/launch_playbooks.md",
         "product/prioritization_frameworks.md",
         "product/product_analytics.md",
@@ -110,13 +121,17 @@ SHIPPED_BUILTIN_FILES: frozenset[str] = frozenset(
         "sales/proposals_and_pricing_conversations.md",
         "sales/qualification_and_pipeline.md",
         "strategy/business_model_frameworks.md",
+        "strategy/competitive-teardown.md",
         "strategy/competitive_analysis.md",
         "strategy/corporate_strategy.md",
         "strategy/growth_strategy.md",
+        "strategy/market-sizing.md",
         "strategy/mergers_acquisitions.md",
         "strategy/okr_frameworks.md",
         "strategy/partnerships_and_alliances.md",
+        "strategy/quarterly-okr-set.md",
         "strategy/scenario_planning.md",
         "strategy/startup_lifecycle.md",
+        "strategy/weekly-review.md",
     )
 )

@@ -1,5 +1,5 @@
 """What chat can do in the app (``app_control``): chats, topics, documents,
-files, alerts, watch suggestions, workflows, memory, departments, skills,
+files, alerts, watch suggestions, workflows, memory, departments,
 the person's own settings and the three checks (Approvals, Your rules, In
 training), plus links to screens.
 
@@ -882,7 +882,7 @@ async def _review_fact(request: Any, fact_id: str, approve: bool) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Departments and skills
+# Departments
 # --------------------------------------------------------------------------- #
 
 
@@ -912,27 +912,6 @@ async def _delete_department(request: Any, slug: str, value: str) -> str:
     title = (await _call(departments.get_department, slug)).config.title
     await _call(departments.delete_department, slug)
     return f"Deleted the department {_q(title)}"
-
-
-async def _find_skills(request: Any) -> list[Item]:
-    from openexecutive.api.routes import skills
-
-    listed = await skills.list_all_skills(include_hidden=True)
-    return [Item(id=s.name, title=s.name, detail="hidden" if s.hidden else s.source) for s in listed.skills]
-
-
-async def _delete_skill(request: Any, name: str, value: str) -> str:
-    from openexecutive.api.routes import skills
-
-    await skills.delete_skill_endpoint(name, request)
-    return f"Removed the skill {_q(name)}"
-
-
-async def _restore_skill(request: Any, name: str, value: str) -> str:
-    from openexecutive.api.routes import skills
-
-    await skills.restore_skill_endpoint(name, request)
-    return f"Restored the skill {_q(name)}"
 
 
 # --------------------------------------------------------------------------- #
@@ -1270,7 +1249,6 @@ _KINDS = (
     Kind("decision", "decision you made (private to you, or one you shared)", _find_decisions),
     Kind("department", "department", _find_departments),
     Kind("new_department", "new department", _nothing, no_item=True),
-    Kind("skill", "skill", _find_skills),
     Kind("setting", "setting", _find_settings),
     Kind("approvals", "Approvals (the level for what goes on its own)", _find_approvals),
     Kind("rule", "rule in Your rules", _find_rules),
@@ -1380,9 +1358,6 @@ _ACTIONS = (
     Action("delete_department", "department", "Delete a department", _delete_department, topic="delete",
            card="Delete the department {title}"),
     # Skills
-    Action("delete_skill", "skill", "Delete a company skill, undo a change to one, or hide a built-in one",
-           _delete_skill, topic="delete", card="Remove the skill {title}"),
-    Action("restore_skill", "skill", "Bring back a hidden built-in skill", _restore_skill),
     # Settings
     Action("change_setting", "setting",
            "Change one of the person's own settings: quiet_hours (start-end or off), delivery "
@@ -1441,7 +1416,6 @@ _SCREENS = (
     ("documents", "/artifacts", "Work, Made for you"),
     ("knowledge", "/knowledge", "Knowledge (uploaded files)"),
     ("memories", "/memories", "Memory"),
-    ("skills", "/skills", "Skills"),
     ("workflows", "/jobs", "Workflows"),
     ("guide", "/guide", "User guide"),
 )

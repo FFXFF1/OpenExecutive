@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ALONE_MAX_SECONDS, MIC_BLOCKED, MIC_TONES, aloneEnd, askAgainAfter, clock, micMode, joinDictation, pickRecordingType, recordingFilename, splitHeard } from "../src/lib/dictation.ts";
+import { ALONE_MAX_SECONDS, MIC_BLOCKED, MIC_TONES, aloneEnd, betterDictation, askAgainAfter, clock, micMode, joinDictation, pickRecordingType, recordingFilename, splitHeard } from "../src/lib/dictation.ts";
 
 test("what was heard follows what the box held", () => {
   assert.equal(joinDictation("", "  move my call  "), "move my call");
@@ -107,4 +107,15 @@ test("the browser hearing alone ends with the right line", () => {
   assert.equal(aloneEnd("network", "").hide, true);
   assert.deepEqual(aloneEnd("network", "move my call"), { message: null, hide: false });
   assert.deepEqual(aloneEnd("start", ""), { message: "Couldn't hear it. Try again.", hide: false });
+});
+
+test("the written-out words replace the live ones only in an untouched box", () => {
+  const placed = { base: "Hi.", placed: "Hi. move my coal" };
+  assert.equal(betterDictation("Hi. move my coal", placed, "Move my call."), "Hi. Move my call.");
+  // Typed into, or sent and emptied, meanwhile: left as it is.
+  assert.equal(betterDictation("Hi. move my coal to 3", placed, "Move my call."), "Hi. move my coal to 3");
+  assert.equal(betterDictation("", placed, "Move my call."), "");
+  // Nothing written out, or nothing waiting for it.
+  assert.equal(betterDictation("Hi. move my coal", placed, "  "), "Hi. move my coal");
+  assert.equal(betterDictation("Hi. move my coal", null, "Move my call."), "Hi. move my coal");
 });

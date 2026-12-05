@@ -115,6 +115,8 @@ _BY_TOOL: dict[str, str] = {
     "look_up": MEMORY,
     "remember_fact": MEMORY,
     "keep_figure": MEMORY,
+    "keep_skill": MEMORY,
+    "open_skill": MEMORY,
     "forget_fact": MEMORY,
     "update_company_profile": MEMORY,
     "record_decision_outcome": MEMORY,

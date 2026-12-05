@@ -61,7 +61,7 @@ import {
   type ChatPeople,
   type LiveChatEvent,
 } from "@/lib/api";
-import { joinDictation } from "@/lib/dictation";
+import { betterDictation, joinDictation, type PlacedDictation } from "@/lib/dictation";
 import { initials } from "@/lib/initials";
 import {
   applyLiveEvent,
@@ -193,6 +193,8 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
   // words go after it), and the browser's guess at the latest words, drawn
   // tinted after the box's text until they settle.
   const dictationBaseRef = useRef<string | null>(null);
+  // Where the live words went, for the written-out version that follows.
+  const dictationPlacedRef = useRef<PlacedDictation | null>(null);
   const [dictating, setDictating] = useState(false);
   const [heardPending, setHeardPending] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -839,6 +841,9 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
     let accumulated = "";
     // Answer text since the last tool round (WRITING_FROM_CHARS).
     let roundText = 0;
+    // The reply is being written again whole (`rewrite`): what shows stays
+    // on screen until the new words start, then they replace it.
+    let rewriting = false;
     // Whether this round's show_progress already set the live line.
     let progressThisRound = false;
     // Local mirror of streamingActions so the closure builds the final
@@ -889,6 +894,13 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
         }
         if (item.type === "chunk" && item.content) {
           if (item.session_id) adoptSessionId(item.session_id);
+          // Only words replace the answer: blank space ahead of them keeps
+          // it, as the server counts that as nothing written.
+          if (rewriting && !item.content.trim()) continue;
+          if (rewriting) {
+            accumulated = "";
+            rewriting = false;
+          }
           accumulated += item.content;
           roundText += item.content.length;
           if (roundText >= WRITING_FROM_CHARS) setWritingReply(true);
@@ -899,9 +911,10 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
           setStreamingContent(accumulated);
         } else if (item.type === "rewrite") {
           // Written again whole: the next chunks replace what came so far.
-          accumulated = "";
+          // Until they come the answer stays on screen, rather than vanishing
+          // while the next round works.
+          rewriting = true;
           roundText = 0;
-          setStreamingContent("");
         } else if (item.type === "activity") {
           // Arrives immediately before `thinking`, so the label is in place
           // before the indicator turns on. Deliberately not cleared by
@@ -2081,14 +2094,22 @@ export default function Chat({ onDebugEvent, initialMessages, initialSessionId, 
                   setHeardPending(pending);
                 }}
                 onText={(text) => {
-                  // The written-out words replace the live ones.
-                  const base = dictationBaseRef.current;
+                  const base = dictationBaseRef.current ?? input;
                   dictationBaseRef.current = null;
                   setDictating(false);
                   setHeardPending("");
-                  setInput((prev) => joinDictation(base ?? prev, text));
+                  const placed = joinDictation(base, text);
+                  dictationPlacedRef.current = { base, placed };
+                  setInput(placed);
                   setFileError(null);
                   textareaRef.current?.focus();
+                }}
+                onBetter={(_heard, better) => {
+                  // The written-out words replace the live ones, unless
+                  // the box changed since they went in.
+                  const placed = dictationPlacedRef.current;
+                  dictationPlacedRef.current = null;
+                  setInput((prev) => betterDictation(prev, placed, better));
                 }}
                 onError={setFileError}
               />

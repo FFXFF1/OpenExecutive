@@ -39,7 +39,7 @@
   function scaledMasks(masks, scale) {
     const k = Number.isFinite(scale) && scale > 0 ? scale : 1;
     return (Array.isArray(masks) ? masks : [])
-      .slice(0, 200)
+      .slice(0, 400)
       .map((m) => ({ x: Number(m && m.x), y: Number(m && m.y), w: Number(m && m.w), h: Number(m && m.h) }))
       .filter((m) => [m.x, m.y, m.w, m.h].every(Number.isFinite) && m.w > 0 && m.h > 0)
       .map((m) => ({ x: Math.floor(m.x * k), y: Math.floor(m.y * k), w: Math.ceil(m.w * k) + 1, h: Math.ceil(m.h * k) + 1 }));
@@ -257,25 +257,135 @@
    * need only parentElement and contains. */
   function signInAreaOf(el, inputs, page, levels = 5) {
     const fields = Array.isArray(inputs) ? inputs : [];
-    let box = el && el.parentElement;
+    let box = composedParent(el);
     for (let depth = 0; box && box !== page && depth < levels; depth += 1) {
-      const n = fields.filter((f) => box.contains(f)).length;
+      const n = fields.filter((f) => composedContains(box, f)).length;
       if (n >= 2) return box;
-      box = box.parentElement;
+      box = composedParent(box);
     }
     // Just its own box, never the page: a field right on the page stands alone.
-    const own = el && el.parentElement;
+    const own = composedParent(el);
     return own && own !== page ? own : el;
   }
 
-  /** A sign-in form's fields to ask for, in page order: none without a
-   * password or code among them, and past `max` every password and code is
-   * kept, then the other fields nearest the first of them. */
+  /** The element an element sits in, across a component's shadow root: a
+   * page built of components (a sign-in box inside <faceplate-text-input>)
+   * keeps its fields in the component, and the component in the page. */
+  function composedParent(el) {
+    if (!el) return null;
+    if (el.parentElement) return el.parentElement;
+    const up = el.parentNode;
+    return up && up.host ? up.host : null;
+  }
+
+  /** Whether `box` holds `el`, inside components too. */
+  function composedContains(box, el) {
+    for (let x = el; x; x = composedParent(x)) if (x === box) return true;
+    return false;
+  }
+
+  /** A component's inside, closed ones too where the browser lets the
+   * extension see them. */
+  function shadowOf(el) {
+    const dom = typeof chrome !== "undefined" && chrome && chrome.dom;
+    const any = dom && typeof dom.openOrClosedShadowRoot === "function" ? dom.openOrClosedShadowRoot(el) : null;
+    return any || el.shadowRoot || null;
+  }
+
+  /** Every element under `root` that `match` keeps, in the order the page
+   * shows them, inside components (shadow roots) too, at most `max`. A
+   * component shows its own inside, with the page's elements it was given
+   * where its slots are. */
+  function deepFind(root, match, max = 2000) {
+    const out = [];
+    const visit = (el) => {
+      if (out.length >= max) return;
+      if (match(el)) out.push(el);
+      if (el.tagName === "SLOT" && typeof el.assignedElements === "function") {
+        const given = el.assignedElements({ flatten: true });
+        if (given.length) {
+          for (const g of given) visit(g);
+          return;
+        }
+      }
+      walk(shadowOf(el) || el);
+    };
+    const walk = (node) => {
+      for (const child of Array.from(node.children || [])) {
+        if (out.length >= max) return;
+        visit(child);
+      }
+    };
+    if (root) walk(root);
+    return out;
+  }
+
+  /** The element the keyboard types into, inside components too (the page
+   * itself names only the outermost component). */
+  function deepActive(doc) {
+    let el = doc ? doc.activeElement : null;
+    for (let inside = el && shadowOf(el); inside && inside.activeElement; inside = shadowOf(el)) el = inside.activeElement;
+    return el;
+  }
+
+  /** Whether a field is who you are, the first step of a sign-in: an email,
+   * a phone number, or a box the page names a username. */
+  // No password box yet (a sign-in that asks for the email first): the box
+  // marked as the username if there is one (not a newsletter box above it),
+  // else the first email, phone or username box. At most one.
+  function signInAnchor(fields) {
+    const steps = (fields || []).filter((f) => signInStep(f));
+    const marked = steps.filter((f) => f.user === true);
+    return (marked.length ? marked : steps).slice(0, 1);
+  }
+
+  // Whether a page's URL is on the site the person's sign-in form showed
+  // (www. or not). A URL that can't be read, or no site, is never the same.
+  function sameSite(url, site) {
+    let host = "";
+    try {
+      host = new URL(String(url || "")).hostname.toLowerCase().replace(/^www\./, "");
+    } catch {
+      return false;
+    }
+    const want = String(site || "").toLowerCase().replace(/^www\./, "");
+    return Boolean(want) && host === want;
+  }
+
+  // The person's answers matched to the page's sign-in boxes now: each by
+  // kind and label (its number first if that still fits), each box at most
+  // once. All or none: if any answer no longer has its box (the page
+  // changed), nothing is typed, so a sign-in is never sent half filled.
+  // [{ ref, value }]
+  function matchSignInFields(given, now, max) {
+    const used = new Set();
+    const out = [];
+    for (const g of (given || []).slice(0, max)) {
+      const value = g && typeof g.value === "string" ? g.value : "";
+      if (!value || value.length > 300) return [];
+      const same = (now || []).filter((f) => f.kind === g.kind && f.label === g.label && !used.has(f.ref));
+      const field = same.find((f) => f.ref === g.ref) || same[0];
+      if (!field) return [];
+      used.add(field.ref);
+      out.push({ ref: field.ref, value });
+    }
+    return out;
+  }
+
+  function signInStep(field) {
+    return Boolean(field) && (field.kind === "email" || field.kind === "phone" || field.user === true);
+  }
+
+  /** A sign-in form's fields to ask for, in page order: past `max` every
+   * password and code is kept, then the other fields nearest the first of
+   * them. Without a password or code, only the first step of a sign-in that
+   * asks who you are first (an email, a phone number or a username alone in
+   * its form, the password on the next page); anything else, none. */
   function pickSignInFields(fields, max) {
     const all = Array.isArray(fields) ? fields : [];
     const secret = (f) => f.kind === "password" || f.kind === "code";
     const first = all.findIndex(secret);
-    if (first < 0) return [];
+    if (first < 0) return all.length === 1 && signInStep(all[0]) ? all.slice() : [];
     if (all.length <= max) return all.slice();
     const keep = new Set(all.filter(secret).slice(0, max));
     const others = all
@@ -303,5 +413,5 @@
     }
   }
 
-  root.OE = { sensitiveField, paymentFrame, scaledMasks, signInField, signInFieldKind, signInAreaOf, pickSignInFields, pastSignIn, sendingSite, sendingStop, blockedUrl, openableUrl, originOf, onConnected, managedOrigins, connectedOrigins, squeeze, pickOption, pagePath, workingTab, PROTOCOL };
+  root.OE = { sensitiveField, paymentFrame, scaledMasks, signInField, signInFieldKind, signInAreaOf, composedParent, composedContains, shadowOf, deepFind, deepActive, sameSite, matchSignInFields, signInStep, signInAnchor, pickSignInFields, pastSignIn, sendingSite, sendingStop, blockedUrl, openableUrl, originOf, onConnected, managedOrigins, connectedOrigins, squeeze, pickOption, pagePath, workingTab, PROTOCOL };
 })(globalThis);

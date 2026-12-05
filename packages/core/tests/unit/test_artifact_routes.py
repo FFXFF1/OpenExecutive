@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -40,6 +41,8 @@ def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # The principal is calling unless a test says otherwise: a draft with no
     # owner is theirs.
     monkeypatch.setattr(artifacts_route, "_viewer", lambda request: PRINCIPAL)
+    # Whom a run's private text is kept for (workflows.persistence).
+    monkeypatch.setattr("openexecutive.people.registry.get_principal", lambda: SimpleNamespace(id=1))
     return db_path
 
 
@@ -703,3 +706,72 @@ def test_workflow_label_for_switched_off_and_deleted_workflows(
     # Deleted: its key in words, never the code name.
     assert workflow_label("weekly_laptop_restock") == "Weekly laptop restock"
 
+
+
+def test_a_private_brief_is_the_principals_to_read_and_nobody_elses(db: Path) -> None:
+    """A brief that drew on what is private to the principal opens as its
+    full text for them on the Documents page, and only there; anyone else
+    doesn't find it.
+    A run from before the text was kept still shows the stand-in."""
+    from openexecutive.orchestrator import artifact_records
+
+    teammate = Viewer(person_id=2, is_principal=False)
+    for run_id, kept in (("run-brief", True), ("run-old", False)):
+        wf_persistence.create_run(run_id, "morning_brief", "Morning Brief", {}, db_path=db)
+        stored = wf_persistence.stored_artifact("**Do today** Sign it", private_to_principal=True)
+        wf_persistence.complete_run(run_id, stored, db_path=db)
+        if kept:
+            wf_persistence.keep_private_artifact(
+                run_id, "**Do today** Sign it", private_to_principal=True, db_path=db,
+            )
+
+    mine = artifact_records.load_artifact("run:run-brief", viewer=PRINCIPAL, private_text=True)
+    assert mine.stored == "**Do today** Sign it"
+    old = artifact_records.load_artifact("run:run-old", viewer=PRINCIPAL, private_text=True)
+    assert old.stored == wf_persistence.PRIVATE_RUN_ARTIFACT
+    # Every other read, the Executive's tools and share links included (they
+    # can answer where others read along), still gets the stand-in.
+    told = artifact_records.load_artifact("run:run-brief", viewer=PRINCIPAL)
+    assert told.stored == wf_persistence.PRIVATE_RUN_ARTIFACT
+    listed = {a.id for a in artifact_records.list_artifacts(50, viewer=PRINCIPAL)}
+    assert {"run:run-brief", "run:run-old"} <= listed
+
+    # The principal's search reads the text they see, not the stand-in.
+    found = {a.id for a in artifact_records.list_artifacts(50, viewer=PRINCIPAL, search="sign")}
+    assert found == {"run:run-brief"}
+
+    with pytest.raises(artifact_records.ArtifactNotFound):
+        artifact_records.load_artifact("run:run-brief", viewer=teammate)
+    assert not {a.id for a in artifact_records.list_artifacts(50, viewer=teammate)} & listed
+
+
+def test_only_a_private_run_keeps_a_private_copy(db: Path) -> None:
+    wf_persistence.keep_private_artifact("run-a", "text", private_to_principal=False, db_path=db)
+    wf_persistence.keep_private_artifact("run-b", "", private_to_principal=True, db_path=db)
+    assert wf_persistence.private_artifact("run-a", 1, db_path=db) is None
+    assert wf_persistence.private_artifact("run-b", 1, db_path=db) is None
+    wf_persistence.create_run("run-c", "morning_brief", "Brief", {}, db_path=db)
+    wf_persistence.keep_private_artifact("run-c", "text", private_to_principal=True, db_path=db)
+    assert wf_persistence.private_artifact("run-c", 1, db_path=db) == "text"
+    # Kept for the principal it was written for, not whoever is principal later.
+    assert wf_persistence.private_artifact("run-c", 2, db_path=db) is None
+    wf_persistence.delete_run("run-c", db_path=db)
+    assert wf_persistence.private_artifact("run-c", 1, db_path=db) is None
+
+
+def test_keeping_the_private_copy_never_stops_the_run(
+    db: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _fail(*a: Any, **kw: Any) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(wf_persistence, "initialize_runs_db", _fail)
+    wf_persistence.keep_private_artifact("run-d", "text", private_to_principal=True, db_path=db)
+
+
+async def test_the_documents_page_opens_a_private_brief_as_its_text(db: Path) -> None:
+    wf_persistence.create_run("run-brief", "morning_brief", "Morning Brief", {}, db_path=db)
+    wf_persistence.complete_run("run-brief", wf_persistence.PRIVATE_RUN_ARTIFACT, db_path=db)
+    wf_persistence.keep_private_artifact("run-brief", "Sign it", private_to_principal=True, db_path=db)
+    detail = await artifacts_route.get_artifact("run:run-brief", _REQ)
+    assert "Sign it" in detail.model_dump_json()

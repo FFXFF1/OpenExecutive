@@ -15,19 +15,14 @@ router = APIRouter()
 @router.get("/health", response_model=HealthResponse)
 async def health_check(request: Request) -> HealthResponse:
     from openexecutive.config import get_settings
-    from openexecutive.knowledge.skills_index import count_skills
     from openexecutive.knowledge.store import ChromaDBStore
     from openexecutive.onboarding.profile_builder import load_or_create_profile
 
     settings = get_settings()
 
-    builtin_skills_count = 0
-    company_skills_count = 0
     try:
         store = ChromaDBStore(persist_directory=settings.vector_store_path)
         chunk_count = store.get_collection_count(ChromaDBStore.BUILTIN_COLLECTION)
-        builtin_skills_count = count_skills(store, source="builtin")
-        company_skills_count = count_skills(store, source="company")
     except Exception:
         chunk_count = 0
 
@@ -47,8 +42,6 @@ async def health_check(request: Request) -> HealthResponse:
         builtin_knowledge_chunks=chunk_count,
         company_profile_loaded=not profile.is_empty(),
         company_name=profile.name if not profile.is_empty() else None,
-        builtin_skills=builtin_skills_count,
-        company_skills=company_skills_count,
         google_tools_missing=list(missing) if missing is not None else None,
         gateway=gateway_health(request.app.state, settings),
     )

@@ -97,6 +97,7 @@ export const APP_ROUTES = [
   "texts",
   "today",
   "watchlist",
+  "work-folder",
 ] as const;
 
 // Pages that stay in the frame even if the host shows the same place

@@ -265,9 +265,7 @@ def test_run_visible_to_the_person_it_waits_on(temp_db: Path) -> None:
 
 @pytest.mark.parametrize("workflow", list_workflows(), ids=lambda w: w.name)
 def test_workflow_metadata_is_valid(workflow) -> None:
-    from openexecutive.workflows.quick import QuickWorkflow
-
-    assert workflow.name in WORKFLOW_REGISTRY or isinstance(workflow, QuickWorkflow)
+    assert workflow.name in WORKFLOW_REGISTRY
     assert workflow.title.strip(), f"{workflow.name} has empty title"
     assert workflow.description.strip(), f"{workflow.name} has empty description"
     assert workflow.section, f"{workflow.name} has no section"
@@ -307,10 +305,8 @@ def test_workflow_input_schema_has_properties(workflow) -> None:
 def test_all_workflows_listed_via_api(client: TestClient) -> None:
     r = client.get("/workflows")
     assert r.status_code == 200
-    from openexecutive.workflows.quick import quick_workflows
-
     api_names = {w["name"] for w in r.json()["workflows"]}
-    assert api_names == set(WORKFLOW_REGISTRY.keys()) | {w.name for w in quick_workflows()}
+    assert api_names == set(WORKFLOW_REGISTRY.keys())
 
 
 # -----------------------------------------------------------------------------
@@ -854,7 +850,9 @@ class _PrivateBriefWorkflow(_GateRouteWorkflow):
 def test_http_run_keeps_a_private_artifact_out_of_run_history(temp_db: Path) -> None:
     """The stream carries the text to the caller; the shared run history keeps
     a stand-in, as the scheduler and the chat tool do."""
-    from openexecutive.workflows.persistence import PRIVATE_RUN_ARTIFACT
+    from types import SimpleNamespace
+
+    from openexecutive.workflows.persistence import PRIVATE_RUN_ARTIFACT, private_artifact
 
     with patch("openexecutive.workflows.persistence.DB_PATH", temp_db), \
          patch("openexecutive.api.routes.workflows.create_run",
@@ -863,6 +861,7 @@ def test_http_run_keeps_a_private_artifact_out_of_run_history(temp_db: Path) -> 
                side_effect=lambda **kw: complete_run(db_path=temp_db, **kw)), \
          patch("openexecutive.api.routes.workflows.get_workflow",
                lambda name: _PrivateBriefWorkflow()), \
+         patch("openexecutive.people.registry.get_principal", lambda: SimpleNamespace(id=7)), \
          TestClient(create_app()) as c:
         r = c.post("/workflows/private_brief/runs", json={"topic": "x"})
     events = _sse_events(r.text)
@@ -872,6 +871,43 @@ def test_http_run_keeps_a_private_artifact_out_of_run_history(temp_db: Path) -> 
     run = get_run(run_id, db_path=temp_db)
     assert run is not None and run["status"] == "done"
     assert run["artifact"] == PRIVATE_RUN_ARTIFACT
+    # The principal's own copy, for their Documents page.
+    assert private_artifact(run_id, 7, db_path=temp_db) == "PRIVATE TEXT"
+
+
+_RUNS_SEEN: list[str] = []
+
+
+class _RunWatchingWorkflow(_GateRouteWorkflow):
+    """Notes which run its steps belong to for one card per topic."""
+
+    name = "run_watching"
+
+    async def run(self, inputs, store):  # noqa: ANN001, ANN201
+        from openexecutive.alerts import one_card
+        from openexecutive.workflows.base import WorkflowEvent
+
+        _RUNS_SEEN.append(one_card._run.get())
+        yield WorkflowEvent(type="artifact", content="done")
+        yield WorkflowEvent(type="done")
+
+
+def test_http_run_binds_its_run_for_its_messages(temp_db: Path) -> None:
+    """A run started on the Workflows page is its own run for its messages,
+    as a scheduled run is, so a later run restates its card."""
+    _RUNS_SEEN.clear()
+    with patch("openexecutive.workflows.persistence.DB_PATH", temp_db), \
+         patch("openexecutive.api.routes.workflows.create_run",
+               side_effect=lambda **kw: create_run(db_path=temp_db, **kw)), \
+         patch("openexecutive.api.routes.workflows.complete_run",
+               side_effect=lambda **kw: complete_run(db_path=temp_db, **kw)), \
+         patch("openexecutive.api.routes.workflows.get_workflow",
+               lambda name: _RunWatchingWorkflow()), \
+         TestClient(create_app()) as c:
+        r = c.post("/workflows/run_watching/runs", json={"topic": "x"})
+    assert r.status_code == 200, r.text
+    run_id = next(e["run_id"] for e in _sse_events(r.text) if e["type"] == "run_created")
+    assert [run_id] == _RUNS_SEEN
 
 
 class _CrashingWorkflow(_GateRouteWorkflow):

@@ -608,12 +608,7 @@ async def _rebuild_vector_state(settings: Any, app_state: Any | None) -> int:
     can stub the vector layer without touching the file/DB round-trip logic.
     """
     from openexecutive.knowledge.loader import ingest_file
-    from openexecutive.knowledge.skills_index import (
-        SKILLS_COLLECTION,
-        index_skill,
-        sync_builtin_skill_index,
-    )
-    from openexecutive.knowledge.skills_repo import list_skills
+    from openexecutive.knowledge.retired_playbooks import move_company_playbooks
     from openexecutive.knowledge.store import ChromaDBStore
 
     store = ChromaDBStore(persist_directory=settings.vector_store_path)
@@ -650,6 +645,13 @@ async def _rebuild_vector_state(settings: Any, app_state: Any | None) -> int:
 
     confluence_sync.reset_local_state(profile_path=settings.company_profile_path)
 
+    # A slot parked before playbooks were retired may still hold the ones its
+    # company wrote: they become its documents, indexed just below.
+    try:
+        await asyncio.to_thread(move_company_playbooks, settings.company_profile_path.parent)
+    except Exception:
+        logger.exception("client-slots: moving old playbooks into documents failed")
+
     company_docs_dir: Path = settings.company_profile_path.parent / "docs"
     docs_indexed = 0
     for doc in sorted(company_docs_dir.glob("*.md")):
@@ -660,27 +662,13 @@ async def _rebuild_vector_state(settings: Any, app_state: Any | None) -> int:
         # which makes park_active_client a no-op and lets a later
         # create(source="current") capture that client's data as the operator's
         # own. A doc that fails to index is a degraded search index; losing the
-        # sentinel is data attribution loss. Mirrors the skills loop below.
+        # sentinel is data attribution loss.
         try:
             docs_indexed += await ingest_file(
                 path=doc, store=store, collection=ChromaDBStore.COMPANY_COLLECTION
             )
         except Exception:
             logger.exception("client-slots: reindex company doc failed: %s", doc.name)
-
-    # Company-authored skills: drop the old client's rows, index the restored set.
-    store.delete_documents(collection=SKILLS_COLLECTION, where={"source": "company"})
-    for skill in list_skills():
-        if skill.source == "company":
-            try:
-                index_skill(skill, store)
-            except Exception:
-                logger.exception("client-slots: reindex skill failed")
-    # The restored client may hide or customize different built-ins.
-    try:
-        sync_builtin_skill_index(store)
-    except Exception:
-        logger.exception("client-slots: reconcile built-in skills failed")
 
     if app_state is not None and hasattr(app_state, "store"):
         app_state.store = ChromaDBStore(persist_directory=settings.vector_store_path)

@@ -858,13 +858,12 @@ async def seed_builtin_knowledge(
     store: ChromaDBStore | None = None,
     force: bool = False,
 ) -> int:
-    """Index the built-in playbook docs into BUILTIN. Returns chunks written.
+    """Index the built-in knowledge docs into BUILTIN. Returns chunks written.
 
     Safe to run on every boot:
 
     - Empty collection (first boot) or ``force=True``: index every ``*.md``
-      under ``knowledge/builtin/`` except ``skills/`` (their own collection,
-      see ``skills_index.seed_builtin_skills``) and ``failures/`` (see
+      under ``knowledge/builtin/`` except ``failures/`` (see
       ``seed_failures``). Chunk ids derive from the path, so ``force``
       re-upserts in place.
     - Otherwise: index only the SHIPPED docs with no chunks yet, so a doc
@@ -885,10 +884,7 @@ async def seed_builtin_knowledge(
         files = sorted(
             md_file
             for md_file in BUILTIN_KNOWLEDGE_PATH.rglob("*.md")
-            if not any(
-                p in md_file.relative_to(BUILTIN_KNOWLEDGE_PATH).parts
-                for p in ("skills", "failures")
-            )
+            if "failures" not in md_file.relative_to(BUILTIN_KNOWLEDGE_PATH).parts
         )
     else:
         files = _missing_shipped_files(

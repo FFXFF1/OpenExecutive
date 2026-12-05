@@ -53,6 +53,7 @@ from openexecutive.workflows.persistence import (
     fail_run,
     get_run,
     initialize_runs_db,
+    keep_private_artifact,
     list_runs,
     run_visible_to,
     stored_artifact,
@@ -854,6 +855,7 @@ async def start_workflow_run(name: str, request: Request) -> StreamingResponse:
                     run_id=run_id,
                     artifact=stored_artifact(artifact, private_to_principal=private_to_principal),
                 )
+                keep_private_artifact(run_id, artifact, private_to_principal=private_to_principal)
                 yield _sse({"type": "done", "run_id": run_id})
             else:
                 fail_run(run_id=run_id, error="Workflow finished without producing an artifact")
@@ -886,9 +888,12 @@ async def start_workflow_run(name: str, request: Request) -> StreamingResponse:
     async def owned_stream():
         # The run's steps read and draft as its owner (nobody for a team
         # run), so no one else's documents reach its output.
+        from openexecutive.alerts import one_card
         from openexecutive.delegation.workflow_reads import private_run
 
-        with pinned_viewer(run_viewer), private_run(workflow.name):
+        # Its messages are this run's, so a later run on the same matter
+        # restates the card rather than adding to it (``one_card.in_run``).
+        with pinned_viewer(run_viewer), private_run(workflow.name), one_card.in_run(run_id):
             async for chunk in event_stream():
                 yield chunk
 

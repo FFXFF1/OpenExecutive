@@ -823,3 +823,36 @@ def test_earlier_copies_no_entry_points_at_are_removed_once_old(tmp_path: Path) 
     assert not old_orphan.exists()
     assert new_orphan.exists()
     assert listed_path.exists()
+
+
+def test_removing_a_company_guide_stops_following_it_until_put_back(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import openexecutive.config as config
+    from openexecutive.knowledge import retired_playbooks as rp
+    from openexecutive.workflows import guides
+
+    client = env["client"]
+    docs: Path = env["docs"]
+    company = docs.parent
+    monkeypatch.setattr(
+        config, "get_settings", lambda: type("S", (), {"company_profile_path": company / "profile.yaml"})()
+    )
+    monkeypatch.setattr(guides, "_in_review_or_rejected", lambda path: False)
+    skill = company / "skills" / "general" / "weekly-review.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: weekly-review\ndescription: d\n---\n\n# Our weekly review\n")
+    rp.move_company_playbooks(company)
+    assert guides.load_guide("weekly-review") == "# Our weekly review"
+
+    resp = client.delete("/documents/weekly-review.md")
+    assert resp.status_code == 200, resp.text
+    shipped = guides.load_guide("weekly-review")
+    assert shipped and shipped != "# Our weekly review"
+    # A new upload with that name is not followed.
+    _upload(client, b"# Meeting notes", name="weekly-review.md")
+    assert guides.load_guide("weekly-review") == shipped
+
+    # Putting back the copy kept at removal follows it again.
+    assert client.post(f"/documents/earlier/{resp.json()['earlier_id']}/put-back").status_code == 200
+    assert guides.load_guide("weekly-review") == "# Our weekly review"

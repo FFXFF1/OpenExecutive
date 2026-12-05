@@ -96,6 +96,8 @@ _LABELS: dict[str, str] = {
     "record_decision_outcome": "Recording how a decision turned out…",
     "remember_fact": "Noting that for good…",
     "keep_figure": "Keeping that figure…",
+    "keep_skill": "Saving how I did this…",
+    "open_skill": "Reading how I did this before…",
     "forget_fact": "Dropping an old fact…",
     "update_company_profile": "Updating the company profile…",
 
@@ -208,6 +210,8 @@ _PRIORITY: tuple[frozenset[str], ...] = (
         "forget_fact",
         "update_company_profile",
         "keep_figure",
+        "keep_skill",
+        "open_skill",
         "close_open_loop",
         "reopen_open_loop",
         "update_open_loop",

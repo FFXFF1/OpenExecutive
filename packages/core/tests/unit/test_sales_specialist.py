@@ -21,7 +21,6 @@ from openexecutive.knowledge import retriever
 from openexecutive.knowledge.loader import (
     BUILTIN_KNOWLEDGE_PATH,
     DOMAIN_MAP,
-    GENERAL_DOMAIN,
     UPLOAD_DOMAINS,
     infer_domain_from_path,
     ingest_builtin_file,
@@ -33,7 +32,6 @@ from openexecutive.knowledge.review_store import (
     build_item_id,
 )
 from openexecutive.knowledge.shipped_manifest import SHIPPED_BUILTIN_FILES
-from openexecutive.knowledge.skills import SKILL_CATEGORIES
 from openexecutive.knowledge.store import ChromaDBStore
 from openexecutive.orchestrator.router import (
     SPECIALIST_DESCRIPTIONS,
@@ -113,8 +111,6 @@ def test_sales_domain_is_known_everywhere() -> None:
     assert DOMAIN_MAP["sales"] == "sales"
     assert "sales" in UPLOAD_DOMAINS
     assert retriever.DOMAIN_ALIASES["sales"] == ["sales", "marketing"]
-    # skills.py: "Mirrors knowledge/loader.DOMAIN_MAP plus general".
-    assert set(SKILL_CATEGORIES) == set(DOMAIN_MAP) | {GENERAL_DOMAIN}
 
 
 def test_new_docs_ship_and_infer_their_domain() -> None:

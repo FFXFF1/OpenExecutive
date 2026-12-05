@@ -11,7 +11,10 @@ import { changeCounts, changeDetail, changeHref, changeKey } from "@/lib/memoryC
 // under a chat reply, and "New since your last visit" on the Memory page.
 // Each row can be taken back with Undo, through its own list's route.
 
-type RowState = "idle" | "busy" | "undone" | "failed";
+type RowState = "idle" | "busy" | "undone" | "failed" | "changed";
+
+// The server turns down a chip's Undo for a skill changed since (409).
+const CHANGED_SINCE = "It has changed since";
 
 function useUndo() {
   const [state, setState] = useState<Record<string, RowState>>({});
@@ -21,8 +24,9 @@ function useUndo() {
     try {
       await undoMemoryChange(change);
       setState((s) => ({ ...s, [key]: "undone" }));
-    } catch {
-      setState((s) => ({ ...s, [key]: "failed" }));
+    } catch (err) {
+      const changed = err instanceof Error && err.message.startsWith(CHANGED_SINCE);
+      setState((s) => ({ ...s, [key]: changed ? "changed" : "failed" }));
     }
   };
   return { state, undo };
@@ -30,6 +34,7 @@ function useUndo() {
 
 function UndoButton({ change, state, onUndo }: { change: MemoryChange; state: RowState; onUndo: () => void }) {
   if (state === "undone") return <span className="text-fg-muted">Undone</span>;
+  if (state === "changed") return <span className="text-fg-muted">Changed since, undo it in Memory</span>;
   if (!change.can_undo) return null;
   return (
     <button
@@ -144,6 +149,7 @@ function chipCaption(c: MemoryChange): string {
   if (c.status === "proposed") return "Waiting for your OK";
   if (c.kind === "worked_out") return c.source ? `Worked out from ${c.source}` : "Worked out from what it read";
   if (c.kind === "lesson") return "Learned from this chat";
+  if (c.kind === "skill") return c.source || "Saved how I did this";
   return "From what you just said";
 }
 

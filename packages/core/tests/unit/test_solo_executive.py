@@ -61,7 +61,9 @@ from ._agent_loop_fakes import FinalMsg, ScriptedProvider, TextBlock, ToolUseBlo
 # And again: When Something Is Out of Reach says what works instead of "I can't".
 # And again: a step waits "on a card for an OK" (the card's yes says its own verb, not Approve).
 # And again: Format keeps to everyday words, never the system's (no sandbox, API, tool names).
-TEAM_PERSONA_SHA256 = "546749a703dc84837bd7976e871705ac74be6c80a4eaf7c89070b67c47d6973a"
+# And again: playbooks were retired; How work is done points at the knowledge
+# library, the workflows and learned skills.
+TEAM_PERSONA_SHA256 = "937a267f573c235e3bfacdca4f1ad0ea770251498905d3be7097c4d924bbab0e"
 
 SOLO_HEADINGS = (
     "## You Work for One Person",

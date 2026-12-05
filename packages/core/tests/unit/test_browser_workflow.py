@@ -20,7 +20,7 @@ from openexecutive.orchestrator import (
     outside_mode,
 )
 from openexecutive.people import store as people_store
-from openexecutive.workflows import chat_tools, dynamic_store
+from openexecutive.workflows import chat_tools, dynamic_store, persistence, run_control
 
 CART = "https://shop.example/cart"
 
@@ -29,6 +29,7 @@ CART = "https://shop.example/cart"
 def fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     browser_relay._reset_for_tests()
     browser_tools._flagged.clear()
+    browser_tools._run_browsers.clear()
     # Person 7 created the workflow and started this run.
     monkeypatch.setattr(dynamic_store, "get_owner", lambda name: 7)
     monkeypatch.setattr(artifact_records, "turn_owner", lambda: 7)
@@ -294,3 +295,63 @@ async def test_a_workflow_look_can_keep_its_screenshot_as_a_file(
     assert step is not None and step["args"] == {"window": "own", "shot": True}
     assert out["screenshot_saved"]["handle"] == "file:cart.jpg" and signals == []
     assert conversation_files.get("run-1", "cart.jpg")
+
+
+async def _run_with_a_look(run_id: str) -> dict[str, Any]:
+    """Drive run ``run_id`` (``run_control.watch``) through one browser look;
+    returns the step the extension got."""
+    got: dict[str, Any] = {}
+
+    async def events() -> Any:
+        _out, step, _signals = await _call("browser_look", {}, {"ok": True, "url": CART, "text": "Cart"})
+        got.update(step or {})
+        yield "looked"
+
+    async for _event in run_control.watch(run_id, events()):
+        pass
+    return got
+
+
+async def test_a_runs_tabs_close_when_it_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    _level(monkeypatch, outside_mode.ASK)
+    monkeypatch.setattr(persistence, "get_run", lambda run_id: {"status": "running"})
+    await browser_relay.next_step(7, wait=0)
+    step = await _run_with_a_look("run-1")
+    # Each step says which run it is part of, so the extension keeps its tabs under it.
+    assert step["args"]["run"] == "run-1"
+    assert step["args"]["window"] == browser_tools.OWN_WINDOW
+    close = await _extension({"ok": True, "done": True, "closed": 2})
+    assert close["action"] == "close_run"
+    assert close["args"] == {"run": "run-1"}
+    assert "run-1" not in browser_tools._run_browsers
+
+
+async def test_a_run_waiting_on_someone_keeps_its_tabs(monkeypatch: pytest.MonkeyPatch) -> None:
+    _level(monkeypatch, outside_mode.ASK)
+    monkeypatch.setattr(persistence, "get_run", lambda run_id: {"status": "awaiting_human"})
+    await browser_relay.next_step(7, wait=0)
+    await _run_with_a_look("run-2")
+    await asyncio.sleep(0)
+    assert await browser_relay.next_step(7, wait=0) is None
+    # Ended for good later (resumed and finished): they close then.
+    monkeypatch.setattr(persistence, "get_run", lambda run_id: {"status": "done"})
+    browser_tools.run_ended("run-2")
+    close = await _extension({"ok": True, "done": True, "closed": 1})
+    assert close["action"] == "close_run"
+
+
+async def test_a_run_that_never_used_the_browser_sends_nothing() -> None:
+    await browser_relay.next_step(7, wait=0)
+
+    async def events() -> Any:
+        yield "nothing"
+
+    async for _event in run_control.watch("run-3", events()):
+        pass
+    await asyncio.sleep(0)
+    assert await browser_relay.next_step(7, wait=0) is None
+    assert run_control.current_run() == ""
+
+
+def test_a_step_outside_a_run_says_no_run() -> None:
+    assert browser_tools._note_run(7) == ""

@@ -96,6 +96,11 @@ upload). Then set `BROWSER_EXTENSION_URL` to your listing.
 sites where a click waits for an OK, and the payment providers whose card
 frames screenshots black out. Change them there and rebuild.
 
+**Which site a frame is.** `packages/extension/psl.js` is the Public Suffix
+List, which tells the extension a site's own frames (a sign-in box from
+another of its sites) from somebody else's. `node make-psl.mjs` in that folder
+fetches the current list and writes it again.
+
 **Versions.** The site tells the extension which version of the steps it
 speaks (`protocol` from `/browser/hello`). When they differ, the extension
 asks the person to update instead of connecting.

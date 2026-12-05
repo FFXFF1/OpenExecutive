@@ -24,16 +24,19 @@ router = APIRouter()
 
 
 class ChangeOut(BaseModel):
-    # fact | decision | worked_out | lesson | note
+    # fact | decision | worked_out | lesson | note | skill
     kind: str
     id: int
     title: str
-    # Where a worked-out figure came from; empty for the other kinds.
+    # Where a worked-out figure came from; for a skill, whether it was saved
+    # or updated; empty for the other kinds.
     source: str
     # active, or proposed (a fact waiting for the principal)
     status: str
     created_at: str
     can_undo: bool
+    # For a skill: the change its Undo stands for (POST .../undo?change_id=).
+    change_id: int | None = None
 
 
 class ChangesOut(BaseModel):

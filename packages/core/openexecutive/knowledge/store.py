@@ -226,6 +226,13 @@ class ChromaDBStore(KnowledgeStore):
         except Exception:
             return False
 
+    def drop_collection(self, collection: str) -> bool:
+        """Delete `collection` outright. True when there was one to delete."""
+        if not self.collection_exists(collection):
+            return False
+        self._client.delete_collection(collection)
+        return True
+
     def get_collection_count(self, collection: str) -> int:
         try:
             col = self._client.get_collection(collection)

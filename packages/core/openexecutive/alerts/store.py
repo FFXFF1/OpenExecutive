@@ -368,6 +368,7 @@ def search_alerts(
     limit: int = 10,
     db_path: Path | None = None,
     exclude_source: str | None = None,
+    offset: int = 0,
 ) -> list[Alert]:
     """Alerts of any status whose headline or body contains every word of
     ``query`` (case-insensitive, any order), newest first. A card titled
@@ -376,7 +377,8 @@ def search_alerts(
 
     The match runs in SQL so an old row is as findable as a new one; the
     words are LIKE-escaped, so ``%`` and ``_`` in a query match literally.
-    An empty query returns nothing rather than the whole store.
+    An empty query returns nothing rather than the whole store. ``offset``
+    skips that many matches, for paging.
     """
     words = query.split()
     if not words or not _resolve_db_path(db_path).exists():
@@ -401,11 +403,11 @@ def search_alerts(
     if exclude_source:
         clauses.append("source != ?")
         params.append(exclude_source)
-    params.append(limit)
+    params.extend([limit, max(0, offset)])
     with _get_conn(db_path) as conn:
         rows = conn.execute(
             f"SELECT * FROM alerts WHERE {' AND '.join(clauses)} "
-            "ORDER BY created_at DESC, id DESC LIMIT ?",
+            "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
             params,
         ).fetchall()
     return [_row_to_alert(r) for r in rows]

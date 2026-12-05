@@ -148,6 +148,24 @@ def test_a_page_opening_mid_turn_gets_the_reply_so_far() -> None:
     assert chat_live.snapshot("s1") is None
 
 
+def test_a_reply_written_again_stays_until_the_new_words_come() -> None:
+    chat_live.turn_started("s1", turn_key="k1", sender_person_id=2, sender_name="Riya", content="q")
+    chat_live.turn_event("s1", "k1", {"type": "chunk", "content": "First answer."})
+    chat_live.turn_event("s1", "k1", {"type": "rewrite"})
+    # A page opening while the next round works still sees an answer.
+    snap = chat_live.snapshot("s1")
+    assert snap is not None and snap["reply"] == "First answer."
+    assert snap["rewriting"] is True
+    chat_live.turn_event("s1", "k1", {"type": "chunk", "content": "\n\n"})
+    snap = chat_live.snapshot("s1")
+    assert snap is not None and snap["reply"] == "First answer."
+    chat_live.turn_event("s1", "k1", {"type": "chunk", "content": "Better "})
+    chat_live.turn_event("s1", "k1", {"type": "chunk", "content": "answer."})
+    snap = chat_live.snapshot("s1")
+    assert snap is not None and snap["reply"] == "Better answer."
+    assert snap["rewriting"] is False
+
+
 def test_a_page_that_falls_behind_is_told_to_read_the_chat_again(monkeypatch: pytest.MonkeyPatch) -> None:
     watcher = chat_live.subscribe("s1", 1)
     assert watcher is not None

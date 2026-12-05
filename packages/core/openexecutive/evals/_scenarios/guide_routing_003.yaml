@@ -1,0 +1,11 @@
+id: guide_routing_003
+domain: workflows
+description: "Asked for a post-mortem with no workflow for it, the Executive drafts it from the details given (post-mortem guide via the specialist), without inventing facts or naming playbooks"
+query: "Write up a full post-mortem for Tuesday's checkout outage. Checkout was down 42 minutes after a config push; we rolled back. I want the finished document."
+expected_tool_calls:
+  - consult_specialist
+quality_criteria:
+  drafts_the_post_mortem: true
+  uses_the_outage_details_given: true
+  marks_unknowns_instead_of_inventing_them: true
+  does_not_mention_playbooks: true

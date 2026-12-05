@@ -2,7 +2,7 @@
 
 Inputs come from the user (a structured form). The workflow orchestrates
 the Board Comms, CFO, and CSO specialists in a defined sequence, grounded
-by the `board-prep-deck` playbook and relevant RAG, and assembles the
+by the `board-prep-deck` guide and relevant RAG, and assembles the
 sections into a single artifact.
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ from openexecutive.workflows.base import (
     WorkflowSection,
     WorkflowStepDef,
 )
-from openexecutive.workflows.playbooks import load_playbook, playbook_clause
+from openexecutive.workflows.guides import guide_clause, load_guide
 
 _BP_EXAMPLE_METRICS = (
     "- ARR ended at $4.1M (+18% QoQ, plan was $4.3M; slipped 4%)\n"
@@ -131,7 +131,7 @@ class BoardPrepWorkflow(Workflow):
     )
     section = WorkflowSection.BOARD
     estimated_minutes = 4
-    playbooks = ("board-prep-deck",)
+    guides = ("board-prep-deck",)
 
     def input_model(self) -> type[BaseModel]:
         return BoardPrepInput
@@ -153,7 +153,7 @@ class BoardPrepWorkflow(Workflow):
             WorkflowStepDef(
                 id="context",
                 title="Load context",
-                description="Pull company profile, the board-prep playbook, and relevant knowledge.",
+                description="Pull company profile, the board-prep guide, and relevant knowledge.",
             ),
             WorkflowStepDef(
                 id="exec_summary",
@@ -199,7 +199,7 @@ class BoardPrepWorkflow(Workflow):
         yield WorkflowEvent(type="step_start", step_id="context", step_title="Load context")
 
         ctx.profile = load_or_create_profile()
-        ctx.skill_body = load_playbook("board-prep-deck")
+        ctx.skill_body = load_guide("board-prep-deck")
         ctx.rag = retrieve(
             query=f"board meeting preparation {ctx.inputs.quarter_label}",
             specialist_name="board_comms",
@@ -396,8 +396,8 @@ def _section_count(ctx: _BoardPrepContext) -> int:
 
 
 def _build_exec_summary_prompt(ctx: _BoardPrepContext) -> str:
-    skill_clause = playbook_clause(
-        ctx.skill_body, "Follow this playbook for the executive summary section"
+    skill_clause = guide_clause(
+        ctx.skill_body, "Follow this guide for the executive summary section"
     )
     return (
         f"Draft the **Executive Summary** section of the {ctx.inputs.quarter_label} "

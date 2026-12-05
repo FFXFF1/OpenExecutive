@@ -12,6 +12,9 @@ after ``since`` (optionally in one conversation):
   (``memory.lessons``).
 - ``note``: their own Always in the loop notes, still live
   (``memory.history``).
+- ``skill``: skills it learned or updated for them, still there
+  (``memory.learned_skills``); ``source`` says which ("Saved how I did
+  this" or "Updated how I do this"), and Undo puts back the latest change.
 
 Only the person's own rows are read, so narrowing by conversation needs no
 access check: a conversation id that isn't theirs simply matches nothing.
@@ -151,6 +154,49 @@ def _notes(person_id: int, since: str, session_id: str | None, db_path: Path | N
     } for r in rows]
 
 
+def _skills(person_id: int, since: str, session_id: str | None, db_path: Path | None) -> list[dict[str, Any]]:
+    from openexecutive.memory import learned_skills
+
+    where, params = "c.person_id = ? AND c.at > ? AND c.by = ?", [person_id, since, learned_skills.BY_EXECUTIVE]
+    if session_id:
+        where += " AND c.session_id = ?"
+        params.append(session_id)
+    conn = learned_skills._connect(db_path)
+    try:
+        rows = conn.execute(
+            f"SELECT s.id, s.name, c.at, c.id AS change_id, c.before IS NULL AS made "  # noqa: S608
+            f"FROM {learned_skills.CHANGES} c "
+            f"JOIN {learned_skills.TABLE} s ON s.id = c.skill_id AND s.person_id = c.person_id "
+            f"WHERE {where} ORDER BY c.id DESC LIMIT ?",
+            (*params, MAX_CHANGES),
+        ).fetchall()
+    finally:
+        conn.close()
+    # One row per skill, newest first, saying what its latest change here
+    # did. In one chat, Undo takes back everything that chat did to it (its
+    # earliest change on); elsewhere, just the latest. It is offered only
+    # while those are still the skill's newest changes and all one chat's
+    # (learned_skills.chat_can_undo), never after the person's own edit or
+    # another chat's update, and the chip sends ``change_id`` so a stale one
+    # is turned down rather than undoing something else.
+    groups: dict[int, list[Any]] = {}
+    for r in rows:
+        groups.setdefault(int(r["id"]), []).append(r)
+    out: list[dict[str, Any]] = []
+    for skill_id, group in groups.items():
+        newest = group[0]
+        back_to = int(group[-1]["change_id"]) if session_id else int(newest["change_id"])
+        made = any(r["made"] for r in group) if session_id else bool(newest["made"])
+        out.append({
+            "kind": "skill", "id": skill_id, "title": newest["name"],
+            "source": "Saved how I did this" if made else "Updated how I do this",
+            "status": "active", "created_at": newest["at"], "change_id": back_to,
+            "can_undo": learned_skills.chat_can_undo(skill_id, person_id=person_id, back_to=back_to,
+                                                     db_path=db_path),
+        })
+    return out
+
+
 def changes_since(
     person_id: int,
     *,
@@ -167,6 +213,7 @@ def changes_since(
         ("worked_out", lambda: _figures(person_id, since, session_id, db_path)),
         ("lessons", lambda: _lessons(person_id, since, session_id, db_path)),
         ("notes", lambda: _notes(person_id, since, session_id, db_path)),
+        ("skills", lambda: _skills(person_id, since, session_id, db_path)),
     ):
         try:
             found.extend(read())

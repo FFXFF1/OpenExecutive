@@ -42,8 +42,10 @@ class NotificationsOut(BaseModel):
     quiet_hours: QuietHours
     delivery: Delivery
     urgent_through: bool
-    # A chat message when Right now changes (the principal's alone).
-    right_now: RightNowPings
+    # Right now's chat messages are gone with the header they followed, so
+    # this is always null and the page leaves the choice out. Kept in the
+    # shape for older pages.
+    right_now: RightNowPings | None = None
     # A teammate's own morning brief (the owner's always comes).
     morning_brief: bool
     # The zone they chose ("" for the workspace's), and the one in effect.
@@ -64,7 +66,8 @@ class NotificationsUpdate(BaseModel):
     quiet_hours: QuietHours
     delivery: Delivery
     urgent_through: bool
-    # Optional so an older page that doesn't send it keeps the stored choice.
+    # Right now's pings are gone; an older page may still send it, and it is
+    # ignored (still checked, so a bad value is a 422 as before).
     right_now: RightNowPings | None = None
     morning_brief: bool | None = None
     timezone: str = Field(default="", max_length=64)
@@ -107,7 +110,6 @@ def _out(person: Person, settings: NotificationSettings) -> NotificationsOut:
         quiet_hours=settings.quiet_hours,
         delivery=settings.delivery,
         urgent_through=settings.urgent_through,
-        right_now=settings.right_now,
         morning_brief=settings.morning_brief,
         timezone=settings.timezone,
         effective_timezone=str(zone_for(settings)),
@@ -133,7 +135,8 @@ def update_notifications(request: Request, body: NotificationsUpdate) -> Notific
             quiet_hours=body.quiet_hours,
             delivery=body.delivery,
             urgent_through=body.urgent_through,
-            right_now=body.right_now or before.right_now,
+            # Right now is gone: an older page may still send it; it is ignored.
+            right_now=before.right_now,
             morning_brief=(
                 before.morning_brief if body.morning_brief is None else body.morning_brief
             ),
@@ -172,7 +175,6 @@ def update_notifications(request: Request, body: NotificationsUpdate) -> Notific
             "quiet_hours": saved.quiet_hours.enabled,
             "delivery": saved.delivery,
             "urgent_through": saved.urgent_through,
-            "right_now": saved.right_now,
             "morning_brief": saved.morning_brief,
         },
     )

@@ -1,0 +1,11 @@
+id: guide_routing_001
+domain: workflows
+description: "Asked for a finished MBR packet, the Executive runs or offers the mbr workflow (which follows the MBR guide) instead of hand-writing the packet"
+query: "I need the full monthly business review packet for September to send to the leadership team. Can you put it together?"
+expected_tool_calls:
+  - list_workflows
+quality_criteria:
+  runs_or_offers_the_mbr_workflow: true
+  does_not_hand_write_the_whole_packet_in_chat: true
+  asks_for_or_uses_the_needed_inputs: true
+  no_internal_tool_names: true

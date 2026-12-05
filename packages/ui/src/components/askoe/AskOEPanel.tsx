@@ -158,6 +158,8 @@ export default function AskOEPanel() {
       const { clientTurnId, signal } = beginTurn();
 
       let content = "";
+      // Written again whole (`rewrite`): what shows stays until new words come.
+      let rewriting = false;
       let wasStopped = false;
       let messageId: number | undefined;
       const actions: ActionTaken[] = [];
@@ -174,13 +176,19 @@ export default function AskOEPanel() {
         })) {
           turnClock.markEvent();
           if (item.type === "chunk" && item.content) {
+            // Only words replace the answer, never blank space ahead of them.
+            if (rewriting && !item.content.trim()) continue;
+            if (rewriting) {
+              content = "";
+              rewriting = false;
+            }
             content += item.content;
             setActivityLabel(null);
             setStreamingContent(content);
           } else if (item.type === "rewrite") {
-            // Written again whole: the next chunks replace what came so far.
-            content = "";
-            setStreamingContent("");
+            // Written again whole: the next chunks replace what came so far,
+            // and until they come the answer stays on screen.
+            rewriting = true;
           } else if (item.type === "activity") {
             setActivityLabel(item.label);
           } else if (item.type === "form_patch") {

@@ -632,6 +632,13 @@ async def put_back_earlier_document(
             await _through(doc_record.record_put_back, docs_dir, entry, who)
         except Exception:
             logger.exception("documents: couldn't record putting back %r", filename)
+        # A company's own guide that was removed is followed again once back.
+        from openexecutive.knowledge.retired_playbooks import remember_document
+
+        try:
+            await asyncio.to_thread(remember_document, docs_dir, entry_id)
+        except Exception:
+            logger.exception("documents: couldn't follow %r as a guide again", filename)
     await asyncio.to_thread(doc_record.prune_quietly, docs_dir)
     return DocumentUploadResponse(
         filename=filename, chunks_indexed=chunks_indexed, domain=str(domain), status="indexed"
@@ -949,6 +956,16 @@ async def delete_document(
                 await _through(doc_record.forget_added, docs_dir, safe)
             except Exception:
                 logger.exception("documents: couldn't drop who added %r", safe)
+        # A workflow that followed it (a company's own version of a guide)
+        # goes back to the shipped guide, even if a new file takes the name.
+        from openexecutive.knowledge.retired_playbooks import forget_document
+
+        try:
+            await asyncio.to_thread(
+                forget_document, docs_dir, safe, kept["id"] if kept else None
+            )
+        except Exception:
+            logger.exception("documents: couldn't stop following %r as a guide", safe)
         _log_change("removed", safe, who, set_aside_id=kept["id"] if kept else None)
     await asyncio.to_thread(doc_record.prune_quietly, docs_dir)
     return {"deleted": safe, "earlier_id": kept["id"] if kept else None}

@@ -37,6 +37,11 @@ const SCREENS: Record<Exclude<PulseView, "overview" | "does" | "schedule">, { ti
     title: "What it worked out",
     description: "Figures from its own work, with where they came from and when. Only you see these.",
   },
+  skills: {
+    title: "How I do things",
+    description:
+      "Ways of doing your jobs that I worked out with you. I read the right one before I start, and fix it when something changes. These never let me do anything on my own: your Approvals still decide every step. Only you see these.",
+  },
   initiatives: {
     title: "Projects",
     description: "The projects it's tracking, from planned to completed.",

@@ -39,10 +39,19 @@ New status values beyond running/done/error:
   timed_out      — awaiting_until passed, timeout policy applied
   stopped        — someone pressed Stop (``stop_run``, ``workflows.run_control``).
                    Terminal: nothing writes over it.
+
+Private text
+------------
+A run that drew on what is private to the principal (the principal's own
+briefs) keeps ``PRIVATE_RUN_ARTIFACT`` in ``artifact``, which everyone's reads
+see, and its full text in ``private_run_artifacts``, which the principal's
+own view opens (``orchestrator.artifact_records``).
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import sqlite3
 import uuid
 from collections.abc import Collection
@@ -52,6 +61,8 @@ from typing import Any, Literal
 
 from openexecutive.memory.episodic import DB_PATH, _get_conn
 from openexecutive.utils.text_search import words_clause
+
+logger = logging.getLogger(__name__)
 
 
 def _resolve(db_path: Path | None) -> Path:
@@ -109,6 +120,17 @@ def initialize_runs_db(db_path: Path | None = None) -> None:
                 except sqlite3.OperationalError as exc:
                     if "duplicate column" not in str(exc).lower():
                         raise
+        # The full text of a run that drew on what is private to the
+        # principal, apart from the shared run history (`keep_private_artifact`).
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS private_run_artifacts (
+                run_id    TEXT PRIMARY KEY,
+                artifact  TEXT NOT NULL,
+                person_id INTEGER
+            )
+            """
+        )
 
 
 def create_run(
@@ -169,6 +191,54 @@ PRIVATE_RUN_ARTIFACT = (
 def stored_artifact(artifact: str, *, private_to_principal: bool) -> str:
     """What a run's history keeps for ``artifact``."""
     return PRIVATE_RUN_ARTIFACT if private_to_principal and artifact else artifact
+
+
+def keep_private_artifact(
+    run_id: str, artifact: str, *, private_to_principal: bool, db_path: Path | None = None
+) -> None:
+    """Keep the full text of a run that drew on what is private to the
+    principal, for that person's own view (``private_artifact``): the shared
+    history holds ``PRIVATE_RUN_ARTIFACT`` in its place. Nothing for any
+    other run. Never raises: a copy for the Documents page never stops the
+    run's delivery."""
+    if not (private_to_principal and artifact):
+        return
+    try:
+        from openexecutive.people.registry import get_principal
+
+        principal = get_principal()
+        if principal is None or principal.id is None:
+            return  # nobody it is private to: the stand-in is all there is
+        initialize_runs_db(db_path)
+        with _get_conn(_resolve(db_path)) as conn:
+            conn.execute(
+                "INSERT INTO private_run_artifacts (run_id, artifact, person_id) VALUES (?, ?, ?) "
+                "ON CONFLICT(run_id) DO UPDATE SET artifact = excluded.artifact, "
+                "person_id = excluded.person_id",
+                (run_id, artifact, int(principal.id)),
+            )
+    except Exception:
+        logger.exception("workflow run %s: its private copy wasn't kept", run_id)
+
+
+def private_artifact(run_id: str, person_id: int | None, db_path: Path | None = None) -> str | None:
+    """The full text ``keep_private_artifact`` kept for ``run_id``, when it
+    was private to ``person_id`` (the principal it was written for, not
+    whoever is principal now), or None. ``orchestrator.artifact_records``
+    reads it for that person's own view."""
+    if person_id is None:
+        return None
+    if not _resolve(db_path).exists():
+        return None
+    with _get_conn(_resolve(db_path)) as conn:
+        try:
+            row = conn.execute(
+                "SELECT artifact FROM private_run_artifacts WHERE run_id = ? AND person_id = ?",
+                (run_id, int(person_id)),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return None  # no table yet: nothing was kept
+    return str(row[0]) if row is not None else None
 
 
 def complete_run(
@@ -311,10 +381,12 @@ def list_artifact_runs(
     visible_to: int | None,
     exclude_workflows: Collection[str] = (),
     search: str = "",
+    private_too: bool = True,
 ) -> list[dict[str, Any]]:
     """Completed runs that produced an artifact, newest first, that
     `visible_to` may see (`run_visible_to`), leaving out the runs of
-    `exclude_workflows`.
+    `exclude_workflows`, and without `private_too` the runs that drew on
+    what is private to the principal (`PRIVATE_RUN_ARTIFACT`).
 
     Powers the Executive Artifacts section. Mirrors `list_runs` — the heavy
     `artifact` body is intentionally excluded from the list query (fetch it
@@ -341,18 +413,29 @@ def list_artifact_runs(
     exclude_clause = (
         f"AND workflow_name NOT IN ({', '.join('?' * len(excluded))}) " if excluded else ""
     )
-    search_clause, search_params = words_clause(
-        ("title", "REPLACE(workflow_name, '_', ' ')", "artifact"), search
+    # The principal searches the text they see: a private run's kept text,
+    # when it was kept for them.
+    # (Its person id is an int, written into the expression as one.)
+    text = (
+        "COALESCE((SELECT p.artifact FROM private_run_artifacts p "
+        f"WHERE p.run_id = workflow_runs.run_id AND p.person_id = {int(visible_to)}), artifact)"
+        if private_too and isinstance(visible_to, int) and not isinstance(visible_to, bool)
+        else "artifact"
     )
+    search_clause, search_params = words_clause(
+        ("title", "REPLACE(workflow_name, '_', ' ')", text), search
+    )
+    private_clause = "" if private_too else "AND artifact != ? "
+    private_params: tuple[str, ...] = () if private_too else (PRIVATE_RUN_ARTIFACT,)
     with _get_conn(_resolve(db_path)) as conn:
         rows = conn.execute(
             "SELECT run_id, workflow_name, title, status, created_at, updated_at, "
             "archived_at, owner_person_id "
             "FROM workflow_runs "
             "WHERE artifact IS NOT NULL AND artifact != '' AND status = 'done' "
-            f"{archived_clause} AND {visible} {exclude_clause}{search_clause}"
+            f"{archived_clause} AND {visible} {exclude_clause}{private_clause}{search_clause}"
             "ORDER BY created_at DESC LIMIT ?",
-            (*params, *excluded, *search_params, limit),
+            (*params, *excluded, *private_params, *search_params, limit),
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -382,6 +465,8 @@ def delete_run(run_id: str, db_path: Path | None = None) -> bool:
         return False
     with _get_conn(_resolve(db_path)) as conn:
         cur = conn.execute("DELETE FROM workflow_runs WHERE run_id = ?", (run_id,))
+        with contextlib.suppress(sqlite3.OperationalError):
+            conn.execute("DELETE FROM private_run_artifacts WHERE run_id = ?", (run_id,))
         return cur.rowcount > 0
 
 

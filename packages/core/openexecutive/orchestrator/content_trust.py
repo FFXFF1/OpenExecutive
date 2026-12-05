@@ -83,8 +83,10 @@ UNTRUSTED_NOTICE = (
 # own saved automations.
 PRINCIPAL_ONLY_TOOLS: frozenset[str] = frozenset({
     "list_saved_tools", "load_mcp_server",
-    # Reads the Knowledge library's files and keeps result files only the
-    # principal can download.
+    # Reads the Knowledge library's files. Unattended runs get it too
+    # (``UNATTENDED_OFFERED``): background work and workflows run jobs, and
+    # what a job keeps goes in the work folder of the person the run is for
+    # (``workflows/work_folder.py``).
     "run_python_job",
     # Saves any file into the company's own Drive or OneDrive.
     "save_file",
@@ -97,6 +99,12 @@ PRINCIPAL_ONLY_TOOLS: frozenset[str] = frozenset({
     # here already; this one was not.
     "run_script",
 })
+
+# Of those, what an unattended run (background work, a workflow step, a long
+# job's carry-on turn) is offered: nobody is speaking, so the run is the
+# person's it is for, and Approvals decides each step as on any of their
+# turns (``orchestrator.levels``). A job that reaches sites waits there.
+UNATTENDED_OFFERED: frozenset[str] = frozenset({"run_python_job"})
 
 # Inside a block the tag's own name is renamed outright, in any case and
 # spacing, so no form of it — "</untrusted_content>", "< /UNTRUSTED_CONTENT",
@@ -272,6 +280,17 @@ def principal_only_withheld(session: Any) -> frozenset[str]:
     # these too, and Approvals decides what runs (orchestrator.levels).
     if getattr(session, "from_host", False) is not True and _teammate_speaking(session):
         return frozenset()
+    if (
+        getattr(session, "unattended", False) is True
+        and getattr(session, "from_host", False) is not True
+        # Others' words drive these, as on a shared chat's attended turn.
+        and getattr(session, "shared_chat", False) is not True
+        and getattr(session, "others_spoke_last", False) is not True
+        and getattr(session, "sender_off_team", False) is not True
+        # Work on a reply card answers an email, whoever wrote it.
+        and not getattr(session, "reply_card_work", None)
+    ):
+        return PRINCIPAL_ONLY_TOOLS - UNATTENDED_OFFERED
     return PRINCIPAL_ONLY_TOOLS
 
 

@@ -3,9 +3,8 @@
 Right now said "nothing new today" on a day the principal had emailed two
 people and was waiting on both, because nothing it read looked at the mail
 they send from their own mailbox. This reads it, in the background only
-(the scheduler's tick and a view's settle pass, ``today.
-refresh_principal_narrative``), never on the request: the principal's sent
-mail from the last ``WINDOW`` that asked something (a question mark in their
+(the scheduler's tick and a view's settle pass,
+``today.refresh_principal_reads``), never on the request: the principal's sent mail from the last ``WINDOW`` that asked something (a question mark in their
 own words, as ``follow_ups.unanswered`` asks), went to at most
 ``threads.MAX_RECIPIENTS`` people besides the Executive and is still the last
 message in its thread.

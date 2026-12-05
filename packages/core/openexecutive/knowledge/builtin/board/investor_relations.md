@@ -24,7 +24,7 @@ A short monthly email to all investors (board + non-board) is the single most ef
 - Builds the reflex of regular, honest communication
 - Creates a paper trail of trajectory and decisions
 
-**Format (see also `skills/board/board-update-memo.md`):**
+**Format (see also `board/board-update-memo.md`):**
 - TL;DR (3 sentences)
 - Key metrics table (8-10 metrics with trends)
 - What went well (3 bullets)

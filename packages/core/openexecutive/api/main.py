@@ -42,6 +42,7 @@ from openexecutive.api.routes import (
     history,
     knowledge,
     knowledge_questions,
+    learned_skills,
     may_do,
     memory_changes,
     notifications,
@@ -56,12 +57,12 @@ from openexecutive.api.routes import (
     scheduled,
     sessions,
     setup_status,
-    skills,
     take_on,
     take_the_lead,
     today,
     version,
     watchlist,
+    work_folder,
     worked_out,
     workflow_designer,
     workflow_offers,
@@ -313,7 +314,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         seed_builtin_knowledge,
         seed_failures,
     )
-    from openexecutive.knowledge.skills_index import seed_builtin_skills
+    from openexecutive.knowledge.retired_playbooks import retire_playbooks
     from openexecutive.knowledge.store import ChromaDBStore
     from openexecutive.memory.episodic import initialize_db
 
@@ -339,7 +340,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     mcp_server.set_store(store)
 
     await seed_builtin_knowledge(store=store)
-    await seed_builtin_skills(store=store)
+    # Before the company-docs reconcile below, so the playbooks a company
+    # wrote are indexed as its documents in this same boot.
+    try:
+        await asyncio.to_thread(
+            retire_playbooks, store, settings.company_profile_path.parent
+        )
+    except Exception:
+        logging.getLogger("openexecutive").exception("moving old playbooks failed")
     await seed_failures(store=store)
 
     # Two boot-time repairs of company_docs, in one task, in order.
@@ -1014,7 +1022,6 @@ def create_app() -> FastAPI:
     app.include_router(company_profile.router, tags=["company-profile"])
     app.include_router(documents.router, tags=["documents"])
     app.include_router(knowledge.router, tags=["knowledge"])
-    app.include_router(skills.router, tags=["skills"])
     # Ahead of workflows.router so no /workflows/{name}/... pattern can shadow
     # the literal /workflows/designer/* paths.
     app.include_router(workflow_designer.router, tags=["workflows"])
@@ -1022,6 +1029,7 @@ def create_app() -> FastAPI:
     app.include_router(saved_tools.router, tags=["workflows"])
     app.include_router(workflow_offers.router, tags=["workflows"])
     app.include_router(python_jobs.router, tags=["workflows"])
+    app.include_router(work_folder.router, tags=["workflows"])
     app.include_router(evals.router, tags=["evals"])
     app.include_router(episodic.router, tags=["memories"])
     app.include_router(review.router, tags=["review"])
@@ -1036,6 +1044,7 @@ def create_app() -> FastAPI:
     app.include_router(reflection.router, tags=["memories"])
     app.include_router(knowledge_questions.router, tags=["knowledge"])
     app.include_router(worked_out.router, tags=["memories"])
+    app.include_router(learned_skills.router, tags=["memories"])
     app.include_router(memory_changes.router, tags=["memories"])
     app.include_router(audit.router, tags=["audit"])
     app.include_router(departments.router, tags=["departments"])

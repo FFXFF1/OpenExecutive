@@ -8,7 +8,10 @@
 // until they press Done or Stop.
 
 (function () {
-  if (window.top !== window) return;
+  // In a frame inside a page (a sign-in box another site embeds), only the
+  // steps run, each asked of that frame alone (`frame: true`); the relay,
+  // texts and the hand-over bar belong to the page itself.
+  const TOP = window.top === window;
   // A copy from before an update is cut off from the extension and does
   // nothing any more: the new one (injected on update) takes over.
   if (globalThis.__oeLoaded && globalThis.__oeAlive?.()) return;
@@ -84,13 +87,15 @@
     }
   }
 
-  chrome.storage.onChanged.addListener((changes) => {
-    if (changes.origins) {
-      void relay();
-      void textsLoop();
-    }
-  });
-  void relay();
+  if (TOP) {
+    chrome.storage.onChanged.addListener((changes) => {
+      if (changes.origins) {
+        void relay();
+        void textsLoop();
+      }
+    });
+    void relay();
+  }
 
   // ---- Texts (connected Open Executive sites only) ----
   //
@@ -156,7 +161,7 @@
       texting = false;
     }
   }
-  void textsLoop();
+  if (TOP) void textsLoop();
 
   // Whether Texts is on for the person signed in on this site. The
   // background keeps one answer per site: on while any site says on.
@@ -211,6 +216,9 @@
   // ---- Doing steps on this page ----
 
   let refs = new Map();
+  // A frame numbers its elements after the page's own and earlier frames'
+  // (`base`), so one number names one element across the whole page.
+  let refBase = 0;
 
   function visible(el) {
     const r = el.getBoundingClientRect();
@@ -236,12 +244,19 @@
     if (aria) return aria;
     const by = el.getAttribute("aria-labelledby");
     if (by) {
-      const t = by.split(/\s+/).map((id) => document.getElementById(id)?.innerText || "").join(" ").trim();
+      const t = by.split(/\s+/).map((id) => (el.getRootNode()?.getElementById?.(id) || document.getElementById(id))?.innerText || "").join(" ").trim();
       if (t) return t;
     }
     if (el.labels && el.labels.length) return Array.from(el.labels).map((l) => l.innerText).join(" ");
+    // A box inside a component: the component often carries the label. The
+    // box's own placeholder comes first, as one component may hold several
+    // boxes; a button in a component keeps its own text.
+    const box = el.tagName === "INPUT" || el.tagName === "TEXTAREA";
+    const host = box && el.getRootNode && el.getRootNode().host;
+    const hostLabel = host && (host.getAttribute("label") || host.getAttribute("aria-label"));
     return (
       el.getAttribute("placeholder") ||
+      hostLabel ||
       el.innerText ||
       el.getAttribute("title") ||
       el.getAttribute("alt") ||
@@ -300,14 +315,15 @@
   ].join(",");
   const MAX_ELEMENTS = 300;
 
-  function look() {
+  function look(base = 0) {
     refs = new Map();
+    refBase = TOP ? 0 : Math.max(0, Number(base) || 0);
     const lines = [];
-    let n = 0;
+    let n = refBase;
     let more = false;
     for (const el of document.querySelectorAll(INTERACTIVE)) {
       if (!visible(el)) continue;
-      if (n >= MAX_ELEMENTS) {
+      if (n - refBase >= MAX_ELEMENTS) {
         more = true;
         break;
       }
@@ -322,6 +338,11 @@
       text: OE.squeeze(document.body ? document.body.innerText : "", 12000),
       elements: lines.join("\n") + (more ? `\n(more below: scroll down and look again)` : ""),
       scrolled: Math.round((window.scrollY / Math.max(1, document.documentElement.scrollHeight - innerHeight)) * 100),
+      // The last number given, for the next frame to number after.
+      last: n,
+      // Embedded parts big enough to hold something (a sign-in box), for the
+      // background to read too.
+      frames: TOP ? framesShown() : 0,
       // The visible area, so the background can map its screenshot to the page.
       view: viewNow(),
     };
@@ -337,11 +358,23 @@
   // next free one. `focused` is the number of the listed field the keyboard
   // types into now, null when it is elsewhere (another field, the address
   // bar), so a server types only once the cursor is really there.
+  // How many embedded frames the page shows big enough to hold a box,
+  // payment providers' left out (never read or typed in).
+  function framesShown() {
+    let n = 0;
+    for (const el of OE.deepFind(document.documentElement, (x) => x.tagName === "IFRAME" || x.tagName === "FRAME", 50)) {
+      if (OE.paymentFrame(el.src, el.title || el.name) || !visible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width >= 80 && r.height >= 40) n += 1;
+    }
+    return n;
+  }
+
   const TEXTLIKE = new Set(["", "text", "email", "tel", "password", "number"]);
   const MAX_FIELDS = 6;
 
   function refOf(el) {
-    let last = 0;
+    let last = refBase;
     for (const [n, known] of refs) {
       if (known === el) return n;
       if (n > last) last = n;
@@ -352,20 +385,27 @@
 
   function signInFields() {
     const inputs = [];
-    for (const el of document.querySelectorAll("input")) {
+    // Inside components too: some sites keep their sign-in boxes in them.
+    for (const el of OE.deepFind(document.documentElement, (x) => x.tagName === "INPUT", Infinity)) {
       if (el.disabled || el.readOnly || !visible(el)) continue;
       if (!TEXTLIKE.has(String(el.getAttribute("type") || "").toLowerCase())) continue;
       const kind = OE.signInFieldKind(attrs(el));
-      if (kind) inputs.push({ el, kind });
+      const user = /\b(username|webauthn)\b/i.test(el.getAttribute("autocomplete") || "");
+      if (kind) inputs.push({ el, kind, user });
     }
     const secrets = inputs.filter((f) => f.kind === "password" || f.kind === "code");
-    if (!secrets.length) return { fields: [], focused: null };
+    // A sign-in that asks who you are first (the password comes next): its
+    // email, phone or username box stands for the form.
+    const anchors = secrets.length ? secrets : OE.signInAnchor(inputs);
+    if (!anchors.length) return { fields: [], focused: null };
     // Its form, or for one outside any form the fields right around it.
     const all = inputs.map((f) => f.el);
-    const areas = secrets.map((f) => f.el.form || OE.signInAreaOf(f.el, all, document.body)).filter(Boolean);
-    const inArea = (el) => (el.form ? areas.includes(el.form) : areas.some((a) => a.tagName !== "FORM" && a.contains(el)));
+    const areas = anchors.map((f) => f.el.form || OE.signInAreaOf(f.el, all, document.body)).filter(Boolean);
+    // A box inside a component has no form (el.form stays null across a
+    // shadow root), so a form around the components is an area like any box.
+    const inArea = (el) => (el.form ? areas.includes(el.form) : areas.some((a) => OE.composedContains(a, el)));
     const picked = OE.pickSignInFields(inputs.filter((f) => inArea(f.el)), MAX_FIELDS);
-    const typingIn = document.hasFocus() ? document.activeElement : null;
+    const typingIn = document.hasFocus() ? OE.deepActive(document) : null;
     const here = picked.find((f) => f.el === typingIn);
     return {
       fields: picked.map((f) => ({
@@ -380,7 +420,7 @@
   // What a step acts on: the focused element for a key, the element at a
   // point of the screenshot for click_at, else the one with that number.
   function targetOf(action, args) {
-    if (action === "key") return document.activeElement;
+    if (action === "key") return OE.deepActive(document);
     if (action === "click_at") return elementAt(args.cx, args.cy);
     return element(args.ref);
   }
@@ -413,20 +453,92 @@
 
   const GONE = { ok: false, error: "That element isn't on the page any more. Look again." };
 
+  // What the person typed in the chat's sign-in form, into the page's own
+  // sign-in boxes (each matched again by number, label and kind, so a page
+  // that moved on gets nothing), then Enter. Only the person's own form
+  // sends this, never the Executive's steps; what is typed isn't answered back.
+  function fillSignIn(args) {
+    // Checked again here: the tab may have moved to another site since.
+    // A frame checks its own site (the one it had when its boxes were read);
+    // the background has checked the page's.
+    if (!OE.sameSite(location.href, TOP ? args.site : args.frame_site)) {
+      return { now: { ok: false, error: "The page moved to another site. Look at it again." } };
+    }
+    const given = Array.isArray(args.fields) ? args.fields : [];
+    const pairs = OE.matchSignInFields(given, signInFields().fields, MAX_FIELDS)
+      .map((p) => ({ el: element(p.ref), value: p.value }));
+    // Every box or none: a sign-in is never sent half filled.
+    if (!given.length || given.length > MAX_FIELDS || pairs.length !== given.length || pairs.some((p) => !p.el)) {
+      return { now: { ok: false, error: "The sign-in boxes on the page changed. Look at it again." } };
+    }
+    let last = null;
+    let filled = 0;
+    for (const { el, value } of pairs) {
+      el.focus();
+      setValue(el, value);
+      last = el;
+      filled += 1;
+    }
+    if (!filled) return { now: { ok: false, error: "The sign-in boxes on the page changed. Look at it again." } };
+    const done = { ok: true, done: true, filled };
+    return args.submit === true ? { now: done, after: () => sendForm(last) } : { now: done };
+  }
+
+  // Send what was typed in a sign-in box: Enter for a box its form owns. A box
+  // inside a component often has no form, and Enter does nothing there: the
+  // nearest box around it (a few levels up) with a button that sends it, else
+  // Enter for the component to hear. A button with a written type="submit"
+  // first (a bare <button> counts as submit in HTML, so a "Show password" eye
+  // would too), else one that says it signs in; never one that signs in
+  // another way ("Continue with Google", "Use a passkey") or does something
+  // else ("Show", "Forgot password?", "Back").
+  function sendForm(el) {
+    if (el.form) {
+      pressEnter(el);
+      return;
+    }
+    const other = /\b(with|google|apple|microsoft|facebook|passkey|sso|single sign|show|hide|forgot|reset|back|cancel|shop|shopping|cart|checkout|resend|send (a )?new|sign ?up|register|create)\b/i;
+    const says = (b) => /sign in|log ?in|continue|next|submit|verify/i.test(labelOf(b)) && !other.test(labelOf(b));
+    const sends = (b) => b.getAttribute("type") === "submit" && !other.test(labelOf(b));
+    // Never a button of some other form on the page (a search box, a newsletter).
+    const buttons = (box) => OE.deepFind(box, (x) => x.matches("button, input[type=submit], [role=button]") && !x.form && visible(x), 50);
+    let box = OE.composedParent(el);
+    for (let depth = 0; box && box !== document.body && depth < 6; depth += 1) {
+      const all = buttons(box);
+      // A button that only says it signs in counts near the box (four levels).
+      const go = all.find(sends) || (depth < 4 ? all.find(says) : undefined);
+      if (go) {
+        // A component may enable its button only once it re-renders with
+        // what was typed: wait a moment, and press Enter if it still can't.
+        const off = () => go.disabled === true || go.getAttribute("aria-disabled") === "true";
+        if (off()) setTimeout(() => (off() ? pressEnter(el) : click(go)), 300);
+        else click(go);
+        return;
+      }
+      box = OE.composedParent(box);
+    }
+    pressEnter(el);
+  }
+
   function setValue(el, text) {
     const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
     if (setter) setter.call(el, text);
     else el.value = text;
-    el.dispatchEvent(new Event("input", { bubbles: true }));
+    // composed: a box inside a component is heard outside it, as typing is.
+    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
   function pressEnter(el) {
-    const opts = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
+    const opts = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
     const go = el.dispatchEvent(new KeyboardEvent("keydown", opts));
     el.dispatchEvent(new KeyboardEvent("keypress", opts));
     el.dispatchEvent(new KeyboardEvent("keyup", opts));
+    // Only a box the form owns is sent here, as the browser does for a key a
+    // person presses. A box inside a component has no form of its own: the
+    // component hears Enter (composed) and sends the form itself, so sending
+    // it here too would send it twice.
     if (go && el.form && el.tagName === "INPUT") el.form.requestSubmit();
   }
 
@@ -458,8 +570,20 @@
   // gone before an answer could be sent.
   function act(msg) {
     const { action, args = {} } = msg;
-    if (action === "look") return { now: look() };
-    if (action === "fields") return { now: { ok: true, url: location.href, ...signInFields() } };
+    if (action === "look") return { now: look(args.base) };
+    if (action === "fields") {
+      // A frame numbers in the block the background gave it.
+      const base = Math.max(0, Number(args.base) || 0);
+      if (!TOP && refBase !== base) {
+        refs = new Map();
+        refBase = base;
+      }
+      const found = signInFields();
+      let last = refBase;
+      for (const n of refs.keys()) last = Math.max(last, n);
+      return { now: { ok: true, url: location.href, ...found, last } };
+    }
+    if (action === "fill") return fillSignIn(args);
     if (action === "scroll") {
       if (args.ref != null) {
         const el = element(args.ref);
@@ -471,7 +595,12 @@
       return { now: { ok: true, done: true } };
     }
     if (action === "key") {
-      const el = document.activeElement || document.body;
+      const el = OE.deepActive(document) || document.body;
+      // The cursor is in an embedded frame: the background sends the key there
+      // (from a frame, the page itself asks which frame has it).
+      if (el.tagName === "IFRAME" || el.tagName === "FRAME") {
+        return { now: TOP ? { ok: false, in_frame: true, frame_src: String(el.src || "") } : { ok: false, error: "Click the box first, then press the key." } };
+      }
       if (args.key === "Enter") return { now: { ok: true, done: true }, after: () => pressEnter(el) };
       if (args.key === "Backspace" && (el.tagName === "INPUT" || el.tagName === "TEXTAREA")) {
         if (OE.sensitiveField(attrs(el))) return { now: { ok: false, error: "That's a sensitive field. Ask them to do it." } };
@@ -479,12 +608,13 @@
         return { now: { ok: true, done: true } };
       }
       if (args.key === "Tab") {
-        const all = Array.from(document.querySelectorAll(INTERACTIVE)).filter(visible);
+        // In page order, boxes inside components too, as a person's Tab goes.
+        const all = OE.deepFind(document.documentElement, (x) => x.matches(INTERACTIVE) && visible(x), Infinity);
         const i = all.indexOf(el);
         all[(i + 1) % Math.max(1, all.length)]?.focus();
         return { now: { ok: true, done: true } };
       }
-      const opts = { key: args.key, code: args.key, bubbles: true, cancelable: true };
+      const opts = { key: args.key, code: args.key, bubbles: true, cancelable: true, composed: true };
       el.dispatchEvent(new KeyboardEvent("keydown", opts));
       el.dispatchEvent(new KeyboardEvent("keyup", opts));
       return { now: { ok: true, done: true } };
@@ -495,7 +625,7 @@
         return { now: { ok: false, error: "Nothing to click there. Look again." } };
       }
       if (at.tagName === "IFRAME" || at.tagName === "FRAME") {
-        return { now: { ok: false, error: "That's inside a frame on the page, which can't be clicked from here. Ask them to." } };
+        return { now: { ok: false, error: "That's inside an embedded part of the page: look again and use its numbered element there." } };
       }
       return {
         now: { ok: true, done: true, clicked: OE.squeeze(labelOf(at), 80) },
@@ -616,11 +746,27 @@
       if (r.top > innerHeight || r.left > innerWidth) return;
       out.push({ x: r.left - 2, y: r.top - 2, w: r.width + 4, h: r.height + 4 });
     };
-    for (const el of document.querySelectorAll("input, textarea")) {
+    // Inside components too, as the sign-in list finds them.
+    // No cap: a mask must reach every field, however long the page.
+    for (const el of OE.deepFind(document.documentElement, (x) => x.tagName === "INPUT" || x.tagName === "TEXTAREA", Infinity)) {
       if (OE.sensitiveField(attrs(el))) add(el);
     }
-    for (const el of document.querySelectorAll("iframe")) {
+    for (const el of OE.deepFind(document.documentElement, (x) => x.tagName === "IFRAME", Infinity)) {
       if (OE.paymentFrame(el.src, el.title || el.name)) add(el);
+    }
+    return out.slice(0, 200);
+  }
+
+  /** The page's frames on screen, in CSS pixels, with the address each was
+   * given: the background blacks out one whose page shows a password, card
+   * or code box. */
+  function frameBoxes() {
+    const out = [];
+    for (const el of OE.deepFind(document.documentElement, (x) => x.tagName === "IFRAME" || x.tagName === "FRAME", Infinity)) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1 || r.bottom < 0 || r.right < 0) continue;
+      if (r.top > innerHeight || r.left > innerWidth) continue;
+      out.push({ x: r.left - 2, y: r.top - 2, w: r.width + 4, h: r.height + 4, src: String(el.src || "") });
     }
     return out.slice(0, 200);
   }
@@ -630,7 +776,8 @@
   /** Whether a sign-in form is on the page now (a password, a code, an
    * account name a sign-in asks for first). */
   function hasSignIn() {
-    for (const el of document.querySelectorAll("input:not([type=hidden])")) {
+    for (const el of OE.deepFind(document.documentElement, (x) => x.tagName === "INPUT", Infinity)) {
+      if (String(el.getAttribute("type") || "").toLowerCase() === "hidden") continue;
       if (visible(el) && OE.signInField(attrs(el))) return true;
     }
     return false;
@@ -728,6 +875,19 @@
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    // A frame answers only what is asked of it alone, and only steps: a
+    // message to the whole tab is the page's to answer.
+    if (TOP ? msg && msg.frame === true : !msg || msg.frame !== true || !["act", "name", "signin", "focus"].includes(msg.type)) {
+      return false;
+    }
+    if (msg.type === "focus") {
+      // Only the background asks: whether the cursor is in this frame.
+      if (_sender.id !== chrome.runtime.id || _sender.tab) return false;
+      const at = OE.deepActive(document);
+      const onFrame = Boolean(at && (at.tagName === "IFRAME" || at.tagName === "FRAME"));
+      reply({ focused: document.hasFocus(), on_frame: onFrame, frame_src: onFrame ? String(at.src || "") : "" });
+      return false;
+    }
     if (msg && msg.type === "texts_post") {
       if (_sender.id !== chrome.runtime.id || _sender.tab) return false;
       postTexts(msg.body || {}).then(reply, () => reply({ ok: false }));
@@ -782,7 +942,7 @@
       const answer = () => {
         if (answered) return;
         answered = true;
-        reply({ ok: true, view: viewNow(), masks: msg.masks ? masks() : [] });
+        reply({ ok: true, view: viewNow(), masks: msg.masks ? masks() : [], frames: msg.masks ? frameBoxes() : [] });
       };
       requestAnimationFrame(() => setTimeout(answer, 30));
       setTimeout(answer, 300);
@@ -799,6 +959,11 @@
       // Only the background asks: what a held step would act on, by name.
       if (_sender.id !== chrome.runtime.id || _sender.tab) return false;
       const target = targetOf(msg.action, msg.args || {});
+      // The cursor is in an embedded frame: the background names it there.
+      if (TOP && msg.action === "key" && target && (target.tagName === "IFRAME" || target.tagName === "FRAME")) {
+        reply({ element: null, in_frame: true, frame_src: String(target.src || "") });
+        return false;
+      }
       reply({ element: target && target !== document.body ? nameOf(target) : null });
       return false;
     }
@@ -820,6 +985,10 @@
         const expected = (msg.args || {}).element;
         if (typeof expected === "string" && expected) {
           const target = targetOf(msg.action, msg.args || {});
+          // A key for a box in a frame: that frame checks it.
+          if (TOP && msg.action === "key" && target && (target.tagName === "IFRAME" || target.tagName === "FRAME")) {
+            return { now: { ok: false, in_frame: true, frame_src: String(target.src || "") } };
+          }
           if (!target || nameOf(target) !== expected) {
             return { now: { ok: false, error: "The page changed since this was approved. Look again." } };
           }
